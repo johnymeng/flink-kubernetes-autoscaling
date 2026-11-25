@@ -127,6 +127,10 @@ public abstract class AbstractFlinkResourceReconciler<
         }
 
         applyAutoscaler(ctx);
+        if (autoscaler.blocksScalingApplication(ctx.getJobAutoScalerContext())) {
+            LOG.info("Scaling reconciliation is gated by the checkpoint rescale transaction");
+            return;
+        }
 
         SPEC lastReconciledSpec = reconciliationStatus.deserializeLastReconciledSpec();
         SPEC currentDeploySpec = cr.getSpec();
@@ -352,7 +356,18 @@ public abstract class AbstractFlinkResourceReconciler<
     private boolean scale(FlinkResourceContext<CR> ctx, Configuration deployConfig)
             throws Exception {
 
-        var scaled = ctx.getFlinkService().scale(ctx, deployConfig);
+        final boolean scaled;
+        try {
+            scaled = ctx.getFlinkService().scale(ctx, deployConfig);
+        } catch (Exception scalingFailure) {
+            try {
+                autoscaler.handleScalingFailure(ctx.getJobAutoScalerContext(), scalingFailure);
+            } catch (Exception persistenceFailure) {
+                scalingFailure.addSuppressed(persistenceFailure);
+                LOG.error("Failed to persist the scaling apply failure", persistenceFailure);
+            }
+            throw scalingFailure;
+        }
 
         if (scaled) {
             ReconciliationUtils.updateStatusForDeployedSpec(ctx.getResource(), deployConfig, clock);

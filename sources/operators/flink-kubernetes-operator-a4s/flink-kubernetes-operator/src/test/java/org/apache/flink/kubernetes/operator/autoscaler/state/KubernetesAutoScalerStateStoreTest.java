@@ -17,6 +17,7 @@
 
 package org.apache.flink.kubernetes.operator.autoscaler.state;
 
+import org.apache.flink.autoscaler.CheckpointRescaleTransaction;
 import org.apache.flink.autoscaler.ScalingSummary;
 import org.apache.flink.autoscaler.metrics.CollectedMetrics;
 import org.apache.flink.autoscaler.metrics.EvaluatedScalingMetric;
@@ -51,6 +52,7 @@ import static org.apache.flink.kubernetes.operator.autoscaler.state.KubernetesAu
 import static org.apache.flink.kubernetes.operator.autoscaler.state.KubernetesAutoScalerStateStore.serializeScalingHistory;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Test for {@link KubernetesAutoScalerStateStore}. */
@@ -195,6 +197,54 @@ public class KubernetesAutoScalerStateStoreTest
         history.put(Instant.EPOCH, new CollectedMetrics(Map.of(), Map.of()));
         store.storeCollectedMetrics(ctx, history);
         store.trimHistoryToMaxCmSize(ctx);
+    }
+
+    @Test
+    void testCheckpointRescaleTransactionRoundTrip() throws Exception {
+        var transaction = new CheckpointRescaleTransaction();
+        transaction.setPhase(CheckpointRescaleTransaction.Phase.CHECKPOINT_TRIGGERED);
+        transaction.setJobId("0123456789abcdef0123456789abcdef");
+        transaction.setDecisionTimestamp(Instant.parse("2026-08-05T12:00:00Z"));
+        transaction.setPhaseTimestamp(Instant.parse("2026-08-05T12:01:00Z"));
+        transaction.setCheckpointTriggerId("trigger-1");
+        transaction.setTargetParallelismOverrides(Map.of("vertex", "4"));
+        transaction.setTargetResourceProfileOverrides(Map.of("vertex", "profile"));
+
+        stateStore.storeCheckpointRescaleTransaction(ctx, transaction);
+        var serialized =
+                configMapStore
+                        .getSerializedState(
+                                ctx,
+                                KubernetesAutoScalerStateStore.CHECKPOINT_RESCALE_TRANSACTION_KEY)
+                        .orElseThrow();
+        assertThat(serialized).doesNotContain("terminal:");
+
+        // Transactions written before isTerminal() was removed contain this derived property.
+        // Keep accepting them so an operator upgrade can resume an in-flight transaction.
+        configMapStore.putSerializedState(
+                ctx,
+                KubernetesAutoScalerStateStore.CHECKPOINT_RESCALE_TRANSACTION_KEY,
+                serialized + "terminal: false\n");
+        stateStore.flush(ctx);
+
+        var restored = createPhysicalAutoScalerStateStore().getCheckpointRescaleTransaction(ctx);
+        assertThat(restored).contains(transaction);
+
+        stateStore.removeCheckpointRescaleTransaction(ctx);
+        stateStore.flush(ctx);
+        assertThat(createPhysicalAutoScalerStateStore().getCheckpointRescaleTransaction(ctx))
+                .isEmpty();
+    }
+
+    @Test
+    void testInvalidCheckpointTransactionFailsClosed() {
+        configMapStore.putSerializedState(
+                ctx,
+                KubernetesAutoScalerStateStore.CHECKPOINT_RESCALE_TRANSACTION_KEY,
+                "not: [valid");
+        assertThrows(
+                IllegalStateException.class,
+                () -> stateStore.getCheckpointRescaleTransaction(ctx));
     }
 
     @Test

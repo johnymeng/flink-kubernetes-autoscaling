@@ -201,9 +201,18 @@ public class NativeFlinkService extends AbstractFlinkService {
         var justinEnabled = deployConfig.get(AutoScalerOptions.JUSTIN_ENABLED);
 
         if (justinEnabled) {
+            if (deployConfig.get(AutoScalerOptions.CHECKPOINT_RESCALE_ENABLED)
+                    && !supportsInPlaceScaling(resource, observeConfig)) {
+                throw new IllegalStateException(
+                        "Checkpoint-gated Justin rescaling requires supported in-place scaling");
+            }
             return justin(ctx, deployConfig);
         }
         if (!supportsInPlaceScaling(resource, observeConfig)) {
+            if (deployConfig.get(AutoScalerOptions.CHECKPOINT_RESCALE_ENABLED)) {
+                throw new IllegalStateException(
+                        "Checkpoint-gated DS2 rescaling requires supported in-place scaling");
+            }
             return false;
         }
 
@@ -211,6 +220,10 @@ public class NativeFlinkService extends AbstractFlinkService {
         var previousOverrides = observeConfig.get(PipelineOptions.PARALLELISM_OVERRIDES);
         if (newOverrides.isEmpty() && previousOverrides.isEmpty()) {
             LOG.info("No overrides defined before or after. Cannot scale in-place.");
+            if (deployConfig.get(AutoScalerOptions.CHECKPOINT_RESCALE_ENABLED)) {
+                throw new IllegalStateException(
+                        "Checkpoint-gated DS2 rescaling requires vertex overrides");
+            }
             return false;
         }
 
@@ -240,8 +253,13 @@ public class NativeFlinkService extends AbstractFlinkService {
                         alreadyScaled = false;
                     }
                 } else if (previousOverrides.containsKey(jobId)) {
+                    if (deployConfig.get(AutoScalerOptions.CHECKPOINT_RESCALE_ENABLED)) {
+                        throw new IllegalStateException(
+                                "DS2 override was removed for vertex " + jobId);
+                    }
                     LOG.info(
-                            "Parallelism override for {} has been removed, falling back to regular upgrade.",
+                            "Parallelism override for {} has been removed, falling back to regular"
+                                + " upgrade.",
                             jobId);
                     return false;
                 } else {
@@ -262,6 +280,10 @@ public class NativeFlinkService extends AbstractFlinkService {
             }
             return true;
         } catch (Throwable t) {
+            if (deployConfig.get(AutoScalerOptions.CHECKPOINT_RESCALE_ENABLED)) {
+                LOG.error("Checkpoint-gated DS2 rescaling failed closed", t);
+                throw new RuntimeException("Checkpoint-gated DS2 rescaling failed", t);
+            }
             LOG.error("Error while rescaling, falling back to regular upgrade", t);
             return false;
         }
@@ -282,6 +304,10 @@ public class NativeFlinkService extends AbstractFlinkService {
                 && newRPOverrides.isEmpty()
                 && previousRPOverrides.isEmpty()) {
             LOG.info("No overrides defined before or after. Cannot scale in-place.");
+            if (deployConfig.get(AutoScalerOptions.CHECKPOINT_RESCALE_ENABLED)) {
+                throw new IllegalStateException(
+                        "Checkpoint-gated Justin rescaling requires vertex overrides");
+            }
             return false;
         }
 
@@ -289,6 +315,10 @@ public class NativeFlinkService extends AbstractFlinkService {
             var requirements = getJustinResources(client, resource);
             var proposed = proposeJustinResources(requirements, deployConfig, observeConfig);
             if (proposed.isEmpty()) {
+                if (deployConfig.get(AutoScalerOptions.CHECKPOINT_RESCALE_ENABLED)) {
+                    throw new IllegalStateException(
+                            "Checkpoint-gated rescaling cannot remove a vertex override in place");
+                }
                 LOG.info("Resource override removed, falling back to regular upgrade.");
                 return false;
             }
@@ -313,6 +343,10 @@ public class NativeFlinkService extends AbstractFlinkService {
             }
             return true;
         } catch (Throwable t) {
+            if (deployConfig.get(AutoScalerOptions.CHECKPOINT_RESCALE_ENABLED)) {
+                LOG.error("Checkpoint-gated Justin rescaling failed closed", t);
+                throw new RuntimeException("Checkpoint-gated Justin rescaling failed", t);
+            }
             LOG.error("Error while rescaling, falling back to regular upgrade", t);
             return false;
         }
@@ -541,7 +575,8 @@ public class NativeFlinkService extends AbstractFlinkService {
         return currentRequirements.asJobResourceRequirements().get().getJobVertexParallelisms();
     }
 
-    private void updateJustinResources(
+    @VisibleForTesting
+    protected void updateJustinResources(
             RestClusterClient<String> client,
             JobID jobId,
             JustinResourceRequirements requirements,

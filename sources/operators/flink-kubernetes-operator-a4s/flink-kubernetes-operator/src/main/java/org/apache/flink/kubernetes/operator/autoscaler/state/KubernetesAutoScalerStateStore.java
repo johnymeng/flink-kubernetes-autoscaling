@@ -18,6 +18,7 @@
 package org.apache.flink.kubernetes.operator.autoscaler.state;
 
 import org.apache.flink.annotation.VisibleForTesting;
+import org.apache.flink.autoscaler.CheckpointRescaleTransaction;
 import org.apache.flink.autoscaler.DelayedScaleDown;
 import org.apache.flink.autoscaler.ScalingSummary;
 import org.apache.flink.autoscaler.ScalingTracking;
@@ -77,6 +78,9 @@ public class KubernetesAutoScalerStateStore
     protected static final String PARALLELISM_OVERRIDES_KEY = "parallelismOverrides";
 
     protected static final String RESOURCE_PROFILE_OVERRIDES_KEY = "resourceProfileOverrides";
+    @VisibleForTesting
+    protected static final String CHECKPOINT_RESCALE_TRANSACTION_KEY =
+            "checkpointRescaleTransaction";
     protected static final String PREVIOUS_SCALING_DECISION = "previousScalingDecision";
 
     private static final String A4S_INTENT_KEY = "a4sScalingIntent";
@@ -280,6 +284,42 @@ public class KubernetesAutoScalerStateStore
     @Override
     public void removeA4sScalingIntent(KubernetesJobAutoScalerContext jobContext) {
         configMapStore.removeSerializedState(jobContext, A4S_INTENT_KEY);
+    }
+
+    @Override
+    public void storeCheckpointRescaleTransaction(
+            KubernetesJobAutoScalerContext jobContext,
+            CheckpointRescaleTransaction transaction)
+            throws Exception {
+        configMapStore.putSerializedState(
+                jobContext,
+                CHECKPOINT_RESCALE_TRANSACTION_KEY,
+                YAML_MAPPER.writeValueAsString(transaction));
+    }
+
+    @Nonnull
+    @Override
+    public Optional<CheckpointRescaleTransaction> getCheckpointRescaleTransaction(
+            KubernetesJobAutoScalerContext jobContext) {
+        return configMapStore
+                .getSerializedState(jobContext, CHECKPOINT_RESCALE_TRANSACTION_KEY)
+                .map(
+                        serialized -> {
+                            try {
+                                var transaction = YAML_MAPPER.readValue(
+                                        serialized, CheckpointRescaleTransaction.class);
+                                transaction.validate();
+                                return transaction;
+                            } catch (JacksonException e) {
+                                throw new IllegalStateException(
+                                        "Cannot deserialize checkpoint rescale transaction", e);
+                            }
+                        });
+    }
+
+    @Override
+    public void removeCheckpointRescaleTransaction(KubernetesJobAutoScalerContext jobContext) {
+        configMapStore.removeSerializedState(jobContext, CHECKPOINT_RESCALE_TRANSACTION_KEY);
     }
 
     @Override

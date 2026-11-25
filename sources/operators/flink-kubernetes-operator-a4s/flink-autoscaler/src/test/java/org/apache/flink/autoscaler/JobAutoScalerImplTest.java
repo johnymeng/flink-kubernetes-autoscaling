@@ -554,6 +554,30 @@ public class JobAutoScalerImplTest {
     }
 
     @Test
+    void testActiveTransactionBlocksDs2DecisionButAppliesFrozenTarget() throws Exception {
+        var gateChecks = new AtomicInteger();
+        stateStore.storeParallelismOverrides(context, Map.of("vertex", "2"));
+        var autoscaler =
+                new JobAutoScalerImpl<>(
+                        null,
+                        null,
+                        null,
+                        eventCollector,
+                        scalingRealizer,
+                        stateStore,
+                        ignored -> {
+                            gateChecks.incrementAndGet();
+                            return true;
+                        });
+
+        autoscaler.scale(context);
+
+        assertThat(gateChecks).hasValue(2);
+        assertParallelismOverrides(Map.of("vertex", "2"));
+        assertThat(autoscaler.flinkMetrics.get(context.getJobKey()).getNumErrorsCount()).isZero();
+    }
+
+    @Test
     void testParallelismOverrides() throws Exception {
         var autoscaler =
                 new JobAutoScalerImpl<>(

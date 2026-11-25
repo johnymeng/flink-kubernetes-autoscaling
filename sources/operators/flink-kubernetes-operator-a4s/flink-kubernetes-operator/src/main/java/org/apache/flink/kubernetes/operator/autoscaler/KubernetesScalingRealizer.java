@@ -17,6 +17,7 @@
 
 package org.apache.flink.kubernetes.operator.autoscaler;
 
+import org.apache.flink.autoscaler.config.AutoScalerOptions;
 import org.apache.flink.autoscaler.realizer.ScalingRealizer;
 import org.apache.flink.autoscaler.state.A4sScalingIntent;
 import org.apache.flink.autoscaler.tuning.ConfigChanges;
@@ -31,6 +32,7 @@ import org.apache.flink.kubernetes.operator.api.FlinkDeployment;
 import org.apache.flink.kubernetes.operator.api.diff.DiffType;
 import org.apache.flink.kubernetes.operator.api.spec.Resource;
 import org.apache.flink.kubernetes.operator.api.status.ReconciliationState;
+import org.apache.flink.kubernetes.operator.autoscaler.CheckpointRescaleManager.ScalingTarget;
 import org.apache.flink.kubernetes.operator.config.FlinkConfigBuilder;
 import org.apache.flink.kubernetes.operator.reconciler.ReconciliationUtils;
 import org.apache.flink.kubernetes.operator.reconciler.diff.ReflectiveDiffBuilder;
@@ -46,6 +48,7 @@ import java.time.Clock;
 import java.util.Collections;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 
 /** The Kubernetes implementation for applying parallelism overrides. */
 public class KubernetesScalingRealizer
@@ -63,35 +66,74 @@ public class KubernetesScalingRealizer
 
     private static final Logger LOG = LoggerFactory.getLogger(KubernetesScalingRealizer.class);
 
+    @Nullable private final CheckpointRescaleManager checkpointRescaleManager;
+
+    public KubernetesScalingRealizer() {
+        this(null);
+    }
+
+    public KubernetesScalingRealizer(@Nullable CheckpointRescaleManager checkpointRescaleManager) {
+        this.checkpointRescaleManager = checkpointRescaleManager;
+    }
+
     @Override
     public void realizeParallelismOverrides(
-            KubernetesJobAutoScalerContext context, Map<String, String> parallelismOverrides) {
+            KubernetesJobAutoScalerContext context, Map<String, String> parallelismOverrides)
+            throws Exception {
 
-        context.getResource()
-                .getSpec()
-                .getFlinkConfiguration()
-                .put(
-                        PipelineOptions.PARALLELISM_OVERRIDES.key(),
-                        getOverrideString(
-                                context,
-                                PipelineOptions.PARALLELISM_OVERRIDES,
-                                parallelismOverrides));
+        // DS2 only owns parallelism. Include any user-supplied profiles when checking the target.
+        Map<String, String> profiles =
+                context.getConfiguration().get(AutoScalerOptions.CHECKPOINT_RESCALE_ENABLED)
+                        ? Configuration.fromMap(
+                                        context.getResource().getSpec().getFlinkConfiguration())
+                                .get(RESOURCE_PROFILE_OVERRIDES)
+                        : Map.of();
+        realizeOverrides(context, parallelismOverrides, profiles, false);
     }
 
     @Override
     public void realizeParallelismOverrides(
             KubernetesJobAutoScalerContext context,
             Map<String, String> parallelismOverrides,
-            Map<String, String> justinOverrides) {
-        LOG.debug("We are in KubernetesScalingRealizer");
+            Map<String, String> resourceProfileOverrides)
+            throws Exception {
+        realizeOverrides(context, parallelismOverrides, resourceProfileOverrides, true);
+    }
+
+    private void realizeOverrides(
+            KubernetesJobAutoScalerContext context,
+            Map<String, String> parallelism,
+            Map<String, String> resourceProfiles,
+            boolean writeResourceProfiles)
+            throws Exception {
+        var ready =
+                checkpointRescaleManager == null
+                        ? Optional.of(new ScalingTarget(parallelism, resourceProfiles))
+                        : checkpointRescaleManager.prepareScaling(
+                                context, parallelism, resourceProfiles);
+        if (ready.isEmpty()) {
+            return;
+        }
+        var target = ready.get();
+        writeOverrides(context, target.getParallelism(), target.getResourceProfiles(), writeResourceProfiles);
+    }
+
+    private static void writeOverrides(
+            KubernetesJobAutoScalerContext context,
+            Map<String, String> parallelism,
+            Map<String, String> profiles,
+            boolean writeResourceProfiles) {
         var config = context.getResource().getSpec().getFlinkConfiguration();
         config.put(
                 PipelineOptions.PARALLELISM_OVERRIDES.key(),
                 getOverrideString(
-                        context, PipelineOptions.PARALLELISM_OVERRIDES, parallelismOverrides));
-        config.put(
-                RESOURCE_PROFILE_OVERRIDES.key(),
-                getOverrideString(context, RESOURCE_PROFILE_OVERRIDES, justinOverrides));
+                        context, PipelineOptions.PARALLELISM_OVERRIDES, parallelism));
+        if (writeResourceProfiles) {
+            config.put(
+                    RESOURCE_PROFILE_OVERRIDES.key(),
+                    getOverrideString(
+                            context, RESOURCE_PROFILE_OVERRIDES, profiles));
+        }
     }
 
     @Override
@@ -102,7 +144,7 @@ public class KubernetesScalingRealizer
         if (!parallelism.isEmpty()
                 && matchesOverrides(
                         context.getResourceContext().getObserveConfig(), parallelism, profiles)) {
-            realizeParallelismOverrides(context, parallelism, profiles);
+            writeOverrides(context, parallelism, profiles, true);
         }
     }
 
@@ -155,7 +197,7 @@ public class KubernetesScalingRealizer
             return result;
         }
 
-        realizeParallelismOverrides(context, intent.getParallelism(), intent.getResourceProfiles());
+        writeOverrides(context, intent.getParallelism(), intent.getResourceProfiles(), true);
         ReconciliationUtils.updateStatusForDeployedSpec(
                 deployment, resourceContext.getDeployConfig(deployment.getSpec()), clock);
         // Keep the intent until the next reconcile observes the persisted status.
