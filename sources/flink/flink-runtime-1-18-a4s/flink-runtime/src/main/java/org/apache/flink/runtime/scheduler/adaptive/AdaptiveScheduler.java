@@ -1436,6 +1436,49 @@ public class AdaptiveScheduler
     }
 
     @Override
+    public Optional<CompletableFuture<CompletedCheckpoint>> checkpointBeforeRescale(ExecutionGraph graph) {
+        var mode = configuration.get(RescaleCheckpointMode.OPTION);
+        if (mode == RescaleCheckpointMode.IMMEDIATE) {
+            return Optional.empty();
+        }
+        var coordinator = graph.getCheckpointCoordinator();
+        Preconditions.checkState(coordinator != null && coordinator.isPeriodicCheckpointingConfigured(),
+                "Checkpoint-aware rescaling requires periodic checkpointing");
+        if (mode == RescaleCheckpointMode.REUSE_RECENT && graph.getAllVertices().values().stream().anyMatch(
+                v -> jobInformation.getVertexInformation(v.getJobVertexId()).getParallelism() > v.getParallelism())) {
+            try {
+                var last = completedCheckpointStore.getLatestCheckpoint();
+                if (last != null && System.currentTimeMillis() - last.getTimestamp() <=
+                        configuration.get(RescaleCheckpointMode.MAX_AGE).toMillis()) {
+                    LOG.info("Scaling up from recent checkpoint {}", last.getCheckpointID());
+                    return Optional.empty();
+                }
+            } catch (Exception e) {
+                LOG.warn("Unable to read recent checkpoint; waiting for the next completion", e);
+            }
+        }
+        LOG.info("Waiting for {} checkpoint before rescale", mode);
+        return Optional.of(mode == RescaleCheckpointMode.FRESH
+                ? coordinator.triggerCheckpoint(false) : coordinator.getNextCompletedCheckpoint());
+    }
+
+    @Override
+    public boolean stillNeedsRescale(ExecutionGraph graph) {
+        if (!justinRescale) {
+            return shouldRescale(graph);
+        }
+        var slots = getExclusiveSlotProfiles(graph);
+        for (var v : jobInformation.getVertices()) {
+            var live = graph.getJobVertex(v.getJobVertexID());
+            if (live.getParallelism() != v.getParallelism() ||
+                    !v.getSlotSharingGroup().getResourceProfile().equals(getAppliedResourceProfile(live, slots))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @Override
     public boolean shouldRescale(ExecutionGraph executionGraph) {
         if (justinRescale) {
             if (firstJustinRescale) {

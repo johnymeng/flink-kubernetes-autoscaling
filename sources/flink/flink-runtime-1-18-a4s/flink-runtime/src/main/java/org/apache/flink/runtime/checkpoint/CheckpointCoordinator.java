@@ -197,6 +197,24 @@ public class CheckpointCoordinator {
     /** Flag marking the coordinator as shut down (not accepting any messages any more). */
     private volatile boolean shutdown;
 
+    @GuardedBy("lock")
+    @Nullable
+    private CompletableFuture<CompletedCheckpoint> nextCompletedCheckpoint;
+
+    /** Completes after a checkpoint has entered the recovery store. Failed attempts leave the waiter armed. */
+    public CompletableFuture<CompletedCheckpoint> getNextCompletedCheckpoint() {
+        synchronized (lock) {
+            if (shutdown) {
+                return FutureUtils.completedExceptionally(
+                        new CheckpointException(CheckpointFailureReason.CHECKPOINT_COORDINATOR_SHUTDOWN));
+            }
+            if (nextCompletedCheckpoint == null) {
+                nextCompletedCheckpoint = new CompletableFuture<>();
+            }
+            return nextCompletedCheckpoint;
+        }
+    }
+
     /** Optional tracker for checkpoint statistics. */
     private final CheckpointStatsTracker statsTracker;
 
@@ -418,6 +436,10 @@ public class CheckpointCoordinator {
                                 CheckpointFailureReason.CHECKPOINT_COORDINATOR_SHUTDOWN);
                 // clear queued requests and in-flight checkpoints
                 abortPendingAndQueuedCheckpoints(reason);
+                if (nextCompletedCheckpoint != null) {
+                    nextCompletedCheckpoint.completeExceptionally(reason);
+                    nextCompletedCheckpoint = null;
+                }
             }
         }
     }
@@ -1327,6 +1349,11 @@ public class CheckpointCoordinator {
 
         cleanupAfterCompletedCheckpoint(
                 pendingCheckpoint, checkpointId, completedCheckpoint, lastSubsumed, props);
+        if (!props.isSavepoint() && nextCompletedCheckpoint != null) {
+            var waiter = nextCompletedCheckpoint;
+            nextCompletedCheckpoint = null;
+            waiter.complete(completedCheckpoint);
+        }
     }
 
     private void reportCompletedCheckpoint(CompletedCheckpoint completedCheckpoint) {
