@@ -16,6 +16,10 @@ names, and source it before `run-env.sh`. Do not put credentials in a profile.
 Use the cloud provider's workload identity mechanism for Flink's `flink`
 service account and grant it only the run prefix in the state bucket/container.
 
+For the exact low-cost Azure AKS setup for the 80k Kafka-backed Nexmark Q8
+benchmark, see [`azure-q8/`](azure-q8/). It includes the AKS/ACR/ADLS Gen2
+resource script, Spot node-pool shape, and a dated compute-cost estimate.
+
 The profile is an integration contract, not an infrastructure provisioner. The
 cluster still needs:
 

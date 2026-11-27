@@ -27,8 +27,9 @@ if [[ "${EXPERIMENT_PROFILE}" == "normalized" ]]; then
       }
       ;;
     azure)
-      [[ "${CLOUD_STATE_URI}" == abfs://* || "${CLOUD_STATE_URI}" == abfss://* ]] || {
-        echo "Azure requires an ABFS/ABFSS state URI" >&2
+      [[ "${CLOUD_STATE_URI}" == abfs://* || "${CLOUD_STATE_URI}" == abfss://* \
+        || "${CLOUD_STATE_URI}" == wasb://* || "${CLOUD_STATE_URI}" == wasbs://* ]] || {
+        echo "Azure requires an ABFS/ABFSS/WASB/WASBS state URI" >&2
         exit 1
       }
       ;;
