@@ -62,6 +62,10 @@ public class CheckpointRescaleTransaction {
     private Instant decisionTimestamp;
     private Instant phaseTimestamp;
     private String checkpointTriggerId;
+
+    /** Last native cutover before handing off this target. Null for operator-owned checkpoints. */
+    private Long previousNativeRescaleTimestamp;
+
     private Long completedCheckpointId;
     private Instant checkpointCompletedTimestamp;
     private Instant appliedTimestamp;

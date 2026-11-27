@@ -41,6 +41,9 @@ public class CheckpointStatsSnapshot implements Serializable {
     /** The latest restored checkpoint operation. */
     @Nullable private final RestoredCheckpointStats latestRestoredCheckpoint;
 
+    @Nullable private final String rescaleCheckpointMode;
+    private final long lastCheckpointRescaleTimestamp;
+
     public static CheckpointStatsSnapshot empty() {
         return new CheckpointStatsSnapshot(
                 new CheckpointStatsCounts(),
@@ -62,11 +65,37 @@ public class CheckpointStatsSnapshot implements Serializable {
             CompletedCheckpointStatsSummarySnapshot summary,
             CheckpointStatsHistory history,
             @Nullable RestoredCheckpointStats latestRestoredCheckpoint) {
+        this(counts, summary, history, latestRestoredCheckpoint, null, 0L);
+    }
 
+    private CheckpointStatsSnapshot(
+            CheckpointStatsCounts counts,
+            CompletedCheckpointStatsSummarySnapshot summary,
+            CheckpointStatsHistory history,
+            @Nullable RestoredCheckpointStats latestRestoredCheckpoint,
+            @Nullable String rescaleCheckpointMode,
+            long lastCheckpointRescaleTimestamp) {
         this.counts = checkNotNull(counts);
         this.summary = checkNotNull(summary);
         this.history = checkNotNull(history);
         this.latestRestoredCheckpoint = latestRestoredCheckpoint;
+        this.rescaleCheckpointMode = rescaleCheckpointMode;
+        this.lastCheckpointRescaleTimestamp = lastCheckpointRescaleTimestamp;
+    }
+
+    /** Adds scheduler state to the response without mutating the tracker's cached snapshot. */
+    public CheckpointStatsSnapshot withCheckpointRescale(String mode, long restartTimestamp) {
+        return new CheckpointStatsSnapshot(
+                counts, summary, history, latestRestoredCheckpoint, mode, restartTimestamp);
+    }
+
+    @Nullable
+    public String getRescaleCheckpointMode() {
+        return rescaleCheckpointMode;
+    }
+
+    public long getLastCheckpointRescaleTimestamp() {
+        return lastCheckpointRescaleTimestamp;
     }
 
     /**

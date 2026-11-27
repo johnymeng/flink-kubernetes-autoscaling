@@ -108,6 +108,8 @@ public interface FlinkService {
 
     CheckpointStatsResult fetchCheckpointStats(String jobId, Long checkpointId, Configuration conf);
 
+    CheckpointHistoryWrapper getCheckpointHistory(JobID jobId, Configuration conf) throws Exception;
+
     Tuple2<
                     Optional<CheckpointHistoryWrapper.CompletedCheckpointInfo>,
                     Optional<CheckpointHistoryWrapper.PendingCheckpointInfo>>

@@ -34,6 +34,9 @@ import org.apache.flink.kubernetes.operator.autoscaler.state.ConfigMapStore;
 import org.apache.flink.kubernetes.operator.autoscaler.state.KubernetesAutoScalerStateStore;
 import org.apache.flink.kubernetes.operator.config.FlinkConfigManager;
 import org.apache.flink.kubernetes.operator.controller.FlinkDeploymentContext;
+import org.apache.flink.kubernetes.operator.service.CheckpointHistoryWrapper;
+
+import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.databind.node.JsonNodeFactory;
 
 import io.fabric8.kubernetes.client.KubernetesClient;
 import io.fabric8.kubernetes.client.server.mock.EnableKubernetesMockClient;
@@ -50,6 +53,7 @@ import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -93,13 +97,13 @@ class CheckpointRescaleManagerTest {
         flinkService = spy(flinkService);
         doThrow(new IllegalStateException("Checkpointing is disabled for this job"))
                 .when(flinkService)
-                .getCheckpointInfo(any(), any());
+                .getCheckpointHistory(any(), any());
         var config = deployment.getSpec().getFlinkConfiguration();
         config.remove(AutoScalerOptions.CHECKPOINT_RESCALE_ENABLED.key());
         var context = createContext();
         assertThat(manager.prepareScaling(context, TARGET_PARALLELISM, TARGET_PROFILES))
                 .isPresent();
-        verify(flinkService, never()).getCheckpointInfo(any(), any());
+        verify(flinkService, never()).getCheckpointHistory(any(), any());
         assertThat(stateStore.getCheckpointRescaleTransaction(context)).isEmpty();
 
         config.put(AutoScalerOptions.CHECKPOINT_RESCALE_ENABLED.key(), "true");
@@ -108,6 +112,55 @@ class CheckpointRescaleManagerTest {
         assertPhase(gated, Phase.FAILED);
         assertThat(manager.blocksNewDecision(gated)).isTrue();
         assertThat(manager.blocksScalingApplication(gated)).isTrue();
+    }
+
+    @Test
+    void nativeOwnerSendsTargetOnceAndVerifiesItsRestoreAfterOperatorRestart() throws Exception {
+        flinkService = spy(flinkService);
+        var history = new CheckpointHistoryWrapper();
+        history.setRescaleCheckpointMode("FRESH");
+        history.setLastCheckpointRescaleTimestamp(DECISION_TIME.minusSeconds(60).toEpochMilli());
+        doReturn(history).when(flinkService).getCheckpointHistory(any(), any());
+        var context = createContext();
+        assertThat(manager.prepareScaling(context, TARGET_PARALLELISM, TARGET_PROFILES))
+                .isPresent();
+        assertPhase(context, Phase.APPLYING);
+        assertThat(transaction(context).getCheckpointTriggerId()).isNull();
+        assertThat(transaction(context).getPreviousNativeRescaleTimestamp())
+                .isEqualTo(history.getLastCheckpointRescaleTimestamp());
+        applyTargetToObservedSpec(TARGET_PROFILES);
+        var resumed = createContext();
+        stateStore = new KubernetesAutoScalerStateStore(new ConfigMapStore(kubernetesClient));
+        manager = new TestingCheckpointRescaleManager(stateStore);
+        manager.runningTimestamp = RESTORED_TIME.toEpochMilli();
+        manager.setClock(Clock.fixed(RESTORED_TIME.plusSeconds(600), ZoneOffset.UTC));
+        var latest = JsonNodeFactory.instance.objectNode();
+        latest.putObject("completed")
+                .put("id", 11)
+                .put("trigger_timestamp", 1)
+                .put("external_path", "newer");
+        var restore = latest.putObject("restored").put("id", 8).put("restore_timestamp", 1);
+        history.setLatestCheckpoints(latest);
+        doThrow(new java.io.IOException("temporarily unavailable"))
+                .doReturn(history)
+                .when(flinkService)
+                .getCheckpointHistory(any(), any());
+        assertThat(manager.prepareScaling(resumed, TARGET_PARALLELISM, TARGET_PROFILES)).isEmpty();
+        assertThat(transaction(resumed).getError()).contains("Still waiting");
+        assertThat(manager.prepareScaling(resumed, TARGET_PARALLELISM, TARGET_PROFILES)).isEmpty();
+        assertPhase(resumed, Phase.VERIFYING);
+        history.setLastCheckpointRescaleTimestamp(RESTORED_TIME.minusSeconds(2).toEpochMilli());
+        assertThat(manager.prepareScaling(resumed, TARGET_PARALLELISM, TARGET_PROFILES)).isEmpty();
+        assertPhase(resumed, Phase.VERIFYING);
+        restore.put("id", 10)
+                .put("restore_timestamp", RESTORED_TIME.minusSeconds(1).toEpochMilli());
+        manager.prepareScaling(resumed, TARGET_PARALLELISM, TARGET_PROFILES);
+        assertPhase(resumed, Phase.COMPLETED);
+        assertThat(transaction(resumed).getError()).isNull();
+        assertThat(transaction(resumed).getCompletedCheckpointId()).isEqualTo(10);
+        assertThat(transaction(resumed).getObservedRestartDurationMillis()).isEqualTo(2000L);
+        verify(flinkService, never()).triggerCheckpoint(any(), any(), any());
+        verify(flinkService, never()).fetchCheckpointInfo(any(), any(), any());
     }
 
     @Test

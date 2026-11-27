@@ -113,6 +113,35 @@ public class FlinkConfigBuilderTest {
     }
 
     @Test
+    public void checkpointOwnerDefaultIsOptInAndPreservesExplicitModes() {
+        String key = "jobmanager.adaptive-scheduler.rescale-checkpoint.mode";
+        var conf = new Configuration();
+        conf.set(KubernetesOperatorConfigOptions.JOB_UPGRADE_INPLACE_SCALING_ENABLED, true);
+        assertNull(
+                new FlinkConfigBuilder(flinkDeployment, conf)
+                        .applyFlinkConfiguration()
+                        .build()
+                        .getString(key, null));
+        flinkDeployment
+                .getSpec()
+                .getFlinkConfiguration()
+                .put("job.autoscaler.checkpoint-rescale.enabled", "true");
+        assertEquals(
+                "FRESH",
+                new FlinkConfigBuilder(flinkDeployment, conf)
+                        .applyFlinkConfiguration()
+                        .build()
+                        .getString(key, null));
+        flinkDeployment.getSpec().getFlinkConfiguration().put(key, "IMMEDIATE");
+        assertEquals(
+                "IMMEDIATE",
+                new FlinkConfigBuilder(flinkDeployment, conf)
+                        .applyFlinkConfiguration()
+                        .build()
+                        .getString(key, null));
+    }
+
+    @Test
     public void testApplyFlinkConfiguration() {
         Configuration configuration =
                 new FlinkConfigBuilder(flinkDeployment, new Configuration())

@@ -260,6 +260,8 @@ public class AdaptiveScheduler
 
     private boolean firstJustinRescale = true;
 
+    private long lastCheckpointRescaleTimestamp;
+
     public AdaptiveScheduler(
             JobGraph jobGraph,
             @Nullable JobResourceRequirements jobResourceRequirements,
@@ -624,7 +626,14 @@ public class AdaptiveScheduler
 
     @Override
     public CheckpointStatsSnapshot requestCheckpointStats() {
-        return state.getJob().getCheckpointStatsSnapshot();
+        final CheckpointStatsSnapshot snapshot = state.getJob().getCheckpointStatsSnapshot();
+        final RescaleCheckpointMode mode = configuration.get(RescaleCheckpointMode.OPTION);
+        if (snapshot == null
+                || mode == RescaleCheckpointMode.IMMEDIATE
+                || !jobGraph.isCheckpointingEnabled()) {
+            return snapshot;
+        }
+        return snapshot.withCheckpointRescale(mode.name(), lastCheckpointRescaleTimestamp);
     }
 
     @Override
@@ -1520,7 +1529,7 @@ public class AdaptiveScheduler
     @Override
     public Optional<CompletableFuture<CompletedCheckpoint>> checkpointBeforeRescale(ExecutionGraph graph) {
         var mode = configuration.get(RescaleCheckpointMode.OPTION);
-        if (mode == RescaleCheckpointMode.IMMEDIATE) {
+        if (mode == RescaleCheckpointMode.IMMEDIATE || !jobGraph.isCheckpointingEnabled()) {
             return Optional.empty();
         }
         var coordinator = graph.getCheckpointCoordinator();
@@ -1542,6 +1551,11 @@ public class AdaptiveScheduler
         LOG.info("Waiting for {} checkpoint before rescale", mode);
         return Optional.of(mode == RescaleCheckpointMode.FRESH
                 ? coordinator.triggerCheckpoint(false) : coordinator.getNextCompletedCheckpoint());
+    }
+
+    @Override
+    public void recordRescaleStart() {
+        lastCheckpointRescaleTimestamp = System.currentTimeMillis();
     }
 
     @Override

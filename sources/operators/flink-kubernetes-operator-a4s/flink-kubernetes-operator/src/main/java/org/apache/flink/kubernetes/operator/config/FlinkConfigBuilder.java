@@ -18,6 +18,7 @@
 package org.apache.flink.kubernetes.operator.config;
 
 import org.apache.flink.annotation.VisibleForTesting;
+import org.apache.flink.autoscaler.config.AutoScalerOptions;
 import org.apache.flink.client.deployment.application.ApplicationConfiguration;
 import org.apache.flink.configuration.ConfigOption;
 import org.apache.flink.configuration.ConfigOptions;
@@ -86,6 +87,11 @@ public class FlinkConfigBuilder {
 
     private static final Logger LOG = LoggerFactory.getLogger(FlinkConfigBuilder.class);
 
+    private static final ConfigOption<String> RESCALE_CHECKPOINT_MODE =
+            ConfigOptions.key("jobmanager.adaptive-scheduler.rescale-checkpoint.mode")
+                    .stringType()
+                    .noDefaultValue();
+
     public static final ConfigOption<FlinkVersion> FLINK_VERSION =
             ConfigOptions.key("$internal.flink.version")
                     .enumType(FlinkVersion.class)
@@ -141,6 +147,16 @@ public class FlinkConfigBuilder {
         // Parse config from spec's flinkConfiguration
         if (spec.getFlinkConfiguration() != null && !spec.getFlinkConfiguration().isEmpty()) {
             spec.getFlinkConfiguration().forEach(effectiveConfig::setString);
+        }
+
+        if (spec.getJob() != null
+                && spec.getMode() != KubernetesDeploymentMode.STANDALONE
+                && effectiveConfig.get(
+                        KubernetesOperatorConfigOptions.JOB_UPGRADE_INPLACE_SCALING_ENABLED)
+                && effectiveConfig.get(AutoScalerOptions.CHECKPOINT_RESCALE_ENABLED)) {
+            // A compatible adaptive scheduler advertises the active mode in the job's checkpoint
+            // response. Older runtimes ignore this setting and use the operator checkpoint gate.
+            setDefaultConf(RESCALE_CHECKPOINT_MODE, "FRESH");
         }
 
         // Adapt default rest service type from 1.15+
