@@ -10,6 +10,7 @@ Contents:
 - `config/env.sh`: shared machine, registry, image, kubeconfig, and path settings.
 - `monitoring/`: Prometheus, Grafana, Loki, PodMonitor, and dashboard manifests.
 - `aws/`: gp3 and one-node AWS monitoring values.
+- `cloud/`: provider profiles and the portable benchmark infrastructure contract.
 - `operator/`: Flink Kubernetes Operator Helm values.
 
 Machine defaults are in `config/env.sh`. Override them with environment

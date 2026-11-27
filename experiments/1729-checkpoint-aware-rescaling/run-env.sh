@@ -10,6 +10,34 @@ export QUERY="${QUERY:-q20}"
 export POLICY="${POLICY:-justin}"
 export EXPERIMENT_PROFILE="${EXPERIMENT_PROFILE:-paper}"
 
+if [[ -z "${CLOUD_PROVIDER:-}" ]]; then
+  if [[ "${EXPERIMENT_PROFILE}" == "normalized" ]]; then
+    export CLOUD_PROVIDER=aws
+  else
+    export CLOUD_PROVIDER=lab
+  fi
+fi
+
+case "${CLOUD_PROVIDER}" in
+  lab|aws|azure|gcp) ;;
+  *)
+    echo "CLOUD_PROVIDER must be lab, aws, azure, or gcp" >&2
+    return 1 2>/dev/null || exit 1
+    ;;
+esac
+
+export CLOUD_STATE_URI="${CLOUD_STATE_URI:-}"
+
+if [[ "${EXPERIMENT_PROFILE}" == "normalized" ]]; then
+  if [[ -z "${CLOUD_STATE_URI:-}" && -n "${S3_BUCKET:-}" ]]; then
+    export CLOUD_STATE_URI="s3://${S3_BUCKET}"
+  fi
+  if [[ -z "${CLOUD_STATE_URI:-}" ]]; then
+    echo "CLOUD_STATE_URI must be set for the normalized cloud profile" >&2
+    return 1 2>/dev/null || exit 1
+  fi
+fi
+
 case "${EXPERIMENT_PROFILE}:${QUERY}" in
   paper:q4|paper:q9)
     export TPS=40000
@@ -90,7 +118,7 @@ export MAX_EMIT_SPEED="${MAX_EMIT_SPEED:-false}"
 
 export RUN_ID
 if [[ "${EXPERIMENT_PROFILE}" == "normalized" ]]; then
-  export RUN_STORAGE_ROOT="s3://${S3_BUCKET:-__S3_BUCKET__}/flink-state/runs/${RUN_ID}"
+  export RUN_STORAGE_ROOT="${CLOUD_STATE_URI%/}/flink-state/runs/${RUN_ID}"
   export EXPECTED_JOB_NAME="${QUERY}_unique-normalized-checkpoint-aware-${POLICY}-${RUN_ID}"
 else
   export RUN_STORAGE_ROOT="/mnt/experiments/autoscaling-experiments/flink-state/runs/${RUN_ID}"
@@ -114,6 +142,7 @@ echo "  runtime=${FLINK_RUNTIME_IMAGE}"
 echo "  benchmark=${FLINK_BENCHMARK_IMAGE}"
 echo "  operator=${OPERATOR_IMAGE}"
 echo "  policy=${POLICY} profile=${EXPERIMENT_PROFILE} run_id=${RUN_ID}"
+echo "  cloud=${CLOUD_PROVIDER} state=${CLOUD_STATE_URI:-local} spot=${CLOUD_SPOT_MODE:-off}"
 echo "  checkpoint_rescale=${CHECKPOINT_RESCALE} checkpoint_interval=${CHECKPOINT_INTERVAL}"
 echo "  storage=${RUN_STORAGE_ROOT}"
 echo "  manifest=${RENDERED_MANIFEST}"

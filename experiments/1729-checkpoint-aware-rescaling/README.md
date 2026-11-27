@@ -28,6 +28,15 @@ Set `EXPERIMENT_PROFILE=normalized` and source
 profile. It replaces the ECR image, S3 bucket, Kafka endpoint, and run ID while
 keeping credentials outside Git.
 
+For cloud portability, use the provider profiles under
+[`cluster/cloud/`](../../cluster/cloud/). Set `CLOUD_PROVIDER` to `aws`,
+`azure`, or `gcp`, provide `CLOUD_STATE_URI`, `REGISTRY`, and
+`KAFKA_BOOTSTRAP`, then render the same normalized experiment. AWS uses S3 and
+ECR; Azure uses ABFS and ACR; GCP uses GCS and Artifact Registry. The runtime
+image must include the matching Flink filesystem plugin. The A4S renderer
+adapts the integrated paper A4S manifest to normalized cloud storage and the
+Kafka endpoint until dedicated normalized A4S copies are introduced.
+
 | Query | Producer rate | Fixed Kafka sources |
 |---|---:|---|
 | Q4 | 40,000 events/s | bid P6, auction P3 |
