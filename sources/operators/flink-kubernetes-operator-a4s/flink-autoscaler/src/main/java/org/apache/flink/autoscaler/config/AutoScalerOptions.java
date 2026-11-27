@@ -72,8 +72,8 @@ public class AutoScalerOptions {
                     .defaultValue(false)
                     .withFallbackKeys(oldOperatorConfigKey("checkpoint-rescale.enabled"))
                     .withDescription(
-                            "Require a fresh completed checkpoint before applying an autoscaler "
-                                    + "scaling decision.");
+                            "Coordinate autoscaler decisions with a durable checkpoint. A compatible "
+                                    + "JobManager uses its checkpoint mode, otherwise the operator triggers one.");
 
     public static final ConfigOption<Duration> CHECKPOINT_RESCALE_CHECKPOINT_TIMEOUT =
             autoScalerConfig("checkpoint-rescale.checkpoint-timeout")
@@ -90,8 +90,8 @@ public class AutoScalerOptions {
                     .defaultValue(Duration.ofMinutes(10))
                     .withFallbackKeys(oldOperatorConfigKey("checkpoint-rescale.restore-timeout"))
                     .withDescription(
-                            "Maximum time to wait for the checkpoint-gated target to return "
-                                    + "to RUNNING.");
+                            "Time before a checkpoint-gated restore is overdue. The operator continues "
+                                    + "observing a JobManager-owned target after the deadline.");
 
     public static final ConfigOption<Boolean> CHECKPOINT_RESCALE_PRODUCER_PAUSE_ENABLED =
             autoScalerConfig("checkpoint-rescale.producer-pause.enabled")

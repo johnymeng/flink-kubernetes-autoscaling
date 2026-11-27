@@ -27,6 +27,7 @@ import org.apache.flink.configuration.PipelineOptions;
 import org.apache.flink.core.execution.CheckpointType;
 import org.apache.flink.kubernetes.operator.autoscaler.state.KubernetesAutoScalerStateStore;
 import org.apache.flink.kubernetes.operator.observer.CheckpointFetchResult;
+import org.apache.flink.kubernetes.operator.service.CheckpointHistoryWrapper;
 import org.apache.flink.runtime.rest.messages.job.JobDetailsInfo;
 
 import lombok.Value;
@@ -205,20 +206,14 @@ public class CheckpointRescaleManager
                     return Optional.empty();
                 case WAITING_CHECKPOINT:
                     waitForCheckpointSlot(context, transaction);
-                    return Optional.empty();
+                    break;
                 case CHECKPOINT_TRIGGERED:
                     pollCheckpoint(context, transaction);
-                    if (transaction.getPhase() != Phase.READY_TO_APPLY) {
-                        return Optional.empty();
-                    }
-                    // Fall through after the successful checkpoint has been persisted.
+                    break;
                 case READY_TO_APPLY:
-                    transaction.setAppliedTimestamp(clock.instant());
-                    transaction.setTargetApplied(true);
-                    transition(context, transaction, Phase.APPLYING);
-                    return Optional.of(frozen);
+                    break;
                 case APPLYING:
-                    if (checkTimeout(context, transaction, CHECKPOINT_RESCALE_RESTORE_TIMEOUT)) {
+                    if (checkRestoreTimeout(context, transaction)) {
                         return Optional.empty();
                     }
                     if (!currentJobMatches(context, transaction)) {
@@ -240,6 +235,13 @@ public class CheckpointRescaleManager
                 default:
                     return Optional.empty();
             }
+            if (transaction.getPhase() != Phase.READY_TO_APPLY) {
+                return Optional.empty();
+            }
+            transaction.setAppliedTimestamp(clock.instant());
+            transaction.setTargetApplied(true);
+            transition(context, transaction, Phase.APPLYING);
+            return Optional.of(frozen);
         } catch (Exception e) {
             fail(
                     context,
@@ -323,14 +325,30 @@ public class CheckpointRescaleManager
         if (checkTimeout(context, transaction, CHECKPOINT_RESCALE_CHECKPOINT_TIMEOUT)) {
             return;
         }
-        var checkpointInfo =
+        if (!currentJobMatches(context, transaction)) {
+            fail(context, transaction, "Job ID changed before checkpoint rescale", null);
+            return;
+        }
+        var history =
                 context.getResourceContext()
                         .getFlinkService()
-                        .getCheckpointInfo(context.getJobID(), runtimeConfig(context));
-        if (checkpointInfo.f1.isPresent()) {
+                        .getCheckpointHistory(context.getJobID(), runtimeConfig(context));
+        if (history.getRescaleCheckpointMode() != null) {
+            transaction.setPreviousNativeRescaleTimestamp(
+                    history.getLastCheckpointRescaleTimestamp());
+            transition(context, transaction, Phase.READY_TO_APPLY);
+            LOG.info(
+                    "Handing checkpoint rescale {} to JobManager for job {} in {} mode",
+                    transaction.getTransactionId(),
+                    transaction.getJobId(),
+                    history.getRescaleCheckpointMode());
+            return;
+        }
+        var pending = history.getInProgressCheckpoint();
+        if (pending.isPresent()) {
             LOG.info(
                     "Waiting for checkpoint {} before triggering the rescale checkpoint",
-                    checkpointInfo.f1.get().getId());
+                    pending.get().getId());
             return;
         }
 
@@ -376,7 +394,7 @@ public class CheckpointRescaleManager
     private void verifyRestoredTarget(
             KubernetesJobAutoScalerContext context, CheckpointRescaleTransaction transaction)
             throws Exception {
-        if (checkTimeout(context, transaction, CHECKPOINT_RESCALE_RESTORE_TIMEOUT)) {
+        if (checkRestoreTimeout(context, transaction)) {
             return;
         }
         if (!currentJobMatches(context, transaction)) {
@@ -388,7 +406,18 @@ public class CheckpointRescaleManager
             return;
         }
 
-        long runningTimestamp = getRunningTimestamp(context);
+        long runningTimestamp;
+        try {
+            runningTimestamp = getRunningTimestamp(context);
+        } catch (Exception error) {
+            if (transaction.getPreviousNativeRescaleTimestamp() == null) {
+                throw error;
+            }
+            LOG.debug(
+                    "JobManager is temporarily unavailable while observing a pending native resize",
+                    error);
+            return;
+        }
         if (runningTimestamp <= transaction.getInitialRunningTimestamp()) {
             return;
         }
@@ -398,7 +427,35 @@ public class CheckpointRescaleManager
             return;
         }
 
-        recordObservedRestartDuration(context, transaction, runningTimestamp);
+        Instant restartStart = transaction.getAppliedTimestamp();
+        if (transaction.getPreviousNativeRescaleTimestamp() != null) {
+            CheckpointHistoryWrapper history;
+            try {
+                history =
+                        context.getResourceContext()
+                                .getFlinkService()
+                                .getCheckpointHistory(context.getJobID(), runtimeConfig(context));
+            } catch (Exception error) {
+                LOG.debug(
+                        "Checkpoint history is temporarily unavailable while verifying a native"
+                            + " resize",
+                        error);
+                return;
+            }
+            var restored = history.getLatestRestoredCheckpoint();
+            long cutover = history.getLastCheckpointRescaleTimestamp();
+            // The REST history can briefly describe the preceding execution. Only accept a
+            // restore that follows this job's new native cutover, using JobManager timestamps.
+            if (cutover <= transaction.getPreviousNativeRescaleTimestamp()
+                    || restored.isEmpty()
+                    || restored.get().getTimestamp() < cutover
+                    || runningTimestamp < cutover) {
+                return;
+            }
+            transaction.setCompletedCheckpointId(restored.get().getId());
+            restartStart = Instant.ofEpochMilli(cutover);
+        }
+        recordObservedRestartDuration(context, transaction, runningTimestamp, restartStart);
         if (producerPauseEnabled(context)) {
             transition(context, transaction, Phase.WAITING_PRODUCER_RESUME);
             LOG.info(
@@ -428,6 +485,7 @@ public class CheckpointRescaleManager
     private void complete(
             KubernetesJobAutoScalerContext context, CheckpointRescaleTransaction transaction)
             throws Exception {
+        transaction.setError(null);
         transition(context, transaction, Phase.COMPLETED);
         LOG.info(
                 "Checkpoint rescale completed after checkpoint {} with a {} ms restart",
@@ -438,9 +496,9 @@ public class CheckpointRescaleManager
     private void recordObservedRestartDuration(
             KubernetesJobAutoScalerContext context,
             CheckpointRescaleTransaction transaction,
-            long runningTimestamp)
+            long runningTimestamp,
+            Instant appliedTimestamp)
             throws Exception {
-        var appliedTimestamp = transaction.getAppliedTimestamp();
         if (appliedTimestamp == null) {
             throw new IllegalStateException("Applied timestamp is unavailable");
         }
@@ -507,6 +565,27 @@ public class CheckpointRescaleManager
                 LOG.warn("Ignoring retry because checkpoint rescale has not failed");
             }
             return true;
+        }
+        return false;
+    }
+
+    private boolean checkRestoreTimeout(
+            KubernetesJobAutoScalerContext context, CheckpointRescaleTransaction transaction)
+            throws Exception {
+        if (transaction.getPreviousNativeRescaleTimestamp() == null) {
+            return checkTimeout(context, transaction, CHECKPOINT_RESCALE_RESTORE_TIMEOUT);
+        }
+        // The JobManager still owns the pending target and can apply it on a later checkpoint.
+        // Keep observing across an outage so the next successful restore releases the gate.
+        var deadline =
+                transaction
+                        .getAppliedTimestamp()
+                        .plus(context.getConfiguration().get(CHECKPOINT_RESCALE_RESTORE_TIMEOUT));
+        if (transaction.getError() == null && clock.instant().isAfter(deadline)) {
+            transaction.setError(
+                    "Still waiting for the JobManager to checkpoint and restore the target");
+            LOG.warn("{} for job {}", transaction.getError(), transaction.getJobId());
+            persist(context, transaction);
         }
         return false;
     }

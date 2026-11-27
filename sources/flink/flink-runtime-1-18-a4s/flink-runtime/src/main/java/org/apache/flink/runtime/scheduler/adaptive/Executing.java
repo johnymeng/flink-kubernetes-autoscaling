@@ -168,6 +168,7 @@ class Executing extends StateWithExecutionGraph implements ResourceListener {
     }
 
     private void restartForRescale() {
+        context.recordRescaleStart();
         getLogger().info("Can change the parallelism of job. Restarting job.");
         context.goToRestarting(getExecutionGraph(), getExecutionGraphHandler(),
                 getOperatorCoordinatorHandler(), Duration.ZERO, getFailures());
@@ -228,6 +229,8 @@ class Executing extends StateWithExecutionGraph implements ResourceListener {
          * @return true, if we should rescale
          */
         boolean shouldRescale(ExecutionGraph executionGraph);
+
+        default void recordRescaleStart() {}
 
         default Optional<CompletableFuture<CompletedCheckpoint>> checkpointBeforeRescale(ExecutionGraph graph) {
             return Optional.empty();

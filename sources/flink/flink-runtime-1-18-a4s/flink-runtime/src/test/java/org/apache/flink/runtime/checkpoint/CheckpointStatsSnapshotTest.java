@@ -55,7 +55,12 @@ public class CheckpointStatsSnapshotTest {
         CheckpointStatsSnapshot snapshot =
                 new CheckpointStatsSnapshot(counts, summary.createSnapshot(), history, restored);
 
-        CheckpointStatsSnapshot copy = CommonTestUtils.createCopySerializable(snapshot);
+        CheckpointStatsSnapshot copy =
+                CommonTestUtils.createCopySerializable(
+                        snapshot.withCheckpointRescale("FRESH", 1234L));
+        assertEquals(null, snapshot.getRescaleCheckpointMode());
+        assertEquals("FRESH", copy.getRescaleCheckpointMode());
+        assertEquals(1234L, copy.getLastCheckpointRescaleTimestamp());
 
         assertEquals(
                 counts.getNumberOfCompletedCheckpoints(),

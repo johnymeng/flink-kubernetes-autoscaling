@@ -56,6 +56,31 @@ public class CheckpointHistoryWrapper implements ResponseBody {
     @JsonProperty(FIELD_NAME_HISTORY)
     private ArrayNode history;
 
+    @JsonProperty("rescale_checkpoint_mode")
+    private String rescaleCheckpointMode;
+
+    @JsonProperty("last_checkpoint_rescale_timestamp")
+    private long lastCheckpointRescaleTimestamp;
+
+    public Optional<CompletedCheckpointInfo> getLatestRestoredCheckpoint() {
+        if (latestCheckpoints == null) {
+            return Optional.empty();
+        }
+        var restored = latestCheckpoints.path(FIELD_NAME_RESTORED);
+        var timestamp =
+                restored.path(
+                        CheckpointingStatistics.RestoredCheckpointStatistics
+                                .FIELD_NAME_RESTORE_TIMESTAMP);
+        if (!restored.path(FIELD_NAME_ID).isIntegralNumber() || !timestamp.isIntegralNumber()) {
+            return Optional.empty();
+        }
+        return Optional.of(
+                new CompletedCheckpointInfo(
+                        restored.get(FIELD_NAME_ID).asLong(),
+                        restored.path(FIELD_NAME_EXTERNAL_PATH).asText(null),
+                        timestamp.asLong()));
+    }
+
     public Optional<PendingCheckpointInfo> getInProgressCheckpoint() {
         if (history == null || history.isEmpty()) {
             return Optional.empty();

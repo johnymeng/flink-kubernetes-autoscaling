@@ -188,7 +188,13 @@ public class CheckpointingStatisticsHandler
                                 abstractCheckpointStats, false));
             }
 
-            return new CheckpointingStatistics(counts, summary, latestCheckpoints, history);
+            return new CheckpointingStatistics(
+                    counts,
+                    summary,
+                    latestCheckpoints,
+                    history,
+                    checkpointStatsSnapshot.getRescaleCheckpointMode(),
+                    checkpointStatsSnapshot.getLastCheckpointRescaleTimestamp());
         }
     }
 }

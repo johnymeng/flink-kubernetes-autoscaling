@@ -85,18 +85,20 @@ jobmanager.scheduler: adaptive
 
 ### Waiting for a checkpoint before an in-place resize
 
-For a checkpointed job using the adaptive scheduler, the Kubernetes operator can take a fresh checkpoint before applying an autoscaler decision. Set these options in the FlinkDeployment's `spec.flinkConfiguration` to keep input flowing during the resize.
+For a checkpointed job using the adaptive scheduler, the operator can coordinate a parallelism or resource-profile change with a durable checkpoint. This includes A4S memory-only changes. Set these options in the FlinkDeployment's `spec.flinkConfiguration` to keep input flowing during the resize.
 
 ```yaml
 job.autoscaler.checkpoint-rescale.enabled: "true"
 job.autoscaler.checkpoint-rescale.producer-pause.enabled: "false"
 ```
 
-Both options default to `false`. When checkpoint gating is enabled, the operator waits for any in-flight checkpoint, triggers one for the pending resize, and waits for it to complete before applying the new parallelism or resource profiles. This also covers an A4S memory-only change. Flink can restore a newer periodic checkpoint if one completes before the resize.
+Both options default to `false`. The operator records the target in the job's autoscaler ConfigMap. Producer pause requires an external controller that acknowledges pause and resume requests.
 
-The operator stores the target and progress in the job's autoscaler ConfigMap. If the checkpoint fails or times out, the resize stays blocked. After resolving the cause, increase the numeric `autoscaling.flink.apache.org/checkpoint-rescale-retry-nonce` annotation on the FlinkDeployment to retry. The optional producer pause requires an external controller that acknowledges pause and resume requests.
+For a native application with in-place scaling enabled, the operator defaults `jobmanager.adaptive-scheduler.rescale-checkpoint.mode` to `FRESH` when checkpoint gating is enabled. An explicit job setting takes precedence. A compatible JobManager reports its active mode in `GET /jobs/:jobid/checkpoints`. The operator then sends the target immediately. In `FRESH` mode the JobManager requests a checkpoint and keeps the current tasks running. If that checkpoint fails and the job is still running, the next successful periodic checkpoint can release the pending resize automatically. The operator records the checkpoint Flink actually restored. Once the restore deadline passes, the transaction reports that it is still waiting and continues observing. Flink's own tolerable-checkpoint-failure setting still governs job failures.
 
-With Kubernetes high availability, the operator can watch for completed checkpoints and check the pending request immediately. A notification wakes the deployment that owns the checkpoint. The operator confirms the request through Flink's REST API before applying the resize. Scheduled reconciliation also checks for completion, including when a notification is missed or the job uses another HA backend.
+For older runtimes and jobs using `IMMEDIATE`, the operator waits for any checkpoint in progress, triggers a checkpoint, confirms it through REST and applies the target. Flink can restore a newer periodic checkpoint if one completes before the resize. If this operator-triggered checkpoint fails or times out, increase the numeric `autoscaling.flink.apache.org/checkpoint-rescale-retry-nonce` annotation on the FlinkDeployment after resolving the cause.
+
+With Kubernetes high availability, the operator can watch for checkpoint completion to wake the deployment with a pending operator-triggered request. Scheduled reconciliation also checks the request, including when a notification is missed or the job uses another HA backend. JobManager-owned resizes receive completion directly inside Flink.
 
 The operator starts this watch automatically when its **operator-wide** configuration enables `job.autoscaler.checkpoint-rescale.enabled`. If you enable checkpoint waiting only on individual FlinkDeployments, set `kubernetes.operator.checkpoint-rescale.watch.enabled: "true"` in the **operator configuration** to use the watch. Set the watch option to `"false"` to use scheduled checks alone. Restart the operator after changing the watch setting. Its service account needs permission to list and watch ConfigMaps in the watched namespaces. The Helm chart grants both.
 

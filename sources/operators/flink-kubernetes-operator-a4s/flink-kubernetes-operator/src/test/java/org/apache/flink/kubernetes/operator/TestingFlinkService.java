@@ -673,6 +673,23 @@ public class TestingFlinkService extends AbstractFlinkService {
     }
 
     @Override
+    public CheckpointHistoryWrapper getCheckpointHistory(JobID jobId, Configuration conf)
+            throws Exception {
+        var info = getCheckpointInfo(jobId, conf);
+        return new CheckpointHistoryWrapper() {
+            @Override
+            public Optional<PendingCheckpointInfo> getInProgressCheckpoint() {
+                return info.f1;
+            }
+
+            @Override
+            public Optional<CompletedCheckpointInfo> getLatestCompletedCheckpoint() {
+                return info.f0;
+            }
+        };
+    }
+
+    @Override
     public boolean isJobManagerPortReady(Configuration config) {
         return isPortReady;
     }

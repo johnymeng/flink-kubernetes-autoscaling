@@ -574,6 +574,14 @@ public abstract class AbstractFlinkService implements FlinkService {
                     Optional<CheckpointHistoryWrapper.CompletedCheckpointInfo>,
                     Optional<CheckpointHistoryWrapper.PendingCheckpointInfo>>
             getCheckpointInfo(JobID jobId, Configuration conf) throws Exception {
+        var checkpoints = getCheckpointHistory(jobId, conf);
+        return Tuple2.of(
+                checkpoints.getLatestCompletedCheckpoint(), checkpoints.getInProgressCheckpoint());
+    }
+
+    @Override
+    public CheckpointHistoryWrapper getCheckpointHistory(JobID jobId, Configuration conf)
+            throws Exception {
         try (var clusterClient = getClusterClient(conf)) {
 
             var headers = CustomCheckpointingStatisticsHeaders.getInstance();
@@ -583,13 +591,8 @@ public abstract class AbstractFlinkService implements FlinkService {
             CompletableFuture<CheckpointHistoryWrapper> response =
                     clusterClient.sendRequest(headers, params, EmptyRequestBody.getInstance());
 
-            var checkpoints =
-                    response.get(
-                            operatorConfig.getFlinkClientTimeout().getSeconds(), TimeUnit.SECONDS);
-
-            return Tuple2.of(
-                    checkpoints.getLatestCompletedCheckpoint(),
-                    checkpoints.getInProgressCheckpoint());
+            return response.get(
+                    operatorConfig.getFlinkClientTimeout().getSeconds(), TimeUnit.SECONDS);
         }
     }
 

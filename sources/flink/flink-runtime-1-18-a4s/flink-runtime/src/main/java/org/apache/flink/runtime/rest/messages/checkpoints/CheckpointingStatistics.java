@@ -23,6 +23,7 @@ import org.apache.flink.runtime.rest.messages.ResponseBody;
 import org.apache.flink.util.Preconditions;
 
 import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.annotation.JsonCreator;
+import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.annotation.JsonInclude;
 import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.annotation.JsonProperty;
 
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -46,6 +47,10 @@ public class CheckpointingStatistics implements ResponseBody {
 
     public static final String FIELD_NAME_HISTORY = "history";
 
+    public static final String FIELD_NAME_RESCALE_CHECKPOINT_MODE = "rescale_checkpoint_mode";
+    public static final String FIELD_NAME_LAST_CHECKPOINT_RESCALE_TIMESTAMP =
+            "last_checkpoint_rescale_timestamp";
+
     @JsonProperty(FIELD_NAME_COUNTS)
     private final Counts counts;
 
@@ -58,16 +63,39 @@ public class CheckpointingStatistics implements ResponseBody {
     @JsonProperty(FIELD_NAME_HISTORY)
     private final List<CheckpointStatistics> history;
 
+    @Nullable
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @JsonProperty(FIELD_NAME_RESCALE_CHECKPOINT_MODE)
+    private final String rescaleCheckpointMode;
+
+    @JsonInclude(JsonInclude.Include.NON_DEFAULT)
+    @JsonProperty(FIELD_NAME_LAST_CHECKPOINT_RESCALE_TIMESTAMP)
+    private final long lastCheckpointRescaleTimestamp;
+
+    public CheckpointingStatistics(
+            Counts counts,
+            Summary summary,
+            LatestCheckpoints latest,
+            List<CheckpointStatistics> history) {
+        this(counts, summary, latest, history, null, 0L);
+    }
+
     @JsonCreator
     public CheckpointingStatistics(
             @JsonProperty(FIELD_NAME_COUNTS) Counts counts,
             @JsonProperty(FIELD_NAME_SUMMARY) Summary summary,
             @JsonProperty(FIELD_NAME_LATEST_CHECKPOINTS) LatestCheckpoints latestCheckpoints,
-            @JsonProperty(FIELD_NAME_HISTORY) List<CheckpointStatistics> history) {
+            @JsonProperty(FIELD_NAME_HISTORY) List<CheckpointStatistics> history,
+            @Nullable @JsonProperty(FIELD_NAME_RESCALE_CHECKPOINT_MODE)
+                    String rescaleCheckpointMode,
+            @JsonProperty(FIELD_NAME_LAST_CHECKPOINT_RESCALE_TIMESTAMP)
+                    long lastCheckpointRescaleTimestamp) {
         this.counts = Preconditions.checkNotNull(counts);
         this.summary = Preconditions.checkNotNull(summary);
         this.latestCheckpoints = Preconditions.checkNotNull(latestCheckpoints);
         this.history = Preconditions.checkNotNull(history);
+        this.rescaleCheckpointMode = rescaleCheckpointMode;
+        this.lastCheckpointRescaleTimestamp = lastCheckpointRescaleTimestamp;
     }
 
     public Counts getCounts() {
@@ -98,12 +126,20 @@ public class CheckpointingStatistics implements ResponseBody {
         return Objects.equals(counts, that.counts)
                 && Objects.equals(summary, that.summary)
                 && Objects.equals(latestCheckpoints, that.latestCheckpoints)
-                && Objects.equals(history, that.history);
+                && Objects.equals(history, that.history)
+                && Objects.equals(rescaleCheckpointMode, that.rescaleCheckpointMode)
+                && lastCheckpointRescaleTimestamp == that.lastCheckpointRescaleTimestamp;
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(counts, summary, latestCheckpoints, history);
+        return Objects.hash(
+                counts,
+                summary,
+                latestCheckpoints,
+                history,
+                rescaleCheckpointMode,
+                lastCheckpointRescaleTimestamp);
     }
 
     // ------------------------------------------------------------------

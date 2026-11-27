@@ -165,7 +165,9 @@ public class CheckpointingStatisticsTest
                 counts,
                 summary,
                 latestCheckpoints,
-                Arrays.asList(completed, savepoint, failed, pending));
+                Arrays.asList(completed, savepoint, failed, pending),
+                "FRESH",
+                1234L);
     }
 
     @Test
