@@ -156,6 +156,39 @@ class CheckpointCoordinatorTest extends TestLogger {
             TestingUtils.defaultExecutorExtension();
 
     @Test
+    void rescaleWaiterSurvivesFailedCheckpointUntilDurableSuccess() throws Exception {
+        JobVertexID vertex = new JobVertexID();
+        ExecutionGraph graph = new CheckpointCoordinatorTestingUtils.CheckpointExecutionGraphBuilder()
+                .addJobVertex(vertex).build(EXECUTOR_RESOURCE.getExecutor());
+        CheckpointCoordinator coordinator = new CheckpointCoordinatorBuilder()
+                .setTimer(manuallyTriggeredScheduledExecutor).build(graph);
+        try {
+            coordinator.startCheckpointScheduler();
+            var waiter = coordinator.getNextCompletedCheckpoint();
+            assertThat(coordinator.getNextCompletedCheckpoint()).isSameAs(waiter);
+            var first = coordinator.triggerCheckpoint(true);
+            manuallyTriggeredScheduledExecutor.triggerAll();
+            declineCheckpoint(1L, coordinator, vertex, graph);
+            assertThat(first.isCompletedExceptionally()).isTrue();
+            assertThat(waiter.isDone()).isFalse();
+            var second = coordinator.triggerCheckpoint(true);
+            manuallyTriggeredScheduledExecutor.triggerAll();
+            ackCheckpoint(2L, coordinator, vertex, graph, handle(), handle(), handle());
+            assertThat(waiter.get()).isSameAs(second.get());
+            assertThat(waiter.get().getCheckpointID()).isEqualTo(2L);
+            var next = coordinator.getNextCompletedCheckpoint();
+            assertThat(next.isDone()).isFalse();
+            coordinator.shutdown();
+            assertThat(next.isCompletedExceptionally()).isTrue();
+            assertThat(coordinator.getNextCompletedCheckpoint().isCompletedExceptionally()).isTrue();
+        } finally {
+            if (!coordinator.isShutdown()) {
+                coordinator.shutdown();
+            }
+        }
+    }
+
+    @Test
     void testSharedStateNotDiscaredOnAbort() throws Exception {
         JobVertexID v1 = new JobVertexID(), v2 = new JobVertexID();
 

@@ -29,6 +29,7 @@ import org.apache.flink.runtime.blob.PermanentBlobKey;
 import org.apache.flink.runtime.checkpoint.CheckpointCoordinator;
 import org.apache.flink.runtime.checkpoint.CheckpointCoordinatorTestingUtils;
 import org.apache.flink.runtime.checkpoint.CheckpointScheduling;
+import org.apache.flink.runtime.checkpoint.CompletedCheckpoint;
 import org.apache.flink.runtime.client.JobExecutionException;
 import org.apache.flink.runtime.concurrent.ComponentMainThreadExecutor;
 import org.apache.flink.runtime.deployment.TaskDeploymentDescriptorFactory;
@@ -248,6 +249,69 @@ public class ExecutingTest extends TestLogger {
                         assertThat(archivedExecutionGraph.getState(), is(JobStatus.SUSPENDED));
                     });
             exec.suspend(new RuntimeException("suspend"));
+        }
+    }
+
+    @Test
+    public void failedFreshCheckpointAllowsOneResizeAfterTheNextSuccessfulCheckpoint()
+            throws Exception {
+        var fresh = new CompletableFuture<CompletedCheckpoint>();
+        var periodic = new CompletableFuture<CompletedCheckpoint>();
+        var coordinator = org.mockito.Mockito.mock(CheckpointCoordinator.class);
+        org.mockito.Mockito.when(coordinator.getNextCompletedCheckpoint()).thenReturn(periodic);
+        var graph = new MockExecutionGraph(Collections::emptyList) {
+            @Override
+            public CheckpointCoordinator getCheckpointCoordinator() {
+                return coordinator;
+            }
+        };
+        try (MockExecutingContext ctx = new MockExecutingContext() {
+            @Override
+            public Optional<CompletableFuture<CompletedCheckpoint>> checkpointBeforeRescale(ExecutionGraph graph) {
+                return Optional.of(fresh);
+            }
+        }) {
+            var exec = new ExecutingStateBuilder().setExecutionGraph(graph).build(ctx);
+            ctx.setCanScaleUp(() -> true);
+            exec.onNewResourceRequirements();
+            fresh.completeExceptionally(new RuntimeException("checkpoint storage unavailable"));
+            ctx.assertNoStateTransition();
+            exec.onNewResourceRequirements();
+            ctx.setExpectRestarting(args -> assertThat(args.getBackoffTime(), is(Duration.ZERO)));
+            periodic.complete(org.mockito.Mockito.mock(CompletedCheckpoint.class));
+            org.mockito.Mockito.verify(coordinator).getNextCompletedCheckpoint();
+        }
+    }
+
+    @Test
+    public void pendingRescaleWaitsForCompletionOnceAndRechecksLatestTarget() throws Exception {
+        for (boolean stillNeeded : new boolean[] {false, true}) {
+            var next = new CompletableFuture<CompletedCheckpoint>();
+            var registrations = new java.util.concurrent.atomic.AtomicInteger();
+            var restarts = new java.util.concurrent.atomic.AtomicInteger();
+            try (MockExecutingContext ctx = new MockExecutingContext() {
+                @Override
+                public Optional<CompletableFuture<CompletedCheckpoint>> checkpointBeforeRescale(ExecutionGraph graph) {
+                    registrations.incrementAndGet();
+                    return Optional.of(next);
+                }
+                @Override
+                public boolean stillNeedsRescale(ExecutionGraph graph) {
+                    return stillNeeded;
+                }
+            }) {
+                var executing = new ExecutingStateBuilder().build(ctx);
+                ctx.setCanScaleUp(() -> true);
+                executing.onNewResourceRequirements();
+                executing.onNewResourceRequirements();
+                assertThat(registrations.get(), is(1));
+                assertThat(restarts.get(), is(0));
+                if (stillNeeded) {
+                    ctx.setExpectRestarting(args -> restarts.incrementAndGet());
+                }
+                next.complete(org.mockito.Mockito.mock(CompletedCheckpoint.class));
+                assertThat(restarts.get(), is(stillNeeded ? 1 : 0));
+            }
         }
     }
 

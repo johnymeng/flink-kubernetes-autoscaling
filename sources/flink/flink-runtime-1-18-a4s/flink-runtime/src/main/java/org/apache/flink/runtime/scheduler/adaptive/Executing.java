@@ -40,6 +40,7 @@ import javax.annotation.Nullable;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ScheduledFuture;
 
@@ -47,6 +48,7 @@ import java.util.concurrent.ScheduledFuture;
 class Executing extends StateWithExecutionGraph implements ResourceListener {
 
     private final Context context;
+    private boolean awaitingRescaleCheckpoint;
 
     Executing(
             ExecutionGraph executionGraph,
@@ -133,15 +135,42 @@ class Executing extends StateWithExecutionGraph implements ResourceListener {
     }
 
     private void maybeRescale() {
-        if (context.shouldRescale(getExecutionGraph())) {
-            getLogger().info("Can change the parallelism of job. Restarting job.");
-            context.goToRestarting(
-                    getExecutionGraph(),
-                    getExecutionGraphHandler(),
-                    getOperatorCoordinatorHandler(),
-                    Duration.ofMillis(0L),
-                    getFailures());
+        if (!context.shouldRescale(getExecutionGraph()) || awaitingRescaleCheckpoint) {
+            return;
         }
+        var checkpoint = context.checkpointBeforeRescale(getExecutionGraph());
+        if (checkpoint.isEmpty()) {
+            restartForRescale();
+            return;
+        }
+        awaitingRescaleCheckpoint = true;
+        checkpoint.get().whenComplete((completed, failure) ->
+                context.runIfState(this, () -> {
+                    if (failure != null) {
+                        getLogger().warn("Waiting for the next successful checkpoint after a failed resize checkpoint", failure);
+                        var coordinator = getExecutionGraph().getCheckpointCoordinator();
+                        if (!coordinator.isShutdown()) {
+                            coordinator.getNextCompletedCheckpoint().thenAccept(cp -> context.runIfState(
+                                    this, () -> completeRescale(cp), Duration.ZERO));
+                        }
+                        return;
+                    }
+                    completeRescale(completed);
+                }, Duration.ZERO));
+    }
+
+    private void completeRescale(CompletedCheckpoint checkpoint) {
+        awaitingRescaleCheckpoint = false;
+        if (context.stillNeedsRescale(getExecutionGraph())) {
+            getLogger().info("Applying pending rescale after durable checkpoint {}", checkpoint.getCheckpointID());
+            restartForRescale();
+        }
+    }
+
+    private void restartForRescale() {
+        getLogger().info("Can change the parallelism of job. Restarting job.");
+        context.goToRestarting(getExecutionGraph(), getExecutionGraphHandler(),
+                getOperatorCoordinatorHandler(), Duration.ZERO, getFailures());
     }
 
     CompletableFuture<String> stopWithSavepoint(
@@ -199,6 +228,14 @@ class Executing extends StateWithExecutionGraph implements ResourceListener {
          * @return true, if we should rescale
          */
         boolean shouldRescale(ExecutionGraph executionGraph);
+
+        default Optional<CompletableFuture<CompletedCheckpoint>> checkpointBeforeRescale(ExecutionGraph graph) {
+            return Optional.empty();
+        }
+
+        default boolean stillNeedsRescale(ExecutionGraph graph) {
+            return true;
+        }
 
         /**
          * Runs the given action after a delay if the state at this time equals the expected state.
