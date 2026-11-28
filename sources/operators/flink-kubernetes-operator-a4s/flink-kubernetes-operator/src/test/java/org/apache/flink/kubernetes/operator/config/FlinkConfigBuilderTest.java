@@ -124,7 +124,7 @@ public class FlinkConfigBuilderTest {
         settings.put("jobmanager.scheduler", "adaptive");
         settings.put("job.autoscaler.enabled", "true");
         settings.put("job.autoscaler.scaling.enabled", "true");
-        assertEquals("PERIODIC", checkpointMode(conf));
+        assertEquals("FRESH", checkpointMode(conf));
         // The old 1.18 prototype knows the public mode key but loses profiles after failover.
         assertFalse(
                 new FlinkConfigBuilder(flinkDeployment, new Configuration(conf))
@@ -170,6 +170,8 @@ public class FlinkConfigBuilderTest {
         assertEquals("IMMEDIATE", checkpointMode(conf));
         settings.remove("job.autoscaler.checkpoint-rescale.enabled");
         assertEquals("IMMEDIATE", checkpointMode(conf));
+        settings.put(FlinkConfigBuilder.RESCALE_CHECKPOINT_MODE.key(), "PERIODIC");
+        assertEquals("PERIODIC", checkpointMode(conf));
     }
 
     private String checkpointMode(Configuration conf) {
@@ -177,12 +179,13 @@ public class FlinkConfigBuilderTest {
                 new FlinkConfigBuilder(flinkDeployment, new Configuration(conf))
                         .applyFlinkConfiguration()
                         .build();
+        // The old compatible runtime can read only the periodic marker during a rolling upgrade.
+        assertEquals(
+                jobConfig.get(CheckpointRescaleOptions.DEFAULT_TO_FRESH),
+                jobConfig.get(CheckpointRescaleOptions.DEFAULT_TO_PERIODIC));
         return jobConfig
                 .getOptional(FlinkConfigBuilder.RESCALE_CHECKPOINT_MODE)
-                .orElse(
-                        jobConfig.get(CheckpointRescaleOptions.DEFAULT_TO_PERIODIC)
-                                ? "PERIODIC"
-                                : null);
+                .orElse(jobConfig.get(CheckpointRescaleOptions.DEFAULT_TO_FRESH) ? "FRESH" : null);
     }
 
     @Test

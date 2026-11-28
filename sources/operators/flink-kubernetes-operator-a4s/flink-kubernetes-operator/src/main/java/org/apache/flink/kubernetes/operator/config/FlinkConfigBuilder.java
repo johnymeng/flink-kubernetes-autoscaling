@@ -166,8 +166,8 @@ public class FlinkConfigBuilder {
                             != SchedulerExecutionMode.REACTIVE
                     && effectiveConfig.get(AutoScalerOptions.AUTOSCALER_ENABLED)
                     && effectiveConfig.get(AutoScalerOptions.SCALING_ENABLED)) {
-                // Only the native scheduler knows which graph and checkpoint can release its
-                // pending target. Older schedulers ignore this key and keep their existing path.
+                effectiveConfig.set(CheckpointRescaleOptions.DEFAULT_TO_FRESH, true);
+                // A coordinator from the previous version reads only the periodic marker.
                 effectiveConfig.set(CheckpointRescaleOptions.DEFAULT_TO_PERIODIC, true);
             }
         }

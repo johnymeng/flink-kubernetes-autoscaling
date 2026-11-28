@@ -39,11 +39,14 @@ public enum RescaleCheckpointMode {
                     .withDescription("Recovery-point policy for an adaptive restart.");
 
     static RescaleCheckpointMode resolve(Configuration config) {
-        return config.getOptional(OPTION)
-                .orElse(
-                        config.get(CheckpointRescaleOptions.DEFAULT_TO_PERIODIC)
-                                ? PERIODIC
-                                : IMMEDIATE);
+        var explicitMode = config.getOptional(OPTION);
+        if (explicitMode.isPresent()) {
+            return explicitMode.get();
+        }
+        if (config.get(CheckpointRescaleOptions.DEFAULT_TO_FRESH)) {
+            return FRESH;
+        }
+        return config.get(CheckpointRescaleOptions.DEFAULT_TO_PERIODIC) ? PERIODIC : IMMEDIATE;
     }
 
     static final ConfigOption<Duration> MAX_AGE = ConfigOptions
