@@ -27,8 +27,14 @@ public final class CheckpointRescaleOptions {
 
     public static final String MODE_KEY = "jobmanager.adaptive-scheduler.rescale-checkpoint.mode";
 
-    // Older native schedulers recognize MODE_KEY but cannot recover saved slot profiles.
-    // Only schedulers implementing this protocol should change their implicit mode.
+    // Public mode overrides take precedence. An older coordinator ignores unknown internal keys.
+    public static final ConfigOption<Boolean> DEFAULT_TO_FRESH =
+            ConfigOptions.key(
+                            "$internal.jobmanager.adaptive-scheduler.rescale-checkpoint.default-fresh")
+                    .booleanType()
+                    .defaultValue(false);
+
+    // Retain the periodic default when only one side of a previously compatible pair is upgraded.
     public static final ConfigOption<Boolean> DEFAULT_TO_PERIODIC =
             ConfigOptions.key(
                             "$internal.jobmanager.adaptive-scheduler.rescale-checkpoint.default-periodic")

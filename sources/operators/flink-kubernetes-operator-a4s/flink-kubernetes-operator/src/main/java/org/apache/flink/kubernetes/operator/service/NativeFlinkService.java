@@ -224,7 +224,9 @@ public class NativeFlinkService extends AbstractFlinkService {
         boolean nativeCoordination =
                 config.getOptional(FlinkConfigBuilder.RESCALE_CHECKPOINT_MODE)
                         .map(mode -> !"IMMEDIATE".equalsIgnoreCase(mode))
-                        .orElse(config.get(CheckpointRescaleOptions.DEFAULT_TO_PERIODIC));
+                        .orElse(
+                                config.get(CheckpointRescaleOptions.DEFAULT_TO_FRESH)
+                                        || config.get(CheckpointRescaleOptions.DEFAULT_TO_PERIODIC));
         return config.get(AutoScalerOptions.CHECKPOINT_RESCALE_ENABLED)
                 || (nativeCoordination && isTransientRescaleFailure(failure));
     }

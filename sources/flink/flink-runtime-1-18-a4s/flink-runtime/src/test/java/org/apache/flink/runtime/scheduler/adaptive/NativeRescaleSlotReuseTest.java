@@ -301,6 +301,8 @@ class NativeRescaleSlotReuseTest {
                 .isEqualTo(RescaleCheckpointMode.IMMEDIATE);
         config.set(CheckpointRescaleOptions.DEFAULT_TO_PERIODIC, true);
         assertThat(RescaleCheckpointMode.resolve(config)).isEqualTo(RescaleCheckpointMode.PERIODIC);
+        config.set(CheckpointRescaleOptions.DEFAULT_TO_FRESH, true);
+        assertThat(RescaleCheckpointMode.resolve(config)).isEqualTo(RescaleCheckpointMode.FRESH);
         for (var mode : RescaleCheckpointMode.values()) {
             config.set(RescaleCheckpointMode.OPTION, mode);
             assertThat(RescaleCheckpointMode.resolve(config)).isEqualTo(mode);
@@ -310,7 +312,7 @@ class NativeRescaleSlotReuseTest {
     @Test
     void defaultOnANonCheckpointedJobDoesNotWaitForAnImpossibleCheckpoint() throws Exception {
         var config = new Configuration();
-        config.set(CheckpointRescaleOptions.DEFAULT_TO_PERIODIC, true);
+        config.set(CheckpointRescaleOptions.DEFAULT_TO_FRESH, true);
         var v = new JobVertex("stateless");
         v.setInvokableClass(NoOpInvokable.class);
         v.setParallelism(1);
