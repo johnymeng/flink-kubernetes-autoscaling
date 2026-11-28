@@ -233,8 +233,8 @@ public class CheckpointCoordinator {
 
     private final boolean isExactlyOnceMode;
 
-    /** Flag represents there is an in-flight trigger request. */
-    private boolean isTriggering = false;
+    /** Request being initialized on the checkpoint timer, before all task triggers are sent. */
+    @Nullable private CheckpointTriggerRequest triggeringRequest;
 
     private final CheckpointRequestDecider requestDecider;
 
@@ -531,6 +531,37 @@ public class CheckpointCoordinator {
     }
 
     /**
+     * Returns the next durable checkpoint for a resize. Requests one only if the checkpoint
+     * timer has no regular checkpoint queued, being initialized, or collecting acknowledgments.
+     */
+    public CompletableFuture<CompletedCheckpoint> getOrTriggerCheckpointForRescale() {
+        // Register before handing off to the timer: a checkpoint may complete in between.
+        final CompletableFuture<CompletedCheckpoint> next = getNextCompletedCheckpoint();
+        if (!next.isDone()) {
+            timer.execute(
+                    () -> {
+                        synchronized (lock) {
+                            if (next.isDone() || hasOutstandingCheckpoint()) {
+                                return;
+                            }
+                        }
+                        // All trigger requests start on this timer. A failed attempt leaves the
+                        // completion listener armed for the next successful regular checkpoint.
+                        triggerCheckpoint(checkpointProperties, null, false);
+                    });
+        }
+        return next;
+    }
+
+    @GuardedBy("lock")
+    private boolean hasOutstandingCheckpoint() {
+        return (triggeringRequest != null && !triggeringRequest.props.isSavepoint())
+                || pendingCheckpoints.values().stream()
+                        .anyMatch(checkpoint -> !checkpoint.getProps().isSavepoint())
+                || requestDecider.hasQueuedCheckpoint();
+    }
+
+    /**
      * Triggers one new checkpoint with the given checkpointType. The returned future completes when
      * the triggered checkpoint finishes or an error occurred.
      *
@@ -590,8 +621,8 @@ public class CheckpointCoordinator {
             }
 
             // we will actually trigger this checkpoint!
-            Preconditions.checkState(!isTriggering);
-            isTriggering = true;
+            Preconditions.checkState(triggeringRequest == null);
+            triggeringRequest = request;
 
             final long timestamp = System.currentTimeMillis();
 
@@ -963,7 +994,7 @@ public class CheckpointCoordinator {
 
     /** Trigger request is successful. NOTE, it must be invoked if trigger request is successful. */
     private void onTriggerSuccess() {
-        isTriggering = false;
+        triggeringRequest = null;
         executeQueuedRequest();
     }
 
@@ -1020,7 +1051,7 @@ public class CheckpointCoordinator {
                         checkpoint, checkpointProperties, cause, null, job, null, statsTracker);
             }
         } finally {
-            isTriggering = false;
+            triggeringRequest = null;
             executeQueuedRequest();
         }
     }
@@ -1032,7 +1063,7 @@ public class CheckpointCoordinator {
     private Optional<CheckpointTriggerRequest> chooseQueuedRequestToExecute() {
         synchronized (lock) {
             return requestDecider.chooseQueuedRequestToExecute(
-                    isTriggering, lastCheckpointCompletionRelativeTime);
+                    isTriggering(), lastCheckpointCompletionRelativeTime);
         }
     }
 
@@ -1041,7 +1072,7 @@ public class CheckpointCoordinator {
         synchronized (lock) {
             Optional<CheckpointTriggerRequest> checkpointTriggerRequest =
                     requestDecider.chooseRequestToExecute(
-                            request, isTriggering, lastCheckpointCompletionRelativeTime);
+                            request, isTriggering(), lastCheckpointCompletionRelativeTime);
             return checkpointTriggerRequest;
         }
     }
@@ -1956,7 +1987,7 @@ public class CheckpointCoordinator {
     }
 
     public boolean isTriggering() {
-        return isTriggering;
+        return triggeringRequest != null;
     }
 
     @VisibleForTesting
