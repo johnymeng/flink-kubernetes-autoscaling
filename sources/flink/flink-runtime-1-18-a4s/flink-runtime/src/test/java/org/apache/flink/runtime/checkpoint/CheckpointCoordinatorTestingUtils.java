@@ -60,6 +60,7 @@ import org.apache.flink.runtime.testtasks.NoOpInvokable;
 import org.apache.flink.runtime.testutils.CommonTestUtils;
 import org.apache.flink.util.InstantiationUtil;
 import org.apache.flink.util.Preconditions;
+import org.apache.flink.util.clock.Clock;
 import org.apache.flink.util.clock.SystemClock;
 import org.apache.flink.util.concurrent.Executors;
 import org.apache.flink.util.concurrent.ManuallyTriggeredScheduledExecutor;
@@ -720,6 +721,8 @@ public class CheckpointCoordinatorTestingUtils {
 
         private ScheduledExecutor timer = new ManuallyTriggeredScheduledExecutor();
 
+        private Clock clock = SystemClock.getInstance();
+
         private CheckpointFailureManager failureManager =
                 new CheckpointFailureManager(0, NoOpFailJobCall.INSTANCE);
 
@@ -777,6 +780,11 @@ public class CheckpointCoordinatorTestingUtils {
 
         public CheckpointCoordinatorBuilder setTimer(ScheduledExecutor timer) {
             this.timer = timer;
+            return this;
+        }
+
+        public CheckpointCoordinatorBuilder setClock(Clock clock) {
+            this.clock = clock;
             return this;
         }
 
@@ -842,7 +850,7 @@ public class CheckpointCoordinatorTestingUtils {
                     timer,
                     failureManager,
                     checkpointPlanCalculator,
-                    SystemClock.getInstance(),
+                    clock,
                     checkpointStatsTracker,
                     vertexFinishedStateCheckerFactory);
         }

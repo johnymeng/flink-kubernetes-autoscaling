@@ -165,7 +165,7 @@ class CheckpointRequestDecider {
 
         CheckpointTriggerRequest first = queuedRequests.first();
         if (!first.isForce() && first.isPeriodic) {
-            long nextTriggerDelayMillis = nextTriggerDelayMillis(lastCompletionMs);
+            long nextTriggerDelayMillis = remainingMinPauseMillis(lastCompletionMs);
             if (nextTriggerDelayMillis > 0) {
                 queuedRequests
                         .pollFirst()
@@ -179,7 +179,7 @@ class CheckpointRequestDecider {
         return Optional.of(queuedRequests.pollFirst());
     }
 
-    private long nextTriggerDelayMillis(long lastCheckpointCompletionRelativeTime) {
+    long remainingMinPauseMillis(long lastCheckpointCompletionRelativeTime) {
         return lastCheckpointCompletionRelativeTime
                 - clock.relativeTimeMillis()
                 + minPauseBetweenCheckpoints;

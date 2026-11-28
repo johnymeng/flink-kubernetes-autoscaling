@@ -78,6 +78,7 @@ import org.apache.flink.testutils.junit.utils.TempDirUtils;
 import org.apache.flink.util.ExceptionUtils;
 import org.apache.flink.util.TernaryBoolean;
 import org.apache.flink.util.TestLogger;
+import org.apache.flink.util.clock.ManualClock;
 import org.apache.flink.util.concurrent.FutureUtils;
 import org.apache.flink.util.concurrent.ManuallyTriggeredScheduledExecutor;
 import org.apache.flink.util.concurrent.ScheduledExecutor;
@@ -90,6 +91,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.verification.VerificationMode;
 
 import javax.annotation.Nullable;
@@ -117,6 +120,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -218,6 +222,136 @@ class CheckpointCoordinatorTest extends TestLogger {
     }
 
     @Test
+    void startingPeriodicSchedulerRetainsPendingFreshTrigger() throws Exception {
+        JobVertexID vertex = new JobVertexID();
+        ExecutionGraph graph =
+                new CheckpointCoordinatorTestingUtils.CheckpointExecutionGraphBuilder()
+                        .addJobVertex(vertex)
+                        .build(EXECUTOR_RESOURCE.getExecutor());
+        CheckpointCoordinator coordinator = getCheckpointCoordinator(graph);
+        try {
+            var resize = coordinator.getOrTriggerCheckpointForRescale();
+            coordinator.startCheckpointScheduler();
+            manuallyTriggeredScheduledExecutor.triggerAll();
+            assertThat(coordinator.getPendingCheckpoints()).containsOnlyKeys(1L);
+            ackCheckpoint(1L, coordinator, vertex, graph, handle(), handle(), handle());
+            assertThat(resize.join().getCheckpointID()).isEqualTo(1L);
+        } finally {
+            coordinator.shutdown();
+        }
+    }
+
+    @Test
+    void freshRescaleWaitsOnlyForRemainingMinimumPause() throws Exception {
+        JobVertexID vertex = new JobVertexID();
+        ExecutionGraph graph =
+                new CheckpointCoordinatorTestingUtils.CheckpointExecutionGraphBuilder()
+                        .addJobVertex(vertex)
+                        .build(EXECUTOR_RESOURCE.getExecutor());
+        ManualClock clock = new ManualClock();
+        CheckpointCoordinator coordinator =
+                new CheckpointCoordinatorBuilder()
+                        .setTimer(manuallyTriggeredScheduledExecutor)
+                        .setClock(clock)
+                        .setCheckpointCoordinatorConfiguration(
+                                CheckpointCoordinatorConfiguration.builder()
+                                        .setCheckpointInterval(60_000)
+                                        .setMinPauseBetweenCheckpoints(5_000)
+                                        .build())
+                        .build(graph);
+        try {
+            coordinator.startCheckpointScheduler();
+            var first = coordinator.getOrTriggerCheckpointForRescale();
+            manuallyTriggeredScheduledExecutor.triggerAll();
+            ackCheckpoint(1L, coordinator, vertex, graph, handle(), handle(), handle());
+            assertThat(first.join().getCheckpointID()).isEqualTo(1L);
+            clock.advanceTime(3, TimeUnit.SECONDS);
+
+            var resize = coordinator.getOrTriggerCheckpointForRescale();
+            assertThat(coordinator.getOrTriggerCheckpointForRescale()).isSameAs(resize);
+            manuallyTriggeredScheduledExecutor.triggerAll();
+            assertThat(coordinator.getPendingCheckpoints()).isEmpty();
+            assertThat(manuallyTriggeredScheduledExecutor.getActiveNonPeriodicScheduledTask())
+                    .singleElement()
+                    .satisfies(
+                            timer ->
+                                    assertThat(timer.getDelay(TimeUnit.MILLISECONDS))
+                                            .isEqualTo(2_000));
+
+            clock.advanceTime(2, TimeUnit.SECONDS);
+            manuallyTriggeredScheduledExecutor.triggerNonPeriodicScheduledTasks();
+            manuallyTriggeredScheduledExecutor.triggerAll();
+            assertThat(coordinator.getPendingCheckpoints()).containsOnlyKeys(2L);
+            ackCheckpoint(2L, coordinator, vertex, graph, handle(), handle(), handle());
+            assertThat(resize.join().getCheckpointID()).isEqualTo(2L);
+
+            // A user-triggered checkpoint can still satisfy a resize during the pause.
+            var next = coordinator.getOrTriggerCheckpointForRescale();
+            manuallyTriggeredScheduledExecutor.triggerAll();
+            var manual = coordinator.triggerCheckpoint(false);
+            manuallyTriggeredScheduledExecutor.triggerAll();
+            assertThat(coordinator.getPendingCheckpoints()).containsOnlyKeys(3L);
+            ackCheckpoint(3L, coordinator, vertex, graph, handle(), handle(), handle());
+            assertThat(next.join()).isSameAs(manual.join());
+            assertThat(manuallyTriggeredScheduledExecutor.getActiveNonPeriodicScheduledTask())
+                    .isEmpty();
+        } finally {
+            coordinator.shutdown();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2})
+    void periodicTicksShareFreshCheckpointAndRetryAfterFailure(int maxConcurrent)
+            throws Exception {
+        JobVertexID vertex = new JobVertexID();
+        ExecutionGraph graph =
+                new CheckpointCoordinatorTestingUtils.CheckpointExecutionGraphBuilder()
+                        .addJobVertex(vertex)
+                        .build(EXECUTOR_RESOURCE.getExecutor());
+        CheckpointCoordinator coordinator =
+                new CheckpointCoordinatorBuilder()
+                        .setTimer(manuallyTriggeredScheduledExecutor)
+                        .setCheckpointCoordinatorConfiguration(
+                                CheckpointCoordinatorConfiguration.builder()
+                                        .setCheckpointInterval(10_000)
+                                        .setMaxConcurrentCheckpoints(maxConcurrent)
+                                        .build())
+                        .build(graph);
+        try {
+            coordinator.startCheckpointScheduler();
+            var resize = coordinator.getOrTriggerCheckpointForRescale();
+            manuallyTriggeredScheduledExecutor.trigger();
+            // Tick during initialization, then again while tasks are acknowledging.
+            manuallyTriggeredScheduledExecutor.triggerPeriodicScheduledTasks();
+            manuallyTriggeredScheduledExecutor.triggerAll();
+            manuallyTriggeredScheduledExecutor.triggerPeriodicScheduledTasks();
+            manuallyTriggeredScheduledExecutor.triggerAll();
+            assertThat(coordinator.getPendingCheckpoints()).containsOnlyKeys(1L);
+            assertThat(coordinator.getNumQueuedRequests()).isZero();
+
+            declineCheckpoint(1L, coordinator, vertex, graph);
+            assertThat(resize).isNotDone();
+            manuallyTriggeredScheduledExecutor.triggerAll();
+            manuallyTriggeredScheduledExecutor.triggerPeriodicScheduledTasks();
+            manuallyTriggeredScheduledExecutor.triggerAll();
+            assertThat(coordinator.getPendingCheckpoints()).containsOnlyKeys(2L);
+            ackCheckpoint(2L, coordinator, vertex, graph, handle(), handle(), handle());
+            assertThat(resize.join().getCheckpointID()).isEqualTo(2L);
+
+            // With no resize pending, the coordinator resumes its usual concurrency policy.
+            manuallyTriggeredScheduledExecutor.triggerPeriodicScheduledTasks();
+            manuallyTriggeredScheduledExecutor.triggerAll();
+            manuallyTriggeredScheduledExecutor.triggerPeriodicScheduledTasks();
+            manuallyTriggeredScheduledExecutor.triggerAll();
+            assertThat(coordinator.getNumberOfPendingCheckpoints()).isEqualTo(maxConcurrent);
+            assertThat(coordinator.getNumQueuedRequests()).isEqualTo(2 - maxConcurrent);
+        } finally {
+            coordinator.shutdown();
+        }
+    }
+
+    @Test
     void freshRescaleUsesFirstDurableCompletionWithMultipleCheckpointsInFlight() throws Exception {
         JobVertexID vertex = new JobVertexID();
         ExecutionGraph graph =
@@ -250,11 +384,15 @@ class CheckpointCoordinatorTest extends TestLogger {
                 new CheckpointCoordinatorTestingUtils.CheckpointExecutionGraphBuilder()
                         .addJobVertex(vertex)
                         .build(EXECUTOR_RESOURCE.getExecutor());
+        ManualClock clock = new ManualClock();
+        clock.advanceTime(60, TimeUnit.SECONDS);
         CheckpointCoordinator coordinator =
                 new CheckpointCoordinatorBuilder()
                         .setTimer(manuallyTriggeredScheduledExecutor)
+                        .setClock(clock)
                         .setCheckpointCoordinatorConfiguration(
                                 CheckpointCoordinatorConfiguration.builder()
+                                        .setMinPauseBetweenCheckpoints(5_000)
                                         .setMaxConcurrentCheckpoints(1)
                                         .build())
                         .build(graph);
@@ -272,6 +410,10 @@ class CheckpointCoordinatorTest extends TestLogger {
             ackCheckpoint(1L, coordinator, vertex, graph, handle(), handle(), handle());
             assertThat(savepoint).isCompleted();
             assertThat(resize).isNotDone();
+            manuallyTriggeredScheduledExecutor.triggerAll();
+            assertThat(coordinator.getPendingCheckpoints()).isEmpty();
+            clock.advanceTime(5, TimeUnit.SECONDS);
+            manuallyTriggeredScheduledExecutor.triggerNonPeriodicScheduledTasks();
             manuallyTriggeredScheduledExecutor.triggerAll();
             assertThat(coordinator.getPendingCheckpoints()).containsOnlyKeys(2L);
             ackCheckpoint(2L, coordinator, vertex, graph, handle(), handle(), handle());
