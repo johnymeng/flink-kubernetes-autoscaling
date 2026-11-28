@@ -72,8 +72,9 @@ public class AutoScalerOptions {
                     .defaultValue(false)
                     .withFallbackKeys(oldOperatorConfigKey("checkpoint-rescale.enabled"))
                     .withDescription(
-                            "Coordinate autoscaler decisions with a durable checkpoint. A compatible "
-                                    + "JobManager uses its checkpoint mode, otherwise the operator triggers one.");
+                            "Enable operator coordination and verification for each resize. When omitted, "
+                                    + "compatible native autoscaled jobs resize on a periodic checkpoint. "
+                                    + "Explicit false opts out of this default.");
 
     public static final ConfigOption<Duration> CHECKPOINT_RESCALE_CHECKPOINT_TIMEOUT =
             autoScalerConfig("checkpoint-rescale.checkpoint-timeout")

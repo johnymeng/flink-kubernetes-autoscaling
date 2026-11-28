@@ -605,6 +605,36 @@ public class NativeFlinkServiceTest {
                                         deployment.getMetadata(), deployment.getSpec())));
     }
 
+    @Test
+    void defaultRetriesAnUnconfirmedWriteInPlaceAndAllowsImmediateOptOut() throws Exception {
+        var vertex = new JobVertexID();
+        var deployment = createDs2Deployment(vertex);
+        var settings = deployment.getSpec().getFlinkConfiguration();
+        settings.remove(AutoScalerOptions.CHECKPOINT_RESCALE_ENABLED.key());
+        settings.put(AutoScalerOptions.AUTOSCALER_ENABLED.key(), "true");
+        var service =
+                new NativeFlinkService(
+                        client, null, executorService, operatorConfig, eventRecorder) {
+                    @Override
+                    protected Map<JobVertexID, JobVertexResourceRequirements> getVertexResources(
+                            RestClusterClient<String> client, AbstractFlinkResource<?, ?> resource)
+                            throws Exception {
+                        throw new java.io.IOException("leader connection closed");
+                    }
+                };
+        var context =
+                new FlinkDeploymentContext(
+                        deployment,
+                        TestUtils.createEmptyContextWithClient(client),
+                        null,
+                        configManager,
+                        ignored -> service);
+        var config = configManager.getDeployConfig(deployment.getMetadata(), deployment.getSpec());
+        assertThrows(RuntimeException.class, () -> service.scale(context, config));
+        config.setString("jobmanager.adaptive-scheduler.rescale-checkpoint.mode", "IMMEDIATE");
+        assertFalse(service.scale(context, config));
+    }
+
     private FlinkDeployment createJustinDeployment(
             JobVertexID vertex, ResourceProfile targetProfile) {
         var deployment = TestUtils.buildApplicationCluster();

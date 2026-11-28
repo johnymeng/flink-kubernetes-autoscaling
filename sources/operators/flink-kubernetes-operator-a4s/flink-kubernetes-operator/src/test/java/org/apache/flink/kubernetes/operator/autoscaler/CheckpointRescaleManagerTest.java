@@ -17,14 +17,20 @@
 
 package org.apache.flink.kubernetes.operator.autoscaler;
 
+import org.apache.flink.a4s.core.RunningRescaleExecution;
 import org.apache.flink.api.common.JobID;
 import org.apache.flink.api.common.JobStatus;
 import org.apache.flink.api.java.tuple.Tuple2;
-import org.apache.flink.autoscaler.CheckpointRescaleTransaction;
 import org.apache.flink.autoscaler.CheckpointRescaleTransaction.Phase;
+import org.apache.flink.autoscaler.CheckpointRescaleTransaction;
 import org.apache.flink.autoscaler.ScalingRecord;
 import org.apache.flink.autoscaler.ScalingTracking;
 import org.apache.flink.autoscaler.config.AutoScalerOptions;
+import org.apache.flink.autoscaler.utils.justin.JustinResourceRequirements;
+import org.apache.flink.autoscaler.utils.justin.JustinResourceRequirementsBody;
+import org.apache.flink.autoscaler.utils.justin.JustinResourceRequirementsHeaders;
+import org.apache.flink.autoscaler.utils.justin.JustinVertexResourceRequirements;
+import org.apache.flink.client.program.rest.RestClusterClient;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.configuration.PipelineOptions;
 import org.apache.flink.kubernetes.operator.TestUtils;
@@ -35,14 +41,19 @@ import org.apache.flink.kubernetes.operator.autoscaler.state.KubernetesAutoScale
 import org.apache.flink.kubernetes.operator.config.FlinkConfigManager;
 import org.apache.flink.kubernetes.operator.controller.FlinkDeploymentContext;
 import org.apache.flink.kubernetes.operator.service.CheckpointHistoryWrapper;
+import org.apache.flink.runtime.clusterframework.types.ResourceProfile;
+import org.apache.flink.runtime.jobgraph.JobVertexID;
+import org.apache.flink.util.jackson.JacksonMapperFactory;
 
 import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.databind.node.ObjectNode;
 
 import io.fabric8.kubernetes.client.KubernetesClient;
 import io.fabric8.kubernetes.client.server.mock.EnableKubernetesMockClient;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -50,11 +61,13 @@ import java.time.ZoneOffset;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
@@ -161,6 +174,248 @@ class CheckpointRescaleManagerTest {
         assertThat(transaction(resumed).getObservedRestartDurationMillis()).isEqualTo(2000L);
         verify(flinkService, never()).triggerCheckpoint(any(), any(), any());
         verify(flinkService, never()).fetchCheckpointInfo(any(), any(), any());
+    }
+
+    @Test
+    void leaderLossBeforeHandoffRetriesAndLostWriteReplyIsSafe() throws Exception {
+        flinkService = spy(flinkService);
+        var waiting = nativeHistory("");
+        var running = nativeHistory("first-execution");
+        doReturn(waiting, running).when(flinkService).getCheckpointHistory(any(), any());
+        var context = createContext();
+        manager.initialReadFailure = new IOException("leader electing");
+        assertThat(manager.prepareScaling(context, TARGET_PARALLELISM, TARGET_PROFILES)).isEmpty();
+        assertPhase(context, Phase.WAITING_CHECKPOINT);
+        manager.initialReadFailure = null;
+        assertThat(manager.prepareScaling(context, TARGET_PARALLELISM, TARGET_PROFILES)).isEmpty();
+        assertPhase(context, Phase.WAITING_CHECKPOINT);
+        assertThat(manager.prepareScaling(context, TARGET_PARALLELISM, TARGET_PROFILES))
+                .isPresent();
+        var id = transaction(context).getTransactionId();
+        manager.handleScalingFailure(context, new RuntimeException(new IOException("reply lost")));
+        assertPhase(context, Phase.APPLYING);
+        assertThat(manager.prepareScaling(context, TARGET_PARALLELISM, TARGET_PROFILES))
+                .isPresent();
+        assertThat(transaction(context).getTransactionId()).isEqualTo(id);
+
+        manager.handleScalingFailure(context, new IllegalArgumentException("invalid target"));
+        assertPhase(context, Phase.FAILED);
+    }
+
+    @Test
+    void newLeaderVerifiesActualTargetWithoutAnOldCutoverClockAndAllowsAnotherDecision()
+            throws Exception {
+        flinkService = spy(flinkService);
+        var first = nativeHistory("before");
+        first.setLastCheckpointRescaleTimestamp(42L);
+        doReturn(first).when(flinkService).getCheckpointHistory(any(), any());
+        var context = createContext();
+        assertThat(manager.prepareScaling(context, TARGET_PARALLELISM, TARGET_PROFILES))
+                .isPresent();
+        applyTargetToObservedSpec(TARGET_PROFILES);
+        context = createContext();
+        stateStore = new KubernetesAutoScalerStateStore(new ConfigMapStore(kubernetesClient));
+        manager = new TestingCheckpointRescaleManager(stateStore);
+        manager.setClock(Clock.fixed(RESTORED_TIME, ZoneOffset.UTC));
+        var replacement = nativeHistory("after");
+        var latest = JsonNodeFactory.instance.objectNode();
+        latest.putObject("restored")
+                .put("id", 7)
+                .put("restore_timestamp", RESTORED_TIME.minusSeconds(1).toEpochMilli());
+        replacement.setLatestCheckpoints(latest);
+
+        // A cached checkpoint response belongs to the preceding execution.
+        manager.liveId = "other";
+        manager.realized = Optional.of(RESTORED_TIME.toEpochMilli());
+        doReturn(replacement).when(flinkService).getCheckpointHistory(any(), any());
+        manager.prepareScaling(context, TARGET_PARALLELISM, TARGET_PROFILES);
+        assertThat(manager.blocksNewDecision(context)).isTrue();
+        manager.liveId = "after";
+        manager.realized = Optional.empty();
+        manager.prepareScaling(context, TARGET_PARALLELISM, TARGET_PROFILES);
+        assertThat(manager.blocksNewDecision(context)).isTrue();
+
+        manager.realized = Optional.of(RESTORED_TIME.toEpochMilli());
+        manager.prepareScaling(context, TARGET_PARALLELISM, TARGET_PROFILES);
+        assertPhase(context, Phase.COMPLETED);
+        assertThat(transaction(context).getCompletedCheckpointId()).isEqualTo(7);
+        assertThat(transaction(context).getVerifiedNativeExecutionId()).isEqualTo("after");
+        assertThat(transaction(context).getObservedRestartDurationMillis()).isNull();
+        assertThat(manager.blocksNewDecision(context)).isFalse();
+        assertThat(manager.prepareScaling(context, Map.of("vertex", "3"), TARGET_PROFILES))
+                .isPresent();
+        assertThat(transaction(context).getInitialNativeExecutionId()).isEqualTo("after");
+    }
+
+    @Test
+    void leaderLossBeforeFirstEverCheckpointWaitsForADurableRunningTarget() throws Exception {
+        flinkService = spy(flinkService);
+        var initial = nativeHistory("first");
+        var replacement = nativeHistory("replacement");
+        doReturn(initial).when(flinkService).getCheckpointHistory(any(), any());
+        var context = createContext();
+        manager.prepareScaling(context, TARGET_PARALLELISM, TARGET_PROFILES);
+        applyTargetToObservedSpec(TARGET_PROFILES);
+        context = createContext();
+        manager.realized = Optional.of(700L);
+        var latest = JsonNodeFactory.instance.objectNode();
+        var cp =
+                latest.putObject("completed")
+                        .put("id", 2)
+                        .put("external_path", "state")
+                        .put("trigger_timestamp", 699);
+        replacement.setLatestCheckpoints(latest);
+        doReturn(replacement).when(flinkService).getCheckpointHistory(any(), any());
+        manager.prepareScaling(context, TARGET_PARALLELISM, TARGET_PROFILES);
+        assertThat(manager.blocksNewDecision(context)).isTrue();
+        cp.put("id", 3).put("trigger_timestamp", 701);
+        manager.prepareScaling(context, TARGET_PARALLELISM, TARGET_PROFILES);
+        assertPhase(context, Phase.COMPLETED);
+        assertThat(transaction(context).getCompletedCheckpointId()).isEqualTo(3);
+        assertThat(transaction(context).getObservedRestartDurationMillis()).isNull();
+    }
+
+    @Test
+    void verifiesAnOlderPendingTransactionAfterBothComponentsUpgrade() throws Exception {
+        flinkService = spy(flinkService);
+        var old = new CheckpointHistoryWrapper();
+        old.setRescaleCheckpointMode("PERIODIC");
+        old.setLastCheckpointRescaleTimestamp(400L);
+        doReturn(old).when(flinkService).getCheckpointHistory(any(), any());
+        var context = createContext();
+        manager.prepareScaling(context, TARGET_PARALLELISM, TARGET_PROFILES);
+        assertThat(transaction(context).getInitialNativeExecutionId()).isNull();
+        applyTargetToObservedSpec(TARGET_PROFILES);
+        context = createContext();
+        var newer = nativeHistory("replacement");
+        var latest = JsonNodeFactory.instance.objectNode();
+        latest.putObject("restored").put("id", 7).put("restore_timestamp", 420);
+        newer.setLatestCheckpoints(latest);
+        doReturn(newer).when(flinkService).getCheckpointHistory(any(), any());
+        manager.realized = Optional.of(410L);
+        manager.prepareScaling(context, TARGET_PARALLELISM, TARGET_PROFILES);
+        assertThat(manager.blocksNewDecision(context)).isTrue();
+        latest.putObject("completed")
+                .put("id", 8)
+                .put("trigger_timestamp", DECISION_TIME.plusSeconds(1).toEpochMilli())
+                .put("external_path", "state");
+        manager.prepareScaling(context, TARGET_PARALLELISM, TARGET_PROFILES);
+        assertPhase(context, Phase.COMPLETED);
+        assertThat(transaction(context).getCompletedCheckpointId()).isEqualTo(8);
+        assertThat(transaction(context).getObservedRestartDurationMillis()).isNull();
+    }
+
+    @Test
+    void noOpInSameExecutionFinishesWithoutReportingARestart() throws Exception {
+        flinkService = spy(flinkService);
+        doReturn(nativeHistory("same")).when(flinkService).getCheckpointHistory(any(), any());
+        var context = createContext();
+        manager.prepareScaling(context, TARGET_PARALLELISM, TARGET_PROFILES);
+        applyTargetToObservedSpec(TARGET_PROFILES);
+        context = createContext();
+        manager.realized = Optional.of(manager.runningTimestamp);
+        manager.prepareScaling(context, TARGET_PARALLELISM, TARGET_PROFILES);
+        assertPhase(context, Phase.COMPLETED);
+        assertThat(transaction(context).getCompletedCheckpointId()).isNull();
+        assertThat(transaction(context).getObservedRestartDurationMillis()).isNull();
+        verify(flinkService, never()).triggerCheckpoint(any(), any(), any());
+    }
+
+    @Test
+    void verificationChecksTheAllocatedProfileAndAcceptedParallelismRange() throws Exception {
+        var id = new JobVertexID();
+        var small = ResourceProfile.newBuilder().setCpuCores(1).setManagedMemoryMB(32).build();
+        var large = ResourceProfile.newBuilder().setCpuCores(1).setManagedMemoryMB(64).build();
+        var transaction = new CheckpointRescaleTransaction();
+        transaction.setTargetParallelismOverrides(Map.of(id.toString(), "2"));
+        transaction.setTargetResourceProfileOverrides(Map.of(id.toString(), large.toString()));
+        var range = new JustinVertexResourceRequirements.Parallelism(1, 2);
+        var pending = Map.of(id, new JustinVertexResourceRequirements(range, large, small));
+        var applied = Map.of(id, new JustinVertexResourceRequirements(range, large, large));
+        assertThat(CheckpointRescaleManager.matchesRequestedTarget(pending, transaction)).isTrue();
+        assertThat(
+                        CheckpointRescaleManager.matchesRequestedTarget(
+                                Map.of(
+                                        id,
+                                        new JustinVertexResourceRequirements(range, small, large)),
+                                transaction))
+                .isFalse();
+        var two = new RunningRescaleExecution("after", 100L, Map.of(id.toString(), 2));
+        transaction.setInitialNativeExecutionId("before");
+        assertThat(CheckpointRescaleManager.matchesRunningTarget(two, pending, transaction))
+                .isFalse();
+        assertThat(CheckpointRescaleManager.matchesRunningTarget(two, applied, transaction))
+                .isTrue();
+        var one = new RunningRescaleExecution("after", 100L, Map.of(id.toString(), 1));
+        assertThat(CheckpointRescaleManager.matchesRunningTarget(one, applied, transaction))
+                .isFalse();
+        transaction.setTargetResourceProfileOverrides(Map.of());
+        assertThat(CheckpointRescaleManager.matchesRunningTarget(one, applied, transaction))
+                .isTrue();
+        transaction.setInitialNativeExecutionId("after");
+        assertThat(CheckpointRescaleManager.matchesRunningTarget(one, applied, transaction))
+                .isFalse();
+    }
+
+    @Test
+    void staleHistoryCannotReleaseOrRewriteTheNewExecution() throws Exception {
+        flinkService = spy(flinkService);
+        var context = spy(createContext());
+        @SuppressWarnings("unchecked")
+        RestClusterClient<String> rest = mock(RestClusterClient.class);
+        doReturn(rest).when(context).getRestClusterClient();
+        var observer = new CheckpointRescaleManager(stateStore);
+        var tx = new CheckpointRescaleTransaction();
+        var id = new JobVertexID();
+        tx.setInitialNativeExecutionId("old");
+        tx.setTargetParallelismOverrides(Map.of(id.toString(), "2"));
+        var small = ResourceProfile.newBuilder().setCpuCores(1).setManagedMemoryMB(32).build();
+        var large = ResourceProfile.newBuilder().setCpuCores(1).setManagedMemoryMB(64).build();
+        tx.setTargetResourceProfileOverrides(Map.of(id.toString(), large.toString()));
+        var range = new JustinVertexResourceRequirements.Parallelism(1, 2);
+        var live = new RunningRescaleExecution("current", 1200L, Map.of(id.toString(), 2));
+        var mapper = JacksonMapperFactory.createObjectMapper();
+        var old =
+                new JustinResourceRequirementsBody(
+                        new JustinResourceRequirements(
+                                Map.of(
+                                        id,
+                                        new JustinVertexResourceRequirements(
+                                                range, small, small))));
+        ObjectNode wire = mapper.valueToTree(old);
+        wire.set("runningExecution", mapper.valueToTree(live));
+        var response = mapper.treeToValue(wire, JustinResourceRequirementsBody.class);
+        doReturn(CompletableFuture.completedFuture(response))
+                .when(rest)
+                .sendRequest(any(JustinResourceRequirementsHeaders.class), any(), any());
+        assertThat(observer.runningTargetTimestamp(context, tx, "old")).isEmpty();
+        verify(flinkService, never()).scale(any(), any());
+        doReturn(true).when(flinkService).scale(any(), any());
+        assertThat(observer.runningTargetTimestamp(context, tx, "current")).isEmpty();
+        verify(flinkService).scale(any(), any());
+
+        var applied =
+                new JustinResourceRequirementsBody(
+                        new JustinResourceRequirements(
+                                Map.of(
+                                        id,
+                                        new JustinVertexResourceRequirements(
+                                                range, large, large))));
+        ObjectNode matched = mapper.valueToTree(applied);
+        matched.set("runningExecution", mapper.valueToTree(live));
+        doReturn(
+                        CompletableFuture.completedFuture(
+                                mapper.treeToValue(matched, JustinResourceRequirementsBody.class)))
+                .when(rest)
+                .sendRequest(any(JustinResourceRequirementsHeaders.class), any(), any());
+        assertThat(observer.runningTargetTimestamp(context, tx, "current")).contains(1200L);
+    }
+
+    private static CheckpointHistoryWrapper nativeHistory(String execution) {
+        var history = new CheckpointHistoryWrapper();
+        history.setRescaleCheckpointMode("PERIODIC");
+        history.setRescaleExecutionId(execution);
+        return history;
     }
 
     @Test
@@ -695,13 +950,27 @@ class CheckpointRescaleManagerTest {
     private static class TestingCheckpointRescaleManager extends CheckpointRescaleManager {
 
         private long runningTimestamp = 100L;
+        private IOException initialReadFailure;
+        private String liveId;
+        private Optional<Long> realized = Optional.empty();
+
+        @Override
+        Optional<Long> runningTargetTimestamp(
+                KubernetesJobAutoScalerContext context,
+                CheckpointRescaleTransaction transaction,
+                String execution) {
+            return liveId == null || liveId.equals(execution) ? realized : Optional.empty();
+        }
 
         private TestingCheckpointRescaleManager(KubernetesAutoScalerStateStore stateStore) {
             super(stateStore);
         }
 
         @Override
-        long getRunningTimestamp(KubernetesJobAutoScalerContext context) {
+        long getRunningTimestamp(KubernetesJobAutoScalerContext context) throws IOException {
+            if (initialReadFailure != null) {
+                throw initialReadFailure;
+            }
             return runningTimestamp;
         }
     }

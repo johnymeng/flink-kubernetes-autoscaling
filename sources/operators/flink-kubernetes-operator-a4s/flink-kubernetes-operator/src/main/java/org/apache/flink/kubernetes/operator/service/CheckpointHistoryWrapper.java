@@ -62,6 +62,16 @@ public class CheckpointHistoryWrapper implements ResponseBody {
     @JsonProperty("last_checkpoint_rescale_timestamp")
     private long lastCheckpointRescaleTimestamp;
 
+    @JsonProperty("rescale_execution_id")
+    private String rescaleExecutionId;
+
+    /** Most recent completed checkpoint, using its trigger time rather than its restore time. */
+    public Optional<CompletedCheckpointInfo> getLatestRegularCheckpoint() {
+        return latestCheckpoints == null
+                ? Optional.empty()
+                : getCheckpointInfo(FIELD_NAME_COMPLETED);
+    }
+
     public Optional<CompletedCheckpointInfo> getLatestRestoredCheckpoint() {
         if (latestCheckpoints == null) {
             return Optional.empty();

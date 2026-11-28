@@ -17,10 +17,13 @@
 
 package org.apache.flink.kubernetes.operator.autoscaler;
 
+import org.apache.flink.a4s.core.RunningRescaleExecution;
 import org.apache.flink.api.common.JobStatus;
 import org.apache.flink.autoscaler.CheckpointRescaleTransaction;
 import org.apache.flink.autoscaler.CheckpointRescaleTransaction.Phase;
 import org.apache.flink.autoscaler.ScalingDecisionGate;
+import org.apache.flink.autoscaler.utils.justin.JustinResourceRequirementsHeaders;
+import org.apache.flink.autoscaler.utils.justin.JustinVertexResourceRequirements;
 import org.apache.flink.configuration.ConfigOption;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.configuration.PipelineOptions;
@@ -28,6 +31,9 @@ import org.apache.flink.core.execution.CheckpointType;
 import org.apache.flink.kubernetes.operator.autoscaler.state.KubernetesAutoScalerStateStore;
 import org.apache.flink.kubernetes.operator.observer.CheckpointFetchResult;
 import org.apache.flink.kubernetes.operator.service.CheckpointHistoryWrapper;
+import org.apache.flink.kubernetes.operator.service.NativeFlinkService;
+import org.apache.flink.runtime.jobgraph.JobVertexID;
+import org.apache.flink.runtime.rest.messages.EmptyRequestBody;
 import org.apache.flink.runtime.rest.messages.job.JobDetailsInfo;
 
 import lombok.Value;
@@ -38,6 +44,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -104,7 +111,19 @@ public class CheckpointRescaleManager
             return;
         }
 
-        fail(context, transaction.get(), "Failed to apply checkpoint rescale target", failure);
+        var pending = transaction.get();
+        if (pending.getInitialNativeExecutionId() != null
+                && NativeFlinkService.isTransientRescaleFailure(failure)) {
+            // The dispatcher can persist the target and lose its reply in a leader change.
+            // The in-place realizer compares desired requirements before reissuing a write.
+            pending.setError(
+                    "Retrying in-place resize after an unconfirmed request: "
+                            + rootCauseMessage(failure));
+            persist(context, pending);
+            LOG.warn("{}", pending.getError());
+            return;
+        }
+        fail(context, pending, "Failed to apply checkpoint rescale target", failure);
     }
 
     @Override
@@ -290,15 +309,7 @@ public class CheckpointRescaleManager
         transaction.setDecisionTimestamp(clock.instant());
         transaction.setPhaseTimestamp(clock.instant());
         persist(context, transaction);
-        try {
-            transaction.setInitialRunningTimestamp(getRunningTimestamp(context));
-            persist(context, transaction);
-        } catch (Exception e) {
-            fail(context, transaction, "Cannot read initial RUNNING timestamp", e);
-        }
-        if (transaction.getPhase() != Phase.FAILED) {
-            LOG.info("Started checkpoint rescale transaction for job {}", transaction.getJobId());
-        }
+        LOG.info("Started checkpoint rescale transaction for job {}", transaction.getJobId());
         return Optional.of(transaction);
     }
 
@@ -322,18 +333,35 @@ public class CheckpointRescaleManager
     private void waitForCheckpointSlot(
             KubernetesJobAutoScalerContext context, CheckpointRescaleTransaction transaction)
             throws Exception {
-        if (checkTimeout(context, transaction, CHECKPOINT_RESCALE_CHECKPOINT_TIMEOUT)) {
-            return;
-        }
         if (!currentJobMatches(context, transaction)) {
             fail(context, transaction, "Job ID changed before checkpoint rescale", null);
             return;
         }
-        var history =
-                context.getResourceContext()
-                        .getFlinkService()
-                        .getCheckpointHistory(context.getJobID(), runtimeConfig(context));
+        CheckpointHistoryWrapper history;
+        try {
+            if (transaction.getInitialRunningTimestamp() == 0) {
+                long running = getRunningTimestamp(context);
+                if (running <= 0) {
+                    return;
+                }
+                transaction.setInitialRunningTimestamp(running);
+                persist(context, transaction);
+            }
+            history = checkpointHistory(context);
+        } catch (Exception unavailable) {
+            if (!NativeFlinkService.isTransientRescaleFailure(unavailable)) {
+                throw unavailable;
+            }
+            LOG.debug(
+                    "Waiting for the running JobManager before handing off the resize",
+                    unavailable);
+            return;
+        }
         if (history.getRescaleCheckpointMode() != null) {
+            if ("".equals(history.getRescaleExecutionId())) {
+                return;
+            }
+            transaction.setInitialNativeExecutionId(history.getRescaleExecutionId());
             transaction.setPreviousNativeRescaleTimestamp(
                     history.getLastCheckpointRescaleTimestamp());
             transition(context, transaction, Phase.READY_TO_APPLY);
@@ -342,6 +370,9 @@ public class CheckpointRescaleManager
                     transaction.getTransactionId(),
                     transaction.getJobId(),
                     history.getRescaleCheckpointMode());
+            return;
+        }
+        if (checkTimeout(context, transaction, CHECKPOINT_RESCALE_CHECKPOINT_TIMEOUT)) {
             return;
         }
         var pending = history.getInProgressCheckpoint();
@@ -406,6 +437,24 @@ public class CheckpointRescaleManager
             return;
         }
 
+        CheckpointHistoryWrapper history = null;
+        if (transaction.getPreviousNativeRescaleTimestamp() != null) {
+            if (!observesTarget(context, transaction)) {
+                return;
+            }
+            try {
+                history = checkpointHistory(context);
+            } catch (Exception unavailable) {
+                LOG.debug("Waiting for native checkpoint history during recovery", unavailable);
+                return;
+            }
+            if (history.getRescaleExecutionId() != null
+                    || transaction.getInitialNativeExecutionId() != null) {
+                verifyNativeExecution(context, transaction, history);
+                return;
+            }
+        }
+
         long runningTimestamp;
         try {
             runningTimestamp = getRunningTimestamp(context);
@@ -428,20 +477,7 @@ public class CheckpointRescaleManager
         }
 
         Instant restartStart = transaction.getAppliedTimestamp();
-        if (transaction.getPreviousNativeRescaleTimestamp() != null) {
-            CheckpointHistoryWrapper history;
-            try {
-                history =
-                        context.getResourceContext()
-                                .getFlinkService()
-                                .getCheckpointHistory(context.getJobID(), runtimeConfig(context));
-            } catch (Exception error) {
-                LOG.debug(
-                        "Checkpoint history is temporarily unavailable while verifying a native"
-                            + " resize",
-                        error);
-                return;
-            }
+        if (history != null) {
             var restored = history.getLatestRestoredCheckpoint();
             long cutover = history.getLastCheckpointRescaleTimestamp();
             // The REST history can briefly describe the preceding execution. Only accept a
@@ -456,6 +492,12 @@ public class CheckpointRescaleManager
             restartStart = Instant.ofEpochMilli(cutover);
         }
         recordObservedRestartDuration(context, transaction, runningTimestamp, restartStart);
+        finishVerification(context, transaction);
+    }
+
+    private void finishVerification(
+            KubernetesJobAutoScalerContext context, CheckpointRescaleTransaction transaction)
+            throws Exception {
         if (producerPauseEnabled(context)) {
             transition(context, transaction, Phase.WAITING_PRODUCER_RESUME);
             LOG.info(
@@ -464,6 +506,182 @@ public class CheckpointRescaleManager
             return;
         }
         complete(context, transaction);
+    }
+
+    private CheckpointHistoryWrapper checkpointHistory(KubernetesJobAutoScalerContext context)
+            throws Exception {
+        return context.getResourceContext()
+                .getFlinkService()
+                .getCheckpointHistory(context.getJobID(), runtimeConfig(context));
+    }
+
+    private void verifyNativeExecution(
+            KubernetesJobAutoScalerContext context,
+            CheckpointRescaleTransaction transaction,
+            CheckpointHistoryWrapper history)
+            throws Exception {
+        String execution = history.getRescaleExecutionId();
+        Optional<Long> running;
+        try {
+            if (execution == null || execution.isEmpty()) {
+                return;
+            }
+            running = runningTargetTimestamp(context, transaction, execution);
+            if (running.isEmpty()) {
+                return;
+            }
+        } catch (Exception unavailable) {
+            if (!NativeFlinkService.isTransientRescaleFailure(unavailable)) {
+                throw unavailable;
+            }
+            LOG.debug(
+                    "Waiting for live execution evidence for job {}",
+                    transaction.getJobId(),
+                    unavailable);
+            return;
+        }
+
+        boolean sameExecution = execution.equals(transaction.getInitialNativeExecutionId());
+        var restored = history.getLatestRestoredCheckpoint();
+        if (!sameExecution) {
+            // A transaction written by an older operator has no starting execution ID.
+            // Confirm the live target has produced a checkpoint after handoff on upgrade.
+            boolean migrated = transaction.getInitialNativeExecutionId() == null;
+            if (!migrated && restored.isPresent()) {
+                transaction.setCompletedCheckpointId(restored.get().getId());
+                long cutover = history.getLastCheckpointRescaleTimestamp();
+                if (cutover > transaction.getPreviousNativeRescaleTimestamp()
+                        && cutover <= restored.get().getTimestamp()
+                        && cutover <= running.get()) {
+                    recordObservedRestartDuration(
+                            context, transaction, running.get(), Instant.ofEpochMilli(cutover));
+                }
+            } else {
+                // The leader can die before the job's first checkpoint. Wait for the recovered
+                // target itself to produce a durable checkpoint before releasing the gate.
+                long earliestCheckpoint =
+                        migrated
+                                ? Math.max(
+                                        running.get(),
+                                        transaction.getAppliedTimestamp().toEpochMilli())
+                                : running.get();
+                var checkpoint =
+                        history.getLatestRegularCheckpoint()
+                                .filter(cp -> cp.getTimestamp() >= earliestCheckpoint);
+                if (checkpoint.isEmpty()) {
+                    return;
+                }
+                transaction.setCompletedCheckpointId(checkpoint.get().getId());
+            }
+        }
+        transaction.setVerifiedNativeExecutionId(execution);
+        transaction.setRestoredRunningTimestamp(running.get());
+        finishVerification(context, transaction);
+    }
+
+    Optional<Long> runningTargetTimestamp(
+            KubernetesJobAutoScalerContext context,
+            CheckpointRescaleTransaction transaction,
+            String execution)
+            throws Exception {
+        long timeout = context.getConfiguration().get(FLINK_CLIENT_TIMEOUT).toMillis();
+        try (var client = context.getRestClusterClient()) {
+            var headers = JustinResourceRequirementsHeaders.INSTANCE;
+            var params = headers.getUnresolvedMessageParameters();
+            params.jobPathParameter.resolve(context.getJobID());
+            params.includeAppliedProfile.resolve(List.of(true));
+            params.includeRunningExecution.resolve(List.of(true));
+            var response =
+                    client.sendRequest(headers, params, EmptyRequestBody.getInstance())
+                            .get(timeout, TimeUnit.MILLISECONDS);
+            var live = response.getRunningExecution();
+            var resources = response.asJustinResourceRequirements();
+            // Checkpoint REST can be cached. Match the immutable execution ID on the live
+            // resource read before accepting the cached restore or reissuing an HA write.
+            if (live == null || !execution.equals(live.getId()) || resources.isEmpty()) {
+                return Optional.empty();
+            }
+            var requirements = resources.get().getJobVertexParallelisms();
+            if (!matchesRequestedTarget(requirements, transaction)) {
+                // Kubernetes already observed this target. scale() compares live requirements
+                // before writing, so a retry after a lost reply is idempotent.
+                var resourceContext = context.getResourceContext();
+                var target = new Configuration(runtimeConfig(context));
+                target.set(
+                        PipelineOptions.PARALLELISM_OVERRIDES,
+                        transaction.getTargetParallelismOverrides());
+                target.set(
+                        KubernetesScalingRealizer.RESOURCE_PROFILE_OVERRIDES,
+                        transaction.getTargetResourceProfileOverrides());
+                resourceContext.getFlinkService().scale(resourceContext, target);
+                return Optional.empty();
+            }
+            return matchesRunningTarget(live, requirements, transaction)
+                    ? Optional.of(live.getRunningSince())
+                    : Optional.empty();
+        }
+    }
+
+    static boolean matchesRequestedTarget(
+            Map<JobVertexID, JustinVertexResourceRequirements> requirements,
+            CheckpointRescaleTransaction transaction) {
+        for (var target : transaction.getTargetParallelismOverrides().entrySet()) {
+            var resource = requirements.get(JobVertexID.fromHexString(target.getKey()));
+            if (resource == null
+                    || resource.getParallelism().getUpperBound()
+                            != Integer.parseInt(target.getValue())) {
+                return false;
+            }
+        }
+        for (var target : transaction.getTargetResourceProfileOverrides().entrySet()) {
+            var resource = requirements.get(JobVertexID.fromHexString(target.getKey()));
+            if (resource == null
+                    || !NativeFlinkService.parseResourceProfile(target.getValue())
+                            .equals(resource.getResourceProfile())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    static boolean matchesRunningTarget(
+            RunningRescaleExecution live,
+            Map<JobVertexID, JustinVertexResourceRequirements> requirements,
+            CheckpointRescaleTransaction transaction) {
+        var parallelism = live.getParallelism();
+        if (parallelism.isEmpty() || parallelism.size() != requirements.size()) {
+            return false;
+        }
+        for (var target : transaction.getTargetParallelismOverrides().entrySet()) {
+            var actual = parallelism.get(target.getKey());
+            var resource = requirements.get(JobVertexID.fromHexString(target.getKey()));
+            if (actual == null || resource == null) {
+                return false;
+            }
+            var range = resource.getParallelism();
+            // DS2 requests an upper bound. After a recovery the shared-slot scheduler can
+            // legitimately be running at a smaller parallelism inside the accepted range.
+            boolean ranged =
+                    transaction.getInitialNativeExecutionId() != null
+                            && !live.getId().equals(transaction.getInitialNativeExecutionId())
+                            && !transaction
+                                    .getTargetResourceProfileOverrides()
+                                    .containsKey(target.getKey());
+            if (actual > range.getUpperBound()
+                    || actual < (ranged ? range.getLowerBound() : range.getUpperBound())) {
+                return false;
+            }
+        }
+        for (var target : transaction.getTargetResourceProfileOverrides().entrySet()) {
+            var resource = requirements.get(JobVertexID.fromHexString(target.getKey()));
+            if (!parallelism.containsKey(target.getKey())
+                    || resource == null
+                    || !NativeFlinkService.parseResourceProfile(target.getValue())
+                            .equals(resource.getAppliedResourceProfile())) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private void waitForProducerResume(
@@ -487,6 +705,13 @@ public class CheckpointRescaleManager
             throws Exception {
         transaction.setError(null);
         transition(context, transaction, Phase.COMPLETED);
+        if (transaction.getObservedRestartDurationMillis() == null) {
+            LOG.info(
+                    "Checkpoint rescale verified in execution {} with checkpoint {}",
+                    transaction.getVerifiedNativeExecutionId(),
+                    transaction.getCompletedCheckpointId());
+            return;
+        }
         LOG.info(
                 "Checkpoint rescale completed after checkpoint {} with a {} ms restart",
                 transaction.getCompletedCheckpointId(),
@@ -618,10 +843,9 @@ public class CheckpointRescaleManager
                                             .toSeconds(),
                                     TimeUnit.SECONDS);
             Long runningTimestamp = details.getTimestamps().get(JobStatus.RUNNING);
-            if (runningTimestamp == null) {
-                throw new IllegalStateException("RUNNING timestamp is unavailable");
-            }
-            return runningTimestamp;
+            return details.getJobStatus() == JobStatus.RUNNING && runningTimestamp != null
+                    ? runningTimestamp
+                    : 0L;
         }
     }
 

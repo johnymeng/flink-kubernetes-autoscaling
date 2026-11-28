@@ -17,6 +17,7 @@
 
 package org.apache.flink.kubernetes.operator.service;
 
+import org.apache.flink.a4s.core.CheckpointRescaleOptions;
 import org.apache.flink.annotation.VisibleForTesting;
 import org.apache.flink.api.common.JobID;
 import org.apache.flink.api.common.JobStatus;
@@ -40,6 +41,7 @@ import org.apache.flink.kubernetes.operator.api.spec.FlinkVersion;
 import org.apache.flink.kubernetes.operator.api.spec.JobSpec;
 import org.apache.flink.kubernetes.operator.artifact.ArtifactManager;
 import org.apache.flink.kubernetes.operator.autoscaler.KubernetesScalingRealizer;
+import org.apache.flink.kubernetes.operator.config.FlinkConfigBuilder;
 import org.apache.flink.kubernetes.operator.config.FlinkOperatorConfiguration;
 import org.apache.flink.kubernetes.operator.config.KubernetesOperatorConfigOptions;
 import org.apache.flink.kubernetes.operator.controller.FlinkResourceContext;
@@ -55,6 +57,7 @@ import org.apache.flink.runtime.rest.messages.JobMessageParameters;
 import org.apache.flink.runtime.rest.messages.job.JobResourceRequirementsBody;
 import org.apache.flink.runtime.rest.messages.job.JobResourceRequirementsHeaders;
 import org.apache.flink.runtime.rest.messages.job.JobResourcesRequirementsUpdateHeaders;
+import org.apache.flink.runtime.rest.util.RestClientException;
 
 import io.fabric8.kubernetes.api.model.DeletionPropagation;
 import io.fabric8.kubernetes.api.model.PodList;
@@ -68,12 +71,14 @@ import org.apache.commons.lang3.ObjectUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.IOException;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.apache.flink.kubernetes.operator.config.FlinkConfigBuilder.FLINK_VERSION;
 
@@ -177,6 +182,39 @@ public class NativeFlinkService extends AbstractFlinkService {
         deleteDeploymentBlocking("JobManager", jmDeployment, deletionPropagation, remainingTimeout);
     }
 
+    /** An unknown outcome during a leadership change must be retried in place. */
+    public static boolean isTransientRescaleFailure(Throwable error) {
+        while (error != null) {
+            if (error instanceof RestClientException) {
+                int status = ((RestClientException) error).getHttpResponseStatus().code();
+                // A dispatcher electing a leader can temporarily report an unknown JobID.
+                String message = String.valueOf(error.getMessage());
+                return status == 408
+                        || status == 409
+                        || status == 429
+                        || status >= 500
+                        || (status == 404
+                                && (message.contains("FlinkJobNotFoundException")
+                                        || message.matches(
+                                                "(?is).*job [a-f0-9]{32} (was )?not found.*")));
+            }
+            if (error instanceof IOException || error instanceof TimeoutException) {
+                return true;
+            }
+            error = error.getCause();
+        }
+        return false;
+    }
+
+    private static boolean retryOrFailInPlace(Configuration config, Throwable failure) {
+        boolean nativeCoordination =
+                config.getOptional(FlinkConfigBuilder.RESCALE_CHECKPOINT_MODE)
+                        .map(mode -> !"IMMEDIATE".equalsIgnoreCase(mode))
+                        .orElse(config.get(CheckpointRescaleOptions.DEFAULT_TO_PERIODIC));
+        return config.get(AutoScalerOptions.CHECKPOINT_RESCALE_ENABLED)
+                || (nativeCoordination && isTransientRescaleFailure(failure));
+    }
+
     @Override
     public boolean scale(FlinkResourceContext<?> ctx, Configuration deployConfig) throws Exception {
         var resource = ctx.getResource();
@@ -264,8 +302,8 @@ public class NativeFlinkService extends AbstractFlinkService {
             }
             return true;
         } catch (Throwable t) {
-            if (deployConfig.get(AutoScalerOptions.CHECKPOINT_RESCALE_ENABLED)) {
-                LOG.error("Checkpoint-gated DS2 rescaling failed closed", t);
+            if (retryOrFailInPlace(deployConfig, t)) {
+                LOG.error("In-place DS2 resize could not be confirmed", t);
                 throw new RuntimeException("Checkpoint-gated DS2 rescaling failed", t);
             }
             LOG.error("Error while rescaling, falling back to regular upgrade", t);
@@ -323,8 +361,8 @@ public class NativeFlinkService extends AbstractFlinkService {
             }
             return true;
         } catch (Throwable t) {
-            if (deployConfig.get(AutoScalerOptions.CHECKPOINT_RESCALE_ENABLED)) {
-                LOG.error("Checkpoint-gated Justin rescaling failed closed", t);
+            if (retryOrFailInPlace(deployConfig, t)) {
+                LOG.error("In-place Justin resize could not be confirmed", t);
                 throw new RuntimeException("Checkpoint-gated Justin rescaling failed", t);
             }
             LOG.error("Error while rescaling, falling back to regular upgrade", t);
