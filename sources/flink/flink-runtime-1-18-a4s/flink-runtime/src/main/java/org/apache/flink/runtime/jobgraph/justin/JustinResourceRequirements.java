@@ -1,9 +1,13 @@
 package org.apache.flink.runtime.jobgraph.justin;
 
+import org.apache.flink.a4s.core.RunningRescaleExecution;
 import org.apache.flink.runtime.clusterframework.types.ResourceProfile;
 import org.apache.flink.runtime.jobgraph.JobGraph;
+import org.apache.flink.runtime.jobgraph.JobResourceRequirements;
 import org.apache.flink.runtime.jobgraph.JobVertexID;
 import org.apache.flink.util.InstantiationUtil;
+
+import javax.annotation.Nullable;
 
 import java.io.IOException;
 import java.io.Serializable;
@@ -46,9 +50,17 @@ public class JustinResourceRequirements implements Serializable {
             JobGraph jobGraph, JustinResourceRequirements justinResourceRequirements)
             throws IOException {
         InstantiationUtil.writeObjectToConfig(
-                justinResourceRequirements,
+                new JustinResourceRequirements(justinResourceRequirements.vertexResources),
                 jobGraph.getJobConfiguration(),
                 JUSTIN_RESOURCE_REQUIREMENTS_KEY);
+        // Both REST endpoints update parallelism. Keep one authoritative set of bounds in
+        // the same HA JobGraph write, regardless of which endpoint was called last.
+        var bounds = JobResourceRequirements.newBuilder();
+        for (var id : justinResourceRequirements.getJobVertices()) {
+            var value = justinResourceRequirements.getParallelism(id);
+            bounds.setParallelismForJobVertex(id, value.getLowerBound(), value.getUpperBound());
+        }
+        JobResourceRequirements.writeToJobGraph(jobGraph, bounds.build());
     }
 
     /**
@@ -71,6 +83,17 @@ public class JustinResourceRequirements implements Serializable {
                     "Unable to deserialize JustinResourceRequirements due to missing classes. This might happen when the JobGraph was written from a different Flink version.",
                     e);
         }
+    }
+
+    /** Combines the saved profiles with the latest parallelism-only update, if present. */
+    public JustinResourceRequirements withParallelism(JobResourceRequirements bounds) {
+        var result = newBuilder();
+        for (var id : getJobVertices()) {
+            var value = bounds.getParallelism(id);
+            result.setParallelismForJobVertex(
+                    id, value.getLowerBound(), value.getUpperBound(), getResourceProfile(id));
+        }
+        return result.build();
     }
 
     /**
@@ -181,11 +204,24 @@ public class JustinResourceRequirements implements Serializable {
     }
 
     private final Map<JobVertexID, JustinVertexResourceRequirements> vertexResources;
+    @Nullable private final RunningRescaleExecution runningExecution;
 
     public JustinResourceRequirements(
             Map<JobVertexID, JustinVertexResourceRequirements> vertexResources) {
+        this(vertexResources, null);
+    }
+
+    public JustinResourceRequirements(
+            Map<JobVertexID, JustinVertexResourceRequirements> vertexResources,
+            @Nullable RunningRescaleExecution runningExecution) {
         this.vertexResources =
                 Collections.unmodifiableMap(new HashMap<>(checkNotNull(vertexResources)));
+        this.runningExecution = runningExecution;
+    }
+
+    @Nullable
+    public RunningRescaleExecution getRunningExecution() {
+        return runningExecution;
     }
 
     public JustinVertexResourceRequirements.Parallelism getParallelism(JobVertexID jobVertexId) {

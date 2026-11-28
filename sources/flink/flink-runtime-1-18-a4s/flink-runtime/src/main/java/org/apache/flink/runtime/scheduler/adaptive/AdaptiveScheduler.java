@@ -19,6 +19,7 @@
 package org.apache.flink.runtime.scheduler.adaptive;
 
 import org.apache.flink.annotation.VisibleForTesting;
+import org.apache.flink.a4s.core.RunningRescaleExecution;
 import org.apache.flink.api.common.JobID;
 import org.apache.flink.api.common.JobStatus;
 import org.apache.flink.configuration.Configuration;
@@ -286,15 +287,30 @@ public class AdaptiveScheduler
 
         VertexParallelismStore vertexParallelismStore =
                 computeVertexParallelismStore(jobGraph, executionMode);
-        if (jobResourceRequirements != null) {
+        JustinResourceRequirements saved;
+        try {
+            saved = JustinResourceRequirements.readFromJobGraph(jobGraph).orElse(null);
+        } catch (IOException error) {
+            throw new JobExecutionException(
+                    jobGraph.getJobID(), "Cannot recover saved resource profiles", error);
+        }
+        this.jobInformation = new JobGraphJobInformation(jobGraph, vertexParallelismStore);
+        if (saved != null) {
+            if (executionMode != SchedulerExecutionMode.REACTIVE) {
+                var latest =
+                        jobResourceRequirements == null
+                                ? saved
+                                : saved.withParallelism(jobResourceRequirements);
+                applyJustinTarget(normalizeNativeTarget(latest));
+            }
+        } else if (jobResourceRequirements != null) {
             vertexParallelismStore =
                     DefaultVertexParallelismStore.applyJobResourceRequirements(
                                     vertexParallelismStore, jobResourceRequirements)
                             .orElse(vertexParallelismStore);
+            this.jobInformation = new JobGraphJobInformation(jobGraph, vertexParallelismStore);
         }
-
-        this.initialParallelismStore = vertexParallelismStore;
-        this.jobInformation = new JobGraphJobInformation(jobGraph, vertexParallelismStore);
+        this.initialParallelismStore = jobInformation.getVertexParallelismStore();
 
         this.declarativeSlotPool = declarativeSlotPool;
         this.initializationTimestamp = initializationTimestamp;
@@ -621,13 +637,19 @@ public class AdaptiveScheduler
     @Override
     public CheckpointStatsSnapshot requestCheckpointStats() {
         final CheckpointStatsSnapshot snapshot = state.getJob().getCheckpointStatsSnapshot();
-        final RescaleCheckpointMode mode = configuration.get(RescaleCheckpointMode.OPTION);
+        final RescaleCheckpointMode mode = RescaleCheckpointMode.resolve(configuration);
         if (snapshot == null
                 || mode == RescaleCheckpointMode.IMMEDIATE
                 || !jobGraph.isCheckpointingEnabled()) {
             return snapshot;
         }
-        return snapshot.withCheckpointRescale(mode.name(), lastCheckpointRescaleTimestamp);
+        // An empty ID advertises this protocol while the scheduler is between executions.
+        String executionId =
+                state instanceof Executing
+                        ? ((Executing) state).getExecutionGraph().getExecutionGraphID().toString()
+                        : "";
+        return snapshot.withCheckpointRescale(
+                mode.name(), lastCheckpointRescaleTimestamp, executionId);
     }
 
     @Override
@@ -910,7 +932,25 @@ public class AdaptiveScheduler
                             requestedProfile,
                             appliedProfile));
         }
-        return new JustinResourceRequirements(requirements);
+        return new JustinResourceRequirements(
+                requirements, runningGraph == null ? null : observeRunningExecution(runningGraph));
+    }
+
+    @Nullable
+    static RunningRescaleExecution observeRunningExecution(ExecutionGraph graph) {
+        var parallelism = new HashMap<String, Integer>();
+        for (var vertex : graph.getAllVertices().values()) {
+            for (var task : vertex.getTaskVertices()) {
+                if (task.getExecutionState() != ExecutionState.RUNNING) {
+                    return null;
+                }
+            }
+            parallelism.put(vertex.getJobVertexId().toHexString(), vertex.getParallelism());
+        }
+        return new RunningRescaleExecution(
+                graph.getExecutionGraphID().toString(),
+                graph.getStatusTimestamp(JobStatus.RUNNING),
+                parallelism);
     }
 
     private Map<AllocationID, ResourceProfile> getExclusiveSlotProfiles(ExecutionGraph graph) {
@@ -962,39 +1002,56 @@ public class AdaptiveScheduler
     @Override
     public void updateJustinResourceRequirements(
             JustinResourceRequirements justinResourceRequirements) {
-        this.justinRescale = true;
-        this.justinResourceRequirements = justinResourceRequirements;
-        /*
-        if (!(slotAllocator instanceof JustinSlotAllocator)) {
-            SlotSharingSlotAllocator slotSharingSlotAllocator = (SlotSharingSlotAllocator) slotAllocator;
-            slotAllocator = JustinSlotAllocator.createJustinSlotAllocator(
-                    slotSharingSlotAllocator.reserveSlotFunction,
-                    slotSharingSlotAllocator.freeSlotFunction,
-                    slotSharingSlotAllocator.isSlotAvailableAndFreeFunction
-            );
-        }
-         */
         if (executionMode == SchedulerExecutionMode.REACTIVE) {
             throw new UnsupportedOperationException(
                     "Cannot change the parallelism of a job running in reactive mode.");
         }
-        final Optional<VertexParallelismStore> maybeUpdateVertexParallelismStore =
-                DefaultVertexParallelismStore.applyJustinResourceRequirements(
-                        jobInformation.getVertexParallelismStore(), justinResourceRequirements);
-
-        if (maybeUpdateVertexParallelismStore.isPresent()) {
-            // A graph that is already waiting for resources will use the updated requirements.
-            firstJustinRescale = !(state instanceof WaitingForResources);
-            updateJustinGraphJobInformation(maybeUpdateVertexParallelismStore.get());
-            declareJustinDesiredResources();
-            if (state instanceof WaitingForResources) {
-                releaseSlotsExceedingDesiredResources();
-            }
-            state.tryRun(
-                    ResourceListener.class,
-                    ResourceListener::onNewResourceRequirements,
-                    "Current state does not react to desired parallelism changes.");
+        var target = normalizeNativeTarget(justinResourceRequirements);
+        if (target.equals(this.justinResourceRequirements)) {
+            return;
         }
+        applyJustinTarget(target);
+        firstJustinRescale = !(state instanceof WaitingForResources);
+        declareJustinDesiredResources();
+        if (state instanceof WaitingForResources) {
+            releaseSlotsExceedingDesiredResources();
+        }
+        state.tryRun(
+                ResourceListener.class,
+                ResourceListener::onNewResourceRequirements,
+                "Current state does not react to desired parallelism changes.");
+    }
+
+    private void applyJustinTarget(JustinResourceRequirements target) {
+        final VertexParallelismStore targetStore =
+                DefaultVertexParallelismStore.applyJustinResourceRequirements(
+                                jobInformation.getVertexParallelismStore(), target)
+                        .orElseThrow(IllegalStateException::new);
+        justinRescale = true;
+        justinResourceRequirements = target;
+        updateJustinGraphJobInformation(targetStore);
+    }
+
+    private JustinResourceRequirements normalizeNativeTarget(JustinResourceRequirements target) {
+        final Map<JobVertexID, Integer> maxima = new HashMap<>();
+        for (JobInformation.VertexInformation vertex : jobInformation.getVertices()) {
+            maxima.put(vertex.getJobVertexID(), vertex.getMaxParallelism());
+        }
+        final List<String> errors = JustinResourceRequirements.validate(target, maxima);
+        Preconditions.checkArgument(errors.isEmpty(), "Invalid native target: %s", errors);
+        // The REST validator accepts sentinel bounds. Resolve them before comparing or counting.
+        final JustinResourceRequirements.Builder normalized =
+                JustinResourceRequirements.newBuilder();
+        for (JobVertexID vertex : target.getJobVertices()) {
+            int lower = target.getParallelism(vertex).getLowerBound();
+            int upper = target.getParallelism(vertex).getUpperBound();
+            normalized.setParallelismForJobVertex(
+                    vertex,
+                    lower == -1 ? 1 : lower,
+                    upper == -1 ? maxima.get(vertex) : upper,
+                    target.getResourceProfile(vertex));
+        }
+        return normalized.build();
     }
 
     private void updateJustinGraphJobInformation(VertexParallelismStore vertexParallelismStore) {
@@ -1446,7 +1503,7 @@ public class AdaptiveScheduler
 
     @Override
     public Optional<CompletableFuture<CompletedCheckpoint>> checkpointBeforeRescale(ExecutionGraph graph) {
-        var mode = configuration.get(RescaleCheckpointMode.OPTION);
+        var mode = RescaleCheckpointMode.resolve(configuration);
         if (mode == RescaleCheckpointMode.IMMEDIATE || !jobGraph.isCheckpointingEnabled()) {
             return Optional.empty();
         }
@@ -1484,8 +1541,17 @@ public class AdaptiveScheduler
         var slots = getExclusiveSlotProfiles(graph);
         for (var v : jobInformation.getVertices()) {
             var live = graph.getJobVertex(v.getJobVertexID());
-            if (live.getParallelism() != v.getParallelism() ||
-                    !v.getSlotSharingGroup().getResourceProfile().equals(getAppliedResourceProfile(live, slots))) {
+            if (live.getParallelism() != v.getParallelism()) {
+                return true;
+            }
+            var expected = v.getSlotSharingGroup().getResourceProfile();
+            // A default slot may be shared or have any physical size. Its running graph
+            // retains the slot-sharing group's original logical profile.
+            var applied =
+                    expected.equals(ResourceProfile.UNKNOWN)
+                            ? live.getSlotSharingGroup().getResourceProfile()
+                            : getAppliedResourceProfile(live, slots);
+            if (!expected.equals(applied)) {
                 return true;
             }
         }

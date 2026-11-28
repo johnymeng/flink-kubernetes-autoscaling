@@ -43,6 +43,7 @@ public class CheckpointStatsSnapshot implements Serializable {
 
     @Nullable private final String rescaleCheckpointMode;
     private final long lastCheckpointRescaleTimestamp;
+    @Nullable private final String rescaleExecutionId;
 
     public static CheckpointStatsSnapshot empty() {
         return new CheckpointStatsSnapshot(
@@ -65,7 +66,7 @@ public class CheckpointStatsSnapshot implements Serializable {
             CompletedCheckpointStatsSummarySnapshot summary,
             CheckpointStatsHistory history,
             @Nullable RestoredCheckpointStats latestRestoredCheckpoint) {
-        this(counts, summary, history, latestRestoredCheckpoint, null, 0L);
+        this(counts, summary, history, latestRestoredCheckpoint, null, 0L, null);
     }
 
     private CheckpointStatsSnapshot(
@@ -74,19 +75,37 @@ public class CheckpointStatsSnapshot implements Serializable {
             CheckpointStatsHistory history,
             @Nullable RestoredCheckpointStats latestRestoredCheckpoint,
             @Nullable String rescaleCheckpointMode,
-            long lastCheckpointRescaleTimestamp) {
+            long lastCheckpointRescaleTimestamp,
+            @Nullable String rescaleExecutionId) {
         this.counts = checkNotNull(counts);
         this.summary = checkNotNull(summary);
         this.history = checkNotNull(history);
         this.latestRestoredCheckpoint = latestRestoredCheckpoint;
         this.rescaleCheckpointMode = rescaleCheckpointMode;
         this.lastCheckpointRescaleTimestamp = lastCheckpointRescaleTimestamp;
+        this.rescaleExecutionId = rescaleExecutionId;
     }
 
     /** Adds scheduler state to the response without mutating the tracker's cached snapshot. */
     public CheckpointStatsSnapshot withCheckpointRescale(String mode, long restartTimestamp) {
+        return withCheckpointRescale(mode, restartTimestamp, null);
+    }
+
+    public CheckpointStatsSnapshot withCheckpointRescale(
+            String mode, long restartTimestamp, @Nullable String executionId) {
         return new CheckpointStatsSnapshot(
-                counts, summary, history, latestRestoredCheckpoint, mode, restartTimestamp);
+                counts,
+                summary,
+                history,
+                latestRestoredCheckpoint,
+                mode,
+                restartTimestamp,
+                executionId);
+    }
+
+    @Nullable
+    public String getRescaleExecutionId() {
+        return rescaleExecutionId;
     }
 
     @Nullable

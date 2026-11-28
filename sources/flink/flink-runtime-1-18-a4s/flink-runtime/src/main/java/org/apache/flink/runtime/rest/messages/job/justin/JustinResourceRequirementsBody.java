@@ -17,6 +17,7 @@
  */
 package org.apache.flink.runtime.rest.messages.job.justin;
 
+import org.apache.flink.a4s.core.RunningRescaleExecution;
 import org.apache.flink.annotation.docs.FlinkJsonSchema;
 import org.apache.flink.runtime.jobgraph.JobVertexID;
 import org.apache.flink.runtime.jobgraph.justin.JustinResourceRequirements;
@@ -29,6 +30,8 @@ import org.apache.flink.runtime.rest.messages.json.JobVertexIDKeySerializer;
 import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.annotation.JsonAnyGetter;
 import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.annotation.JsonAnySetter;
 import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.annotation.JsonIgnore;
+import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.annotation.JsonInclude;
+import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.annotation.JsonProperty;
 import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.databind.annotation.JsonSerialize;
 
@@ -42,6 +45,16 @@ import java.util.Optional;
 /** Body for change job requests. */
 @FlinkJsonSchema.AdditionalFields(type = JustinVertexResourceRequirements.class)
 public class JustinResourceRequirementsBody implements RequestBody, ResponseBody {
+    @Nullable
+    @JsonProperty("runningExecution")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private RunningRescaleExecution runningExecution;
+
+    @Nullable
+    public RunningRescaleExecution getRunningExecution() {
+        return runningExecution;
+    }
+
     @JsonAnySetter
     @JsonAnyGetter
     @JsonSerialize(keyUsing = JobVertexIDKeySerializer.class)
@@ -59,6 +72,13 @@ public class JustinResourceRequirementsBody implements RequestBody, ResponseBody
         } else {
             this.jobVertexResourceRequirements = new HashMap<>();
         }
+    }
+
+    public JustinResourceRequirementsBody(
+            JustinResourceRequirements requirements,
+            @Nullable RunningRescaleExecution runningExecution) {
+        this(requirements);
+        this.runningExecution = runningExecution;
     }
 
     @JsonIgnore

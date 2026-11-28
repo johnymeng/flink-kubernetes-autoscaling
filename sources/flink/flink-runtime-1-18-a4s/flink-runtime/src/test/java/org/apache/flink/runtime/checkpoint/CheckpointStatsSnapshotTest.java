@@ -57,9 +57,11 @@ public class CheckpointStatsSnapshotTest {
 
         CheckpointStatsSnapshot copy =
                 CommonTestUtils.createCopySerializable(
-                        snapshot.withCheckpointRescale("FRESH", 1234L));
+                        snapshot.withCheckpointRescale("FRESH", 1234L, "running-execution"));
         assertEquals(null, snapshot.getRescaleCheckpointMode());
         assertEquals("FRESH", copy.getRescaleCheckpointMode());
+        assertEquals(null, snapshot.getRescaleExecutionId());
+        assertEquals("running-execution", copy.getRescaleExecutionId());
         assertEquals(1234L, copy.getLastCheckpointRescaleTimestamp());
 
         assertEquals(

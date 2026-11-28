@@ -29,6 +29,7 @@ import org.apache.flink.runtime.rest.messages.job.justin.JustinResourceRequireme
 import org.apache.flink.runtime.rest.messages.job.justin.JustinResourceRequirementsHeaders;
 import org.apache.flink.runtime.rest.messages.job.justin.JustinResourceRequirementsMessageParameters;
 import org.apache.flink.runtime.rest.messages.job.justin.JustinResourceRequirementsMessageParameters.IncludeAppliedProfileParameter;
+import org.apache.flink.runtime.rest.messages.job.justin.JustinResourceRequirementsMessageParameters.IncludeRunningExecutionParameter;
 import org.apache.flink.runtime.webmonitor.RestfulGateway;
 import org.apache.flink.runtime.webmonitor.retriever.GatewayRetriever;
 
@@ -65,13 +66,16 @@ public class JustinResourceRequirementsHandler
         final JobID jobId = request.getPathParameter(JobIDPathParameter.class);
         final boolean includeApplied =
                 request.getQueryParameter(IncludeAppliedProfileParameter.class).contains(true);
+        final boolean includeExecution =
+                request.getQueryParameter(IncludeRunningExecutionParameter.class).contains(true);
         return gateway.requestJustinResourceRequirements(jobId)
                 .thenApply(
                         requirements ->
                                 new JustinResourceRequirementsBody(
                                         includeApplied
                                                 ? requirements
-                                                : requestedOnly(requirements)));
+                                                : requestedOnly(requirements),
+                                        includeExecution ? requirements.getRunningExecution() : null));
     }
 
     private static JustinResourceRequirements requestedOnly(

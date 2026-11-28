@@ -40,6 +40,7 @@ import org.apache.flink.runtime.executiongraph.ErrorInfo;
 import org.apache.flink.runtime.executiongraph.Execution;
 import org.apache.flink.runtime.executiongraph.ExecutionAttemptID;
 import org.apache.flink.runtime.executiongraph.ExecutionGraph;
+import org.apache.flink.runtime.executiongraph.ExecutionGraphID;
 import org.apache.flink.runtime.executiongraph.ExecutionJobVertex;
 import org.apache.flink.runtime.executiongraph.ExecutionVertex;
 import org.apache.flink.runtime.executiongraph.IntermediateResult;
@@ -86,6 +87,13 @@ import java.util.concurrent.CompletableFuture;
 class StateTrackingMockExecutionGraph implements ExecutionGraph {
     private static final Logger LOG =
             LoggerFactory.getLogger(StateTrackingMockExecutionGraph.class);
+
+    private final ExecutionGraphID executionId = new ExecutionGraphID();
+
+    @Override
+    public ExecutionGraphID getExecutionGraphID() {
+        return executionId;
+    }
 
     private JobStatus state = JobStatus.INITIALIZING;
     private final CompletableFuture<JobStatus> terminationFuture = new CompletableFuture<>();

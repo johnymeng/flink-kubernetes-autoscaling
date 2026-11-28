@@ -78,6 +78,9 @@ import java.util.concurrent.CompletableFuture;
  */
 public interface ExecutionGraph extends AccessExecutionGraph {
 
+    /** Identifies this execution across both rescaling and JobManager leader changes. */
+    ExecutionGraphID getExecutionGraphID();
+
     void start(@Nonnull ComponentMainThreadExecutor jobMasterMainThreadExecutor);
 
     SchedulingTopology getSchedulingTopology();

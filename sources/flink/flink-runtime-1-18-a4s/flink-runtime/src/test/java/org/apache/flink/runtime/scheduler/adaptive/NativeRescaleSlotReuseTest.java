@@ -17,8 +17,10 @@
 
 package org.apache.flink.runtime.scheduler.adaptive;
 
+import org.apache.flink.a4s.core.CheckpointRescaleOptions;
 import org.apache.flink.api.common.JobStatus;
 import org.apache.flink.api.common.time.Time;
+import org.apache.flink.configuration.Configuration;
 import org.apache.flink.core.testutils.ScheduledTask;
 import org.apache.flink.runtime.clusterframework.types.AllocationID;
 import org.apache.flink.runtime.clusterframework.types.ResourceProfile;
@@ -34,6 +36,8 @@ import org.apache.flink.runtime.jobmanager.scheduler.SlotSharingGroup;
 import org.apache.flink.runtime.jobmaster.slotpool.DefaultAllocatedSlotPool;
 import org.apache.flink.runtime.jobmaster.slotpool.DefaultDeclarativeSlotPool;
 import org.apache.flink.runtime.messages.Acknowledge;
+import org.apache.flink.runtime.rest.messages.job.justin.JustinResourceRequirementsBody;
+import org.apache.flink.runtime.rest.util.RestMapperUtils;
 import org.apache.flink.runtime.taskexecutor.slot.SlotOffer;
 import org.apache.flink.runtime.taskmanager.LocalTaskManagerLocation;
 import org.apache.flink.runtime.taskmanager.TaskExecutionState;
@@ -245,6 +249,152 @@ class NativeRescaleSlotReuseTest {
         assertThat(saved.getParallelism(vertexId).getLowerBound()).isEqualTo(1);
         assertThat(saved.getParallelism(vertexId).getUpperBound()).isEqualTo(2);
         assertThat(saved.getResourceProfile(vertexId)).isEqualTo(CHANGED_PROFILE);
+    }
+
+    @Test
+    void operatorDefaultAppliesOnlyUntilAnExplicitModeIsConfigured() {
+        var config = new Configuration();
+        assertThat(RescaleCheckpointMode.resolve(config))
+                .isEqualTo(RescaleCheckpointMode.IMMEDIATE);
+        config.set(CheckpointRescaleOptions.DEFAULT_TO_PERIODIC, true);
+        assertThat(RescaleCheckpointMode.resolve(config)).isEqualTo(RescaleCheckpointMode.PERIODIC);
+        for (var mode : RescaleCheckpointMode.values()) {
+            config.set(RescaleCheckpointMode.OPTION, mode);
+            assertThat(RescaleCheckpointMode.resolve(config)).isEqualTo(mode);
+        }
+    }
+
+    @Test
+    void defaultOnANonCheckpointedJobDoesNotWaitForAnImpossibleCheckpoint() throws Exception {
+        var config = new Configuration();
+        config.set(CheckpointRescaleOptions.DEFAULT_TO_PERIODIC, true);
+        var v = new JobVertex("stateless");
+        v.setInvokableClass(NoOpInvokable.class);
+        v.setParallelism(1);
+        var graph = streamingJobGraph(v);
+        assertThat(graph.isCheckpointingEnabled()).isFalse();
+        var ordinaryJob =
+                new AdaptiveSchedulerBuilder(graph, executor, executor)
+                        .setJobMasterConfiguration(config)
+                        .build();
+        var live = ((Executing) scheduler.getState()).getExecutionGraph();
+        assertThat(ordinaryJob.checkpointBeforeRescale(live)).isEmpty();
+    }
+
+    @Test
+    void liveResourceObservationIdentifiesTheGraphOnlyAfterAllTasksAreRunning() throws Exception {
+        var graph = ((Executing) scheduler.getState()).getExecutionGraph();
+        var runningVertex = graph.getJobVertex(vertex.getID()).getTaskVertices()[0];
+        assertThat(AdaptiveScheduler.observeRunningExecution(graph)).isNull();
+        var attempt = runningVertex.getCurrentExecutionAttempt().getAttemptId();
+        scheduler.updateTaskExecutionState(
+                new TaskExecutionState(attempt, ExecutionState.INITIALIZING));
+        scheduler.updateTaskExecutionState(new TaskExecutionState(attempt, ExecutionState.RUNNING));
+        var execution = AdaptiveScheduler.observeRunningExecution(graph);
+        assertThat(execution.getId()).isEqualTo(graph.getExecutionGraphID().toString());
+        assertThat(execution.getParallelism()).containsEntry(vertex.getID().toString(), 1);
+        assertThat(execution.getRunningSince())
+                .isEqualTo(graph.getStatusTimestamp(JobStatus.RUNNING));
+
+        var requirements = scheduler.requestJustinResourceRequirements();
+        var mapper = RestMapperUtils.getStrictObjectMapper();
+        String ordinary =
+                mapper.writeValueAsString(new JustinResourceRequirementsBody(requirements));
+        assertThat(ordinary).doesNotContain("runningExecution");
+        var withExecution = new JustinResourceRequirementsBody(requirements, execution);
+        var response =
+                mapper.readValue(
+                        mapper.writeValueAsBytes(withExecution),
+                        JustinResourceRequirementsBody.class);
+        assertThat(response.getRunningExecution().getId()).isEqualTo(execution.getId());
+        assertThat(response.getRunningExecution().getParallelism())
+                .isEqualTo(execution.getParallelism());
+        assertThat(response.asJobResourceRequirements().orElseThrow().getRunningExecution())
+                .isNull();
+    }
+
+    @Test
+    void retryOfTheSameAcceptedRequestKeepsTheRunningExecution() {
+        requestResize(ORIGINAL_PROFILE, 2);
+        assertThat(offerSlots(newSlot(ORIGINAL_PROFILE))).hasSize(1);
+        drainImmediateTasks();
+        final var executing = scheduler.getState();
+        assertThat(executing).isInstanceOf(Executing.class);
+        requestResize(ORIGINAL_PROFILE, 2);
+        drainImmediateTasks();
+        assertThat(scheduler.getState()).isSameAs(executing);
+        assertThat(released).isEmpty();
+    }
+
+    @Test
+    void recoveredSchedulerUsesLatestParallelismAndSavedSlotProfiles() throws Exception {
+        final JobVertex v = new JobVertex("recovered");
+        v.setInvokableClass(NoOpInvokable.class);
+        v.setParallelism(1);
+        final JobGraph graph = streamingJobGraph(v);
+
+        JustinResourceRequirements.writeToJobGraph(
+                graph,
+                JustinResourceRequirements.newBuilder()
+                        .setParallelismForJobVertex(v.getID(), 1, 2, ORIGINAL_PROFILE)
+                        .build());
+        JobResourceRequirements.writeToJobGraph(
+                graph,
+                JobResourceRequirements.newBuilder()
+                        .setParallelismForJobVertex(v.getID(), 2, 3)
+                        .build());
+        assertRecoveredRequest(graph, v.getID(), 2, 3, ORIGINAL_PROFILE);
+
+        JustinResourceRequirements.writeToJobGraph(
+                graph,
+                JustinResourceRequirements.newBuilder()
+                        .setParallelismForJobVertex(v.getID(), 1, 2, CHANGED_PROFILE)
+                        .build());
+        assertRecoveredRequest(graph, v.getID(), 1, 2, CHANGED_PROFILE);
+
+        v.setMaxParallelism(8);
+        JustinResourceRequirements.writeToJobGraph(
+                graph,
+                JustinResourceRequirements.newBuilder()
+                        .setParallelismForJobVertex(v.getID(), -1, -1, CHANGED_PROFILE)
+                        .build());
+        assertRecoveredRequest(graph, v.getID(), 1, 8, CHANGED_PROFILE);
+    }
+
+    @Test
+    void recoveredSchedulerReadsLegacyProfileOnlyJobGraph() throws Exception {
+        final JobVertex v = new JobVertex("legacy");
+        v.setInvokableClass(NoOpInvokable.class);
+        v.setParallelism(1);
+        final JobGraph graph = streamingJobGraph(v);
+        final var saved =
+                JustinResourceRequirements.newBuilder()
+                        .setParallelismForJobVertex(v.getID(), 1, 2, CHANGED_PROFILE)
+                        .build();
+        org.apache.flink.util.InstantiationUtil.writeObjectToConfig(
+                saved, graph.getJobConfiguration(), "$internal.justin-resource-requirements");
+        assertThat(JobResourceRequirements.readFromJobGraph(graph)).isEmpty();
+        assertRecoveredRequest(graph, v.getID(), 1, 2, CHANGED_PROFILE);
+    }
+
+    private void assertRecoveredRequest(
+            JobGraph graph, JobVertexID vertexId, int min, int max, ResourceProfile expected)
+            throws Exception {
+        var recovered =
+                new AdaptiveSchedulerBuilder(graph, executor, executor)
+                        .setJobResourceRequirements(
+                                JobResourceRequirements.readFromJobGraph(graph).orElse(null))
+                        .build();
+        var request = recovered.requestJustinResourceRequirements();
+        assertThat(request.getParallelism(vertexId).getLowerBound()).isEqualTo(min);
+        assertThat(request.getParallelism(vertexId).getUpperBound()).isEqualTo(max);
+        assertThat(request.getResourceProfile(vertexId)).isEqualTo(expected);
+        assertThat(
+                        recovered
+                                .requestJobResourceRequirements()
+                                .getParallelism(vertexId)
+                                .getUpperBound())
+                .isEqualTo(max);
     }
 
     private void requestResize(ResourceProfile profile, int parallelism) {

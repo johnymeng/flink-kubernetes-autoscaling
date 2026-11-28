@@ -194,7 +194,8 @@ public class CheckpointingStatisticsHandler
                     latestCheckpoints,
                     history,
                     checkpointStatsSnapshot.getRescaleCheckpointMode(),
-                    checkpointStatsSnapshot.getLastCheckpointRescaleTimestamp());
+                    checkpointStatsSnapshot.getLastCheckpointRescaleTimestamp(),
+                    checkpointStatsSnapshot.getRescaleExecutionId());
         }
     }
 }
