@@ -1602,8 +1602,10 @@ public class AdaptiveScheduler
             }
         }
         LOG.info("Waiting for {} checkpoint before rescale", mode);
-        return Optional.of(mode == RescaleCheckpointMode.FRESH
-                ? coordinator.triggerCheckpoint(false) : coordinator.getNextCompletedCheckpoint());
+        return Optional.of(
+                mode == RescaleCheckpointMode.FRESH
+                        ? coordinator.getOrTriggerCheckpointForRescale()
+                        : coordinator.getNextCompletedCheckpoint());
     }
 
     @Override

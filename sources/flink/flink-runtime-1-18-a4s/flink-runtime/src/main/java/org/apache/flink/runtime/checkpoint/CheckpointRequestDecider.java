@@ -201,6 +201,10 @@ class CheckpointRequestDecider {
         return queuedRequests.size();
     }
 
+    boolean hasQueuedCheckpoint() {
+        return queuedRequests.stream().anyMatch(request -> !request.props.isSavepoint());
+    }
+
     private static Comparator<CheckpointTriggerRequest> checkpointTriggerRequestsComparator() {
         return (r1, r2) -> {
             if (r1.props.isSavepoint() != r2.props.isSavepoint()) {
