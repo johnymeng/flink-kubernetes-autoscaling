@@ -18,7 +18,9 @@
 
 package org.apache.flink.runtime.scheduler.adaptive;
 
+import org.apache.flink.a4s.core.CheckpointRescaleOptions;
 import org.apache.flink.configuration.ConfigOption;
+import org.apache.flink.configuration.Configuration;
 import org.apache.flink.configuration.ConfigOptions;
 
 import java.time.Duration;
@@ -30,11 +32,19 @@ public enum RescaleCheckpointMode {
     FRESH,
     REUSE_RECENT;
 
-    static final ConfigOption<RescaleCheckpointMode> OPTION = ConfigOptions
-            .key("jobmanager.adaptive-scheduler.rescale-checkpoint.mode")
-            .enumType(RescaleCheckpointMode.class)
-            .defaultValue(IMMEDIATE)
-            .withDescription("Recovery-point policy for an adaptive restart.");
+    static final ConfigOption<RescaleCheckpointMode> OPTION =
+            ConfigOptions.key(CheckpointRescaleOptions.MODE_KEY)
+                    .enumType(RescaleCheckpointMode.class)
+                    .defaultValue(IMMEDIATE)
+                    .withDescription("Recovery-point policy for an adaptive restart.");
+
+    static RescaleCheckpointMode resolve(Configuration config) {
+        return config.getOptional(OPTION)
+                .orElse(
+                        config.get(CheckpointRescaleOptions.DEFAULT_TO_PERIODIC)
+                                ? PERIODIC
+                                : IMMEDIATE);
+    }
 
     static final ConfigOption<Duration> MAX_AGE = ConfigOptions
             .key("jobmanager.adaptive-scheduler.rescale-checkpoint.max-replay-age")

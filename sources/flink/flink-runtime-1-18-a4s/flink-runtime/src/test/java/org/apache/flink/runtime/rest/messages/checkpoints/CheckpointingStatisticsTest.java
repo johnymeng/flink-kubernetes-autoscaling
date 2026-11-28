@@ -167,7 +167,8 @@ public class CheckpointingStatisticsTest
                 latestCheckpoints,
                 Arrays.asList(completed, savepoint, failed, pending),
                 "FRESH",
-                1234L);
+                1234L,
+                "running-execution");
     }
 
     @Test

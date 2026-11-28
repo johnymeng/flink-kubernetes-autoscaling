@@ -72,12 +72,27 @@ public class CheckpointingStatistics implements ResponseBody {
     @JsonProperty(FIELD_NAME_LAST_CHECKPOINT_RESCALE_TIMESTAMP)
     private final long lastCheckpointRescaleTimestamp;
 
+    @Nullable
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @JsonProperty("rescale_execution_id")
+    private final String rescaleExecutionId;
+
     public CheckpointingStatistics(
             Counts counts,
             Summary summary,
             LatestCheckpoints latest,
             List<CheckpointStatistics> history) {
         this(counts, summary, latest, history, null, 0L);
+    }
+
+    public CheckpointingStatistics(
+            Counts counts,
+            Summary summary,
+            LatestCheckpoints latest,
+            List<CheckpointStatistics> history,
+            @Nullable String mode,
+            long timestamp) {
+        this(counts, summary, latest, history, mode, timestamp, null);
     }
 
     @JsonCreator
@@ -89,13 +104,15 @@ public class CheckpointingStatistics implements ResponseBody {
             @Nullable @JsonProperty(FIELD_NAME_RESCALE_CHECKPOINT_MODE)
                     String rescaleCheckpointMode,
             @JsonProperty(FIELD_NAME_LAST_CHECKPOINT_RESCALE_TIMESTAMP)
-                    long lastCheckpointRescaleTimestamp) {
+                    long lastCheckpointRescaleTimestamp,
+            @Nullable @JsonProperty("rescale_execution_id") String rescaleExecutionId) {
         this.counts = Preconditions.checkNotNull(counts);
         this.summary = Preconditions.checkNotNull(summary);
         this.latestCheckpoints = Preconditions.checkNotNull(latestCheckpoints);
         this.history = Preconditions.checkNotNull(history);
         this.rescaleCheckpointMode = rescaleCheckpointMode;
         this.lastCheckpointRescaleTimestamp = lastCheckpointRescaleTimestamp;
+        this.rescaleExecutionId = rescaleExecutionId;
     }
 
     public Counts getCounts() {
@@ -128,7 +145,8 @@ public class CheckpointingStatistics implements ResponseBody {
                 && Objects.equals(latestCheckpoints, that.latestCheckpoints)
                 && Objects.equals(history, that.history)
                 && Objects.equals(rescaleCheckpointMode, that.rescaleCheckpointMode)
-                && lastCheckpointRescaleTimestamp == that.lastCheckpointRescaleTimestamp;
+                && lastCheckpointRescaleTimestamp == that.lastCheckpointRescaleTimestamp
+                && Objects.equals(rescaleExecutionId, that.rescaleExecutionId);
     }
 
     @Override
@@ -139,7 +157,8 @@ public class CheckpointingStatistics implements ResponseBody {
                 latestCheckpoints,
                 history,
                 rescaleCheckpointMode,
-                lastCheckpointRescaleTimestamp);
+                lastCheckpointRescaleTimestamp,
+                rescaleExecutionId);
     }
 
     // ------------------------------------------------------------------
