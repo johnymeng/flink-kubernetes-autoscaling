@@ -17,6 +17,7 @@
 
 package org.apache.flink.kubernetes.operator.config;
 
+import org.apache.flink.a4s.core.CheckpointRescaleOptions;
 import org.apache.flink.client.deployment.application.ApplicationConfiguration;
 import org.apache.flink.configuration.ConfigUtils;
 import org.apache.flink.configuration.Configuration;
@@ -75,6 +76,7 @@ import static org.apache.flink.kubernetes.utils.Constants.CONFIG_FILE_LOG4J_NAME
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 /** FlinkConfigBuilderTest. */
@@ -113,32 +115,74 @@ public class FlinkConfigBuilderTest {
     }
 
     @Test
-    public void checkpointOwnerDefaultIsOptInAndPreservesExplicitModes() {
-        String key = "jobmanager.adaptive-scheduler.rescale-checkpoint.mode";
+    void checkpointDefaultFollowsTheActiveNativeAutoscaler() {
+        final var spec = flinkDeployment.getSpec();
+        spec.setFlinkVersion(FlinkVersion.v1_18);
+        var settings = spec.getFlinkConfiguration();
         var conf = new Configuration();
         conf.set(KubernetesOperatorConfigOptions.JOB_UPGRADE_INPLACE_SCALING_ENABLED, true);
-        assertNull(
-                new FlinkConfigBuilder(flinkDeployment, conf)
+        settings.put("jobmanager.scheduler", "adaptive");
+        settings.put("job.autoscaler.enabled", "true");
+        settings.put("job.autoscaler.scaling.enabled", "true");
+        assertEquals("PERIODIC", checkpointMode(conf));
+        // The old 1.18 prototype knows the public mode key but loses profiles after failover.
+        assertFalse(
+                new FlinkConfigBuilder(flinkDeployment, new Configuration(conf))
                         .applyFlinkConfiguration()
                         .build()
-                        .getString(key, null));
-        flinkDeployment
-                .getSpec()
-                .getFlinkConfiguration()
-                .put("job.autoscaler.checkpoint-rescale.enabled", "true");
-        assertEquals(
-                "FRESH",
-                new FlinkConfigBuilder(flinkDeployment, conf)
+                        .contains(FlinkConfigBuilder.RESCALE_CHECKPOINT_MODE));
+
+        settings.put("job.autoscaler.scaling.enabled", "false");
+        assertNull(checkpointMode(conf));
+        settings.put("job.autoscaler.scaling.enabled", "true");
+        settings.put("job.autoscaler.enabled", "false");
+        assertNull(checkpointMode(conf));
+        settings.put("job.autoscaler.enabled", "true");
+        spec.setFlinkVersion(FlinkVersion.v1_17);
+        assertNull(checkpointMode(conf));
+        spec.setFlinkVersion(FlinkVersion.v1_18);
+        settings.put(JobManagerOptions.SCHEDULER_MODE.key(), "REACTIVE");
+        assertNull(checkpointMode(conf));
+        settings.remove(JobManagerOptions.SCHEDULER_MODE.key());
+        settings.put("jobmanager.scheduler", "Default");
+        assertNull(checkpointMode(conf));
+        settings.put("jobmanager.scheduler", "Adaptive");
+        conf.set(KubernetesOperatorConfigOptions.JOB_UPGRADE_INPLACE_SCALING_ENABLED, false);
+        assertNull(checkpointMode(conf));
+        conf.set(KubernetesOperatorConfigOptions.JOB_UPGRADE_INPLACE_SCALING_ENABLED, true);
+        spec.setMode(KubernetesDeploymentMode.STANDALONE);
+        assertNull(checkpointMode(conf));
+    }
+
+    @Test
+    void explicitCheckpointSettingsTakePrecedence() {
+        flinkDeployment.getSpec().setFlinkVersion(FlinkVersion.v1_18);
+        var settings = flinkDeployment.getSpec().getFlinkConfiguration();
+        settings.put("jobmanager.scheduler", "adaptive");
+        settings.put("job.autoscaler.enabled", "true");
+        var conf = new Configuration();
+        conf.set(KubernetesOperatorConfigOptions.JOB_UPGRADE_INPLACE_SCALING_ENABLED, true);
+        settings.put("job.autoscaler.checkpoint-rescale.enabled", "false");
+        assertNull(checkpointMode(conf));
+        settings.put("job.autoscaler.checkpoint-rescale.enabled", "true");
+        assertEquals("FRESH", checkpointMode(conf));
+        settings.put(FlinkConfigBuilder.RESCALE_CHECKPOINT_MODE.key(), "IMMEDIATE");
+        assertEquals("IMMEDIATE", checkpointMode(conf));
+        settings.remove("job.autoscaler.checkpoint-rescale.enabled");
+        assertEquals("IMMEDIATE", checkpointMode(conf));
+    }
+
+    private String checkpointMode(Configuration conf) {
+        var jobConfig =
+                new FlinkConfigBuilder(flinkDeployment, new Configuration(conf))
                         .applyFlinkConfiguration()
-                        .build()
-                        .getString(key, null));
-        flinkDeployment.getSpec().getFlinkConfiguration().put(key, "IMMEDIATE");
-        assertEquals(
-                "IMMEDIATE",
-                new FlinkConfigBuilder(flinkDeployment, conf)
-                        .applyFlinkConfiguration()
-                        .build()
-                        .getString(key, null));
+                        .build();
+        return jobConfig
+                .getOptional(FlinkConfigBuilder.RESCALE_CHECKPOINT_MODE)
+                .orElse(
+                        jobConfig.get(CheckpointRescaleOptions.DEFAULT_TO_PERIODIC)
+                                ? "PERIODIC"
+                                : null);
     }
 
     @Test

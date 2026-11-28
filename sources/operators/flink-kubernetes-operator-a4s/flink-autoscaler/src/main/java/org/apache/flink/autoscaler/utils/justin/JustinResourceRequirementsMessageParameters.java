@@ -33,9 +33,12 @@ public class JustinResourceRequirementsMessageParameters extends JobMessageParam
     public final IncludeExecutionTokenParameter includeExecutionToken =
             new IncludeExecutionTokenParameter();
 
+    public final IncludeRunningExecutionParameter includeRunningExecution =
+            new IncludeRunningExecutionParameter();
+
     @Override
     public Collection<MessageQueryParameter<?>> getQueryParameters() {
-        return Arrays.asList(includeAppliedProfile, includeDefaultSlot, includeExecutionToken);
+        return Arrays.asList(includeAppliedProfile, includeDefaultSlot, includeExecutionToken, includeRunningExecution);
     }
 
     /** Opt-in for returning resource profiles confirmed by the scheduler. */
@@ -59,6 +62,18 @@ public class JustinResourceRequirementsMessageParameters extends JobMessageParam
         @Override
         public String getDescription() {
             return "Whether to identify vertices requesting a default slot.";
+        }
+    }
+
+    /** Opt-in for the current running execution and its applied parallelism. */
+    public static final class IncludeRunningExecutionParameter extends BooleanParameter {
+        public IncludeRunningExecutionParameter() {
+            super("include-running-execution");
+        }
+
+        @Override
+        public String getDescription() {
+            return "Whether to return the identity and parallelism of the running execution.";
         }
     }
 

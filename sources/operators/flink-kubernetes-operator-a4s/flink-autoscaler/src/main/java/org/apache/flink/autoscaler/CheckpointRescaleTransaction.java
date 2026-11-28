@@ -66,6 +66,9 @@ public class CheckpointRescaleTransaction {
     /** Last native cutover before handing off this target. Null for operator-owned checkpoints. */
     private Long previousNativeRescaleTimestamp;
 
+    private String initialNativeExecutionId;
+    private String verifiedNativeExecutionId;
+
     private Long completedCheckpointId;
     private Instant checkpointCompletedTimestamp;
     private Instant appliedTimestamp;
@@ -100,10 +103,10 @@ public class CheckpointRescaleTransaction {
                     restoredRunningTimestamp != null,
                     "Completed rescale is missing restored RUNNING timestamp");
             checkState(
-                    observedRestartDurationMillis != null,
+                    observedRestartDurationMillis != null || verifiedNativeExecutionId != null,
                     "Completed rescale is missing observed restart duration");
             checkState(
-                    observedRestartDurationMillis >= 0,
+                    observedRestartDurationMillis == null || observedRestartDurationMillis >= 0,
                     "Observed restart duration must not be negative");
         }
     }

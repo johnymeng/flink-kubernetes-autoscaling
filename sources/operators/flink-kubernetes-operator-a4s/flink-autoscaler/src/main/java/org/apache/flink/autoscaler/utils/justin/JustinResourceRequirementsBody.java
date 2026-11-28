@@ -1,5 +1,6 @@
 package org.apache.flink.autoscaler.utils.justin;
 
+import org.apache.flink.a4s.core.RunningRescaleExecution;
 import org.apache.flink.annotation.docs.FlinkJsonSchema;
 import org.apache.flink.runtime.jobgraph.JobVertexID;
 import org.apache.flink.runtime.rest.messages.RequestBody;
@@ -35,6 +36,16 @@ public class JustinResourceRequirementsBody implements RequestBody, ResponseBody
     @JsonProperty("statefulRescaleAvailable")
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private Boolean statefulRescaleAvailable;
+
+    @Nullable
+    @JsonProperty("runningExecution")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private RunningRescaleExecution runningExecution;
+
+    @Nullable
+    public RunningRescaleExecution getRunningExecution() {
+        return runningExecution;
+    }
 
     @JsonAnySetter
     @JsonAnyGetter
