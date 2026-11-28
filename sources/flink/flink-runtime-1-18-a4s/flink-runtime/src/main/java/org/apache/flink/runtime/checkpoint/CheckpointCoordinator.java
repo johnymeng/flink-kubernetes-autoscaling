@@ -201,6 +201,10 @@ public class CheckpointCoordinator {
     @Nullable
     private CompletableFuture<CompletedCheckpoint> nextCompletedCheckpoint;
 
+    @GuardedBy("lock")
+    @Nullable
+    private RescaleCheckpointRequest rescaleRequest;
+
     /** Completes after a checkpoint has entered the recovery store. Failed attempts leave the waiter armed. */
     public CompletableFuture<CompletedCheckpoint> getNextCompletedCheckpoint() {
         synchronized (lock) {
@@ -328,6 +332,9 @@ public class CheckpointCoordinator {
         this.failureManager = checkNotNull(failureManager);
         this.checkpointPlanCalculator = checkNotNull(checkpointPlanCalculator);
         this.clock = checkNotNull(clock);
+        // There is no preceding checkpoint to wait for on a new coordinator.
+        this.lastCheckpointCompletionRelativeTime =
+                clock.relativeTimeMillis() - minPauseBetweenCheckpoints;
         this.isExactlyOnceMode = chkConfig.isExactlyOnce();
         this.unalignedCheckpointsEnabled = chkConfig.isUnalignedCheckpointsEnabled();
         this.alignedCheckpointTimeout = chkConfig.getAlignedCheckpointTimeout();
@@ -531,26 +538,29 @@ public class CheckpointCoordinator {
     }
 
     /**
-     * Returns the next durable checkpoint for a resize. Requests one only if the checkpoint
-     * timer has no regular checkpoint queued, being initialized, or collecting acknowledgments.
+     * Returns the next durable regular checkpoint for a resize, requesting one at the first
+     * allowed opportunity if none is outstanding.
      */
     public CompletableFuture<CompletedCheckpoint> getOrTriggerCheckpointForRescale() {
-        // Register before handing off to the timer: a checkpoint may complete in between.
-        final CompletableFuture<CompletedCheckpoint> next = getNextCompletedCheckpoint();
-        if (!next.isDone()) {
-            timer.execute(
-                    () -> {
-                        synchronized (lock) {
-                            if (next.isDone() || hasOutstandingCheckpoint()) {
-                                return;
-                            }
-                        }
-                        // All trigger requests start on this timer. A failed attempt leaves the
-                        // completion listener armed for the next successful regular checkpoint.
-                        triggerCheckpoint(checkpointProperties, null, false);
-                    });
+        synchronized (lock) {
+            final CompletableFuture<CompletedCheckpoint> next = getNextCompletedCheckpoint();
+            if (!next.isDone() && rescaleRequest == null) {
+                final RescaleCheckpointRequest request =
+                        new RescaleCheckpointRequest(checkpointProperties);
+                rescaleRequest = request;
+                timer.execute(() -> submitRescaleCheckpoint(request));
+            }
+            return next;
         }
-        return next;
+    }
+
+    private void submitRescaleCheckpoint(RescaleCheckpointRequest request) {
+        synchronized (lock) {
+            if (request != rescaleRequest || hasOutstandingCheckpoint()) {
+                return;
+            }
+        }
+        chooseRequestToExecute(request).ifPresent(this::startTriggeringCheckpoint);
     }
 
     @GuardedBy("lock")
@@ -617,6 +627,12 @@ public class CheckpointCoordinator {
     private void startTriggeringCheckpoint(CheckpointTriggerRequest request) {
         try {
             synchronized (lock) {
+                if (request instanceof RescaleCheckpointRequest
+                        && !canStartRescaleCheckpoint((RescaleCheckpointRequest) request)) {
+                    // The decider removed this request. Other queued requests may still be ready.
+                    scheduleTriggerRequest();
+                    return;
+                }
                 preCheckGlobalState(request.isPeriodic);
             }
 
@@ -770,6 +786,31 @@ public class CheckpointCoordinator {
         } catch (Throwable throwable) {
             onTriggerFailure(request, throwable);
         }
+    }
+
+    @GuardedBy("lock")
+    private boolean canStartRescaleCheckpoint(RescaleCheckpointRequest request) {
+        // A queued resize may have been satisfied or the last completion time may have changed.
+        if (request != rescaleRequest || hasOutstandingCheckpoint()) {
+            return false;
+        }
+        long delay = requestDecider.remainingMinPauseMillis(lastCheckpointCompletionRelativeTime);
+        if (delay > 0) {
+            LOG.debug("Deferring rescale checkpoint for {} ms to honor the minimum pause.", delay);
+            request.retry =
+                    timer.schedule(
+                            () -> submitRescaleCheckpoint(request), delay, TimeUnit.MILLISECONDS);
+            return false;
+        }
+        return true;
+    }
+
+    @GuardedBy("lock")
+    private void clearRescaleRequest() {
+        if (rescaleRequest != null && rescaleRequest.retry != null) {
+            rescaleRequest.retry.cancel(false);
+        }
+        rescaleRequest = null;
     }
 
     private void triggerCheckpointRequest(
@@ -1383,6 +1424,7 @@ public class CheckpointCoordinator {
         if (!props.isSavepoint() && nextCompletedCheckpoint != null) {
             var waiter = nextCompletedCheckpoint;
             nextCompletedCheckpoint = null;
+            clearRescaleRequest();
             waiter.complete(completedCheckpoint);
         }
     }
@@ -2018,10 +2060,14 @@ public class CheckpointCoordinator {
                     "Can not start checkpoint scheduler, if no periodic checkpointing is configured");
 
             // make sure all prior timers are cancelled
+            final boolean resumeFreshRescale = rescaleRequest != null;
             stopCheckpointScheduler();
 
             periodicScheduling = true;
             currentPeriodicTrigger = scheduleTriggerWithDelay(getRandomInitDelay());
+            if (resumeFreshRescale) {
+                getOrTriggerCheckpointForRescale();
+            }
         }
     }
 
@@ -2138,6 +2184,14 @@ public class CheckpointCoordinator {
         @Override
         public void run() {
             try {
+                synchronized (lock) {
+                    if (rescaleRequest != null && hasOutstandingCheckpoint()) {
+                        // This tick shares the outstanding checkpoint. After a failure the next
+                        // tick can start a new attempt for the same resize.
+                        LOG.debug("Periodic trigger shares an outstanding checkpoint for rescaling.");
+                        return;
+                    }
+                }
                 triggerCheckpoint(checkpointProperties, null, true);
             } catch (Exception e) {
                 LOG.error("Exception while triggering checkpoint for job {}.", job, e);
@@ -2240,6 +2294,7 @@ public class CheckpointCoordinator {
 
     private void abortPendingAndQueuedCheckpoints(CheckpointException exception) {
         assert (Thread.holdsLock(lock));
+        clearRescaleRequest();
         requestDecider.abortAll(exception);
         abortPendingCheckpoints(exception);
     }
@@ -2287,6 +2342,15 @@ public class CheckpointCoordinator {
                     findThrowable(throwable, CheckpointException.class);
             return checkpointExceptionOptional.orElseGet(
                     () -> new CheckpointException(defaultReason, throwable));
+        }
+    }
+
+    /** The single automatic trigger associated with a pending fresh resize. */
+    private static final class RescaleCheckpointRequest extends CheckpointTriggerRequest {
+        @Nullable private ScheduledFuture<?> retry;
+
+        private RescaleCheckpointRequest(CheckpointProperties properties) {
+            super(properties, null, false);
         }
     }
 
