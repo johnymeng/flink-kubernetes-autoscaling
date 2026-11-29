@@ -27,10 +27,12 @@ import org.apache.flink.runtime.scheduler.adaptive.JobSchedulingPlan.SlotAssignm
 import org.apache.flink.runtime.scheduler.adaptive.allocator.SlotSharingSlotAllocator.ExecutionSlotSharingGroup;
 import org.apache.flink.runtime.scheduler.strategy.ExecutionVertexID;
 
+import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -40,6 +42,8 @@ import java.util.stream.Collectors;
 
 /** Simple {@link SlotAssigner} that treats all slots and slot sharing groups equally. */
 public class JustinSlotAssigner implements SlotAssigner {
+
+    private static final Logger LOG = LoggerFactory.getLogger(JustinSlotAssigner.class);
 
     static List<ExecutionSlotSharingGroup> createExecutionSlotSharingGroups(
             VertexParallelism vertexParallelism, SlotSharingGroup slotSharingGroup) {
@@ -66,15 +70,27 @@ public class JustinSlotAssigner implements SlotAssigner {
             Collection<? extends SlotInfo> freeSlots,
             VertexParallelism vertexParallelism,
             JobAllocationsInformation previousAllocations) {
-        List<ExecutionSlotSharingGroup> allGroups = new ArrayList<>();
-        for (SlotSharingGroup slotSharingGroup : jobInformation.getSlotSharingGroups()) {
-            allGroups.addAll(createExecutionSlotSharingGroups(vertexParallelism, slotSharingGroup));
-        }
+        final List<ExecutionSlotSharingGroup> allGroups = new ArrayList<>();
+        // An unspecified group can use any slot. Assign specific groups first.
+        jobInformation.getSlotSharingGroups().stream()
+                .sorted(
+                        Comparator.comparing(
+                                group ->
+                                        group.getResourceProfile().equals(ResourceProfile.UNKNOWN)))
+                .forEach(
+                        group ->
+                                allGroups.addAll(
+                                        createExecutionSlotSharingGroups(
+                                                vertexParallelism, group)));
 
+        final List<? extends SlotInfo> candidateSlots = new ArrayList<>(freeSlots);
+        candidateSlots.sort(
+                Comparator.comparing(
+                        slot -> slot.getResourceProfile().equals(ResourceProfile.ANY)));
         Collection<SlotAssignment> assignments = new ArrayList<>();
-        ArrayList<AllocationID> used = new ArrayList<>();
+        Set<AllocationID> used = new HashSet<>();
         for (ExecutionSlotSharingGroup group : allGroups) {
-            for (SlotInfo slotInfo : freeSlots) {
+            for (SlotInfo slotInfo : candidateSlots) {
                 if (used.contains(slotInfo.getAllocationId())) {
                     continue;
                 }
@@ -88,8 +104,7 @@ public class JustinSlotAssigner implements SlotAssigner {
                                 .getVertexInformation(jobVertexID)
                                 .getSlotSharingGroup()
                                 .getResourceProfile();
-                LoggerFactory.getLogger(JustinSlotAssigner.class)
-                        .debug(jobVertexID + " -> " + resourceProfile);
+                LOG.debug("{} -> {}", jobVertexID, resourceProfile);
                 if (slotInfo.getResourceProfile().isMatching(resourceProfile)) {
                     used.add(slotInfo.getAllocationId());
                     assignments.add(new SlotAssignment(slotInfo, group));
@@ -97,6 +112,16 @@ public class JustinSlotAssigner implements SlotAssigner {
                 }
             }
         }
+
+        if (assignments.size() != allGroups.size()) {
+            LOG.debug(
+                    "Justin slot assignment is incomplete: assigned {} of {} slot sharing groups. "
+                            + "Waiting for the remaining resource profiles.",
+                    assignments.size(),
+                    allGroups.size());
+            assignments.clear();
+        }
+
         return assignments;
     }
 }
