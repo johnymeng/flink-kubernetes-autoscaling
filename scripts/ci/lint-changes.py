@@ -68,9 +68,7 @@ def main():
                 if length:
                     ranges.append(f"--lines={start}:{int(start) + length - 1}")
             if ranges:
-                result &= lint(
-                    ["clang-format", "--dry-run", "--Werror", *ranges, name]
-                )
+                result &= lint(["clang-format", "--dry-run", "--Werror", *ranges, name])
     return 0 if result else 1
 
 
