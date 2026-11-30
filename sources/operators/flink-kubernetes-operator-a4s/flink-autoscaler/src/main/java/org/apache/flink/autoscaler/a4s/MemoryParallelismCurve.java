@@ -214,7 +214,7 @@ public class MemoryParallelismCurve {
                 minParallelism,
                 maxParallelism,
                 mrc,
-                false, Double.NaN);
+                false, false, Double.NaN);
     }
 
     /** Invert the measured per-record cost, omitting parallelisms below the zero-miss budget. */
@@ -225,18 +225,21 @@ public class MemoryParallelismCurve {
             int minParallelism,
             int maxParallelism,
             MissRateCurve mrc) {
-        return fromCalibratedMissRateCurve(targetThroughputPerSec, zeroMissSecPerRecord,
-                missPenaltySecPerRecord, minParallelism, maxParallelism, mrc, Double.NaN);
+        return calibratedCurve(targetThroughputPerSec, zeroMissSecPerRecord, missPenaltySecPerRecord,
+                minParallelism, maxParallelism, mrc, false, Double.NaN);
     }
 
-    /** A finite cache budget restricts candidates to the native cache MiB available per slot. */
-    public static MemoryParallelismCurve fromCalibratedMissRateCurve(
-            double targetThroughputPerSec,
-            double zeroMissSecPerRecord,
-            double missPenaltySecPerRecord,
-            int minParallelism,
-            int maxParallelism,
-            MissRateCurve mrc,
+    /** Retain feasible points; a finite native-cache MiB budget further restricts each slot. */
+    public static MemoryParallelismCurve fromOnlineMissRateCurve(
+            double targetThroughputPerSec, double zeroMissSecPerRecord, double missPenaltySecPerRecord,
+            int minParallelism, int maxParallelism, MissRateCurve mrc, double fixedCacheMiBPerSlot) {
+        return calibratedCurve(targetThroughputPerSec, zeroMissSecPerRecord, missPenaltySecPerRecord,
+                minParallelism, maxParallelism, mrc, true, fixedCacheMiBPerSlot);
+    }
+
+    private static MemoryParallelismCurve calibratedCurve(
+            double targetThroughputPerSec, double zeroMissSecPerRecord, double missPenaltySecPerRecord,
+            int minParallelism, int maxParallelism, MissRateCurve mrc, boolean online,
             double fixedCacheMiBPerSlot) {
         if (!Double.isFinite(zeroMissSecPerRecord)
                 || zeroMissSecPerRecord <= 0
@@ -256,7 +259,7 @@ public class MemoryParallelismCurve {
                 minParallelism,
                 maxParallelism,
                 mrc,
-                true, fixedCacheMiBPerSlot);
+                true, online, fixedCacheMiBPerSlot);
     }
 
     private static MemoryParallelismCurve buildFromMissRateCurve(
@@ -266,7 +269,7 @@ public class MemoryParallelismCurve {
             int minParallelism,
             int maxParallelism,
             MissRateCurve mrc,
-            boolean calibrated,
+            boolean calibrated, boolean online,
             double fixedCacheMiBPerSlot) {
         Builder builder = builder().targetThroughput(targetThroughputPerSec);
         double minimumMissRate =
@@ -298,10 +301,12 @@ public class MemoryParallelismCurve {
                 maximumMissRate = 1.0;
             }
 
+            if (online && maximumMissRate < minimumMissRate) {
+                continue;
+            }
             double memoryMB = mrc.leastMemoryBytesForMissRate(maximumMissRate) / (1024.0 * 1024.0);
             if (Double.isFinite(fixedCacheMiBPerSlot)) {
-                if (maximumMissRate < 1 && (maximumMissRate < minimumMissRate
-                        || memoryMB > fixedCacheMiBPerSlot * parallelism)) {
+                if (maximumMissRate < 1 && memoryMB > fixedCacheMiBPerSlot * parallelism) {
                     continue;
                 }
                 // The executor applies this fixed reservation after placement.

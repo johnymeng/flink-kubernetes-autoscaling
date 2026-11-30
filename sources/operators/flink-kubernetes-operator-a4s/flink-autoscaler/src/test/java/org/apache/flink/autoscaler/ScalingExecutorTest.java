@@ -18,6 +18,7 @@
 package org.apache.flink.autoscaler;
 
 import org.apache.flink.api.common.JobID;
+import org.apache.flink.autoscaler.a4s.MemoryParallelismCurve;
 import org.apache.flink.autoscaler.config.AutoScalerOptions;
 import org.apache.flink.autoscaler.event.TestingEventCollector;
 import org.apache.flink.autoscaler.metrics.EvaluatedMetrics;
@@ -117,6 +118,32 @@ public class ScalingExecutorTest {
         conf.set(AutoScalerOptions.MAX_SCALE_DOWN_FACTOR, 1.);
         conf.set(AutoScalerOptions.MAX_SCALE_UP_FACTOR, (double) Integer.MAX_VALUE);
         conf.set(AutoScalerOptions.CATCH_UP_DURATION, Duration.ZERO);
+    }
+
+    @Test
+    void qualifiedOnlineModelVetoesInfeasibleDownscaleBeforeReporting() throws Exception {
+        conf.set(AutoScalerOptions.JUSTIN_ENABLED, true);
+        conf.set(AutoScalerOptions.A4S_ENABLED, true);
+        conf.set(AutoScalerOptions.SCALE_DOWN_INTERVAL, Duration.ZERO);
+        var vertex = new JobVertexID();
+        var topology = new JobTopology(new VertexInfo(vertex, Map.of(), 6, 24));
+        var metrics = evaluated(6, 100, 1000);
+        var evaluated = new EvaluatedMetrics(Map.of(vertex, metrics), dummyGlobalMetrics, Map.of());
+        var baseline = scalingExecutor.computeScalingSummary(context, evaluated, Map.of(),
+                Duration.ZERO, topology, new DelayedScaleDown());
+        int requested = baseline.get(vertex).getNewParallelism();
+        assertThat(requested).isLessThan(6);
+        metrics.put(ScalingMetric.A4S_REQUIRED_PROCESSING_CAPACITY, EvaluatedScalingMetric.of(143));
+        assertFalse(scalingExecutor.scaleResource(context, evaluated, new HashMap<>(), scalingTracking,
+                Instant.now(), topology, new DelayedScaleDown()));
+        assertTrue(stateStore.getScalingHistory(context).isEmpty());
+        assertTrue(stateStore.getParallelismOverrides(context).isEmpty());
+        assertFalse(metrics.containsKey(ScalingMetric.EXPECTED_PROCESSING_RATE));
+        var supported = MemoryParallelismCurve.builder().addPoint(requested, 24).build();
+        evaluated.setMemoryParallelismCurves(Map.of(vertex, supported));
+        assertThat(scalingExecutor.computeScalingSummary(context, evaluated, Map.of(),
+                Duration.ZERO, topology, new DelayedScaleDown()).get(vertex).getNewParallelism())
+                .isEqualTo(requested);
     }
 
     @Test

@@ -228,9 +228,7 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
             int requested = decision != null ? decision.getParallelism()
                     : summary != null ? summary.getNewParallelism() : current;
             boolean hasCache = curve != null || metrics.containsKey(ROCKS_DB_BLOCK_CACHE_HIT_RATE)
-                    || (evaluated.getMissRateCurves() != null
-                            && evaluated.getMissRateCurves().get(id) != null
-                            && !evaluated.getMissRateCurves().get(id).getPoints().isEmpty());
+                    || metrics.containsKey(A4S_REQUIRED_PROCESSING_CAPACITY);
             if (hasCache && (decision == null || curve == null || !curve.hasSupportedCacheSize(requested))) {
                 candidates.put(id, requested);
             }
@@ -394,6 +392,19 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
                                                 restartTime,
                                                 delayedScaleDown);
                                 if (parallelismChange.isNoChange()) {
+                                    return;
+                                }
+                                int requested = parallelismChange.getNewParallelism();
+                                if (requested < currentParallelism
+                                        && context.getConfiguration().get(JUSTIN_ENABLED)
+                                        && context.getConfiguration().get(A4S_ENABLED)
+                                        && metrics.containsKey(A4S_REQUIRED_PROCESSING_CAPACITY)
+                                        && A4S.onlinePlacement(evaluatedMetrics.getMemoryParallelismCurves().get(v),
+                                                requested, context.getConfiguration()).isEmpty()) {
+                                    LOG.info("A4S: Holding downscale of {} from {} to {} because the online "
+                                            + "model has no feasible cache placement at the requested parallelism",
+                                            v, currentParallelism, requested);
+                                    metrics.remove(EXPECTED_PROCESSING_RATE);
                                     return;
                                 }
                                 out.put(

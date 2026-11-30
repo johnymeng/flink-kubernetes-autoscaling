@@ -75,6 +75,23 @@ public class A4STest {
     }
 
     @Test
+    void onlinePlacementUsesOnlyApprovedParallelisms() {
+        var vertex = new JobVertexID();
+        var topology = new JobTopology(new VertexInfo(vertex, Map.of(), 1, 8));
+        var curve = MemoryParallelismCurve.builder().addPoint(6, 300).build();
+        var metrics = Map.of(ScalingMetric.A4S_REQUIRED_PROCESSING_CAPACITY,
+                EvaluatedScalingMetric.of(1000), ScalingMetric.PARALLELISM, EvaluatedScalingMetric.of(1));
+        var evaluated = new EvaluatedMetrics(Map.of(vertex, metrics), Map.of(), Map.of(vertex, curve));
+        var config = new Configuration();
+        var allowed = Map.of(vertex, new ScalingSummary(1, 6, metrics));
+        assertThat(new A4S(topology, evaluated, allowed).makeDecision(config).get(vertex)
+                .getParallelism()).isEqualTo(6);
+        var limited = Map.of(vertex, new ScalingSummary(1, 2, metrics));
+        assertThat(new A4S(topology, evaluated, limited).makeDecision(config)).isEmpty();
+        assertThat(new A4S(topology, evaluated, Map.of()).makeDecision(config)).isEmpty();
+    }
+
+    @Test
     void placesMergedNativeCacheInDedicatedManagedSlots() {
         JobVertexID vertex = new JobVertexID();
         JobTopology topology = new JobTopology(new VertexInfo(vertex, Map.of(), 2, 4));

@@ -148,9 +148,12 @@ Qualified online placement uses the horizontal scaler's required full-busy
 capacity in records/s, including configured target utilization, backlog catch-up
 and expected restart work. A managed-memory override restricts candidate
 parallelisms to those whose measured curve meets that budget at the configured
-cache size per slot. If even the maximum parallelism cannot satisfy the target,
-the controller logs the shortfall and leaves that vertex to the horizontal
-scaler and its existing memory-retention policy. When any subtask lacks a
+cache size per slot. The horizontal scaler
+chooses parallelism subject to its exclusions, utilization, quota and alignment
+checks. The online model can veto a downscale for which no measured cache
+placement meets the target. A checked scale-up without a feasible placement
+can still proceed as a best effort with the existing memory-retention policy.
+The operator exposes the service target as `A4S_REQUIRED_PROCESSING_CAPACITY`. When any subtask lacks a
 qualified miss timing fit, placement uses the configured fixed costs.
 
 The operator also reports two vertex gauges under the online-cache-cost option.

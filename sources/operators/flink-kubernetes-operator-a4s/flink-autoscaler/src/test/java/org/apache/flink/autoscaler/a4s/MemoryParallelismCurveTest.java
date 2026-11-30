@@ -221,7 +221,7 @@ public class MemoryParallelismCurveTest {
         var mrc = new MissRateCurve(List.of(
                 new MissRateCurve.Point(10L << 20, 0.8),
                 new MissRateCurve.Point(40L << 20, 0.5)));
-        var curve = MemoryParallelismCurve.fromCalibratedMissRateCurve(
+        var curve = MemoryParallelismCurve.fromOnlineMissRateCurve(
                 1000, .001, .002, 1, 4, mrc, 12);
         // P2 allows 50% misses but its 24 MiB cannot fit the 40 MiB bin.
         assertThat(curve.getMemoryMbForParallelism(2)).isEmpty();

@@ -216,6 +216,9 @@ public enum ScalingMetric {
 
     ABSOLUTE_ROCKSDB_BUSY_TIME(true),
 
+    /** Full-busy records/s required for the qualified online placement. */
+    A4S_REQUIRED_PROCESSING_CAPACITY(false),
+
     /** Aggregate realized input records/s at the observed parallelism and cache allocation. */
     A4S_OBSERVED_WALL_THROUGHPUT(false),
 
@@ -231,6 +234,7 @@ public enum ScalingMetric {
             Set.of(
                     LOAD,
                     TRUE_PROCESSING_RATE,
+                    A4S_REQUIRED_PROCESSING_CAPACITY,
                     A4S_OBSERVED_WALL_THROUGHPUT,
                     A4S_CURRENT_WALL_THROUGHPUT_FORECAST,
                     TARGET_DATA_RATE,

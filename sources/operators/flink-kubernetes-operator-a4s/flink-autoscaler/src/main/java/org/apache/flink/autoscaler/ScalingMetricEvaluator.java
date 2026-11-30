@@ -131,13 +131,18 @@ public class ScalingMetricEvaluator {
                 // full-busy capacity as horizontal scaling, including utilization and catch-up.
                 double requiredCapacity = AutoScalerUtils.getTargetProcessingCapacity(
                         vertexMetrics, conf, conf.get(TARGET_UTILIZATION), true, restartTime);
+                if (!conf.getBoolean("state.backend.rocksdb.memory.managed", true)
+                        || conf.getString("state.backend.rocksdb.memory.fixed-per-slot", null) != null) {
+                    continue;
+                }
+                vertexMetrics.put(A4S_REQUIRED_PROCESSING_CAPACITY, EvaluatedScalingMetric.of(requiredCapacity));
                 double fixedCacheMiB = Double.NaN;
                 if (conf.get(AutoScalerOptions.A4S_MANAGED_MEMORY_OVERRIDE_ENABLED)) {
                     double writeBufferRatio = conf.getDouble("state.backend.rocksdb.memory.write-buffer-ratio", 0.5);
                     fixedCacheMiB = conf.get(AutoScalerOptions.A4S_MANAGED_MEMORY_OVERRIDE_MB)
                             * MemoryParallelismCurve.nativeCacheFraction(writeBufferRatio);
                 }
-                var curve = MemoryParallelismCurve.fromCalibratedMissRateCurve(
+                var curve = MemoryParallelismCurve.fromOnlineMissRateCurve(
                         requiredCapacity,
                         cost.getZeroMissSecondsPerRecord(),
                         cost.getMissPenaltySecondsPerRecord(),

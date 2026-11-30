@@ -92,8 +92,23 @@ public class A4S {
         }
         double writeBufferRatio = conf.getDouble("state.backend.rocksdb.memory.write-buffer-ratio", 0.5);
         Map<JobVertexID, MemoryParallelismCurve> mpcs = new HashMap<>();
-        evaluatedMetrics.getMemoryParallelismCurves().forEach((vertex, curve) ->
-                mpcs.put(vertex, curve.forManagedMemoryPerSlot(writeBufferRatio)));
+        var onlineDecisions = new HashMap<JobVertexID, Decision>();
+        evaluatedMetrics.getMemoryParallelismCurves().forEach((vertex, curve) -> {
+            if (evaluatedMetrics.getVertexMetrics().getOrDefault(vertex, Map.of())
+                    .containsKey(ScalingMetric.A4S_REQUIRED_PROCESSING_CAPACITY)) {
+                // The horizontal scaler has already applied exclusions, limits and resource checks.
+                var summary = scalingSummaries.get(vertex);
+                if (summary != null) {
+                    onlinePlacement(curve, summary.getNewParallelism(), conf)
+                            .ifPresent(decision -> onlineDecisions.put(vertex, decision));
+                }
+            } else {
+                mpcs.put(vertex, curve.forManagedMemoryPerSlot(writeBufferRatio));
+            }
+        });
+        if (mpcs.isEmpty()) {
+            return onlineDecisions;
+        }
         Map<JobVertexID, Integer> parallelismForVertex = operators.
             stream().collect(Collectors.toMap(
                 operator -> operator,
@@ -116,18 +131,13 @@ public class A4S {
                                 vertex, (id, requested) -> Math.max(requested, curve.getMinParallelism())));
 
         double maxManagedMemoryMB = MAX_MANAGED_MEMORY_MB - conf.get(AutoScalerOptions.A4S_MEMORY_BASE_MB);
-        if (conf.get(AutoScalerOptions.A4S_ONLINE_CACHE_COSTS_ENABLED)
-                && conf.get(AutoScalerOptions.A4S_MANAGED_MEMORY_OVERRIDE_ENABLED)) {
-            // An explicit override is the whole managed reservation, including the base.
-            maxManagedMemoryMB = Math.max(maxManagedMemoryMB,
-                    conf.get(AutoScalerOptions.A4S_MANAGED_MEMORY_OVERRIDE_MB));
-        }
         int maxAttempts = conf.get(AutoScalerOptions.A4S_MAX_ATTEMPTS);
 
         for (int attempt = 0; attempt < maxAttempts; attempt++) {
             LOG.info("A4S: Attempt {} - Making decisions", attempt);
             Optional<Map<JobVertexID, Decision>> decisions = place(parallelismForVertex, mpcs, maxManagedMemoryMB);
             if (decisions.isPresent()) {
+                decisions.get().putAll(onlineDecisions);
                 LOG.info("A4S: Decisions: {}", decisions.get());
                 return decisions.get();
             }
@@ -144,8 +154,23 @@ public class A4S {
             }
         }
 
-        LOG.warn("A4S: No decision can be made for any operator");
-        return Map.of();
+        return onlineDecisions;
+    }
+
+    /** Select memory only at the parallelism authorized by the horizontal scaler. */
+    public static Optional<Decision> onlinePlacement(
+            MemoryParallelismCurve curve, int parallelism, Configuration conf) {
+        if (curve == null) {
+            return Optional.empty();
+        }
+        double fraction = MemoryParallelismCurve.nativeCacheFraction(
+                conf.getDouble("state.backend.rocksdb.memory.write-buffer-ratio", 0.5));
+        boolean fixed = conf.get(AutoScalerOptions.A4S_MANAGED_MEMORY_OVERRIDE_ENABLED);
+        double available = MAX_MANAGED_MEMORY_MB - conf.get(AutoScalerOptions.A4S_MEMORY_BASE_MB);
+        return curve.getMemoryMbForParallelism(parallelism)
+                .map(nativeMiB -> nativeMiB / parallelism / fraction)
+                .filter(managedMiB -> fixed || managedMiB <= available)
+                .map(managedMiB -> new Decision(parallelism, managedMiB));
     }
 
     @VisibleForTesting
@@ -163,12 +188,7 @@ public class A4S {
             }
 
             int parallelism = Math.max(parallelismForVertex.get(operator), mpc.getMinParallelism());
-            var candidateMemory = mpc.getMemoryMbForParallelism(parallelism);
-            if (candidateMemory.isEmpty()) {
-                LOG.warn("A4S: No modeled cache placement at parallelism {} for vertex {}", parallelism, operator);
-                continue;
-            }
-            double memoryMB = candidateMemory.get();
+            double memoryMB = mpc.getMemoryMbForParallelism(parallelism).orElseThrow(() -> new IllegalStateException("No memory for parallelism " + parallelism + " found for operator " + operator));
 
             if (memoryMB > maxManagedMemoryMB) {
                 return Optional.empty();
