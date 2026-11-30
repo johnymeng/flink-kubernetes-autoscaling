@@ -225,6 +225,18 @@ public enum ScalingMetric {
     /** Forecast for the next minute at the same allocation. */
     A4S_CURRENT_WALL_THROUGHPUT_FORECAST(false),
 
+    /** Expected first restored minute at the requested P and managed memory. */
+    A4S_TARGET_WALL_THROUGHPUT_FORECAST(false),
+
+    /** Forward minute updated from advancing replacement attempts. */
+    A4S_RECOVERY_WALL_THROUGHPUT_FORECAST(false),
+
+    /** Measured aggregate RocksDB block-cache allocation in bytes at this forecast origin. */
+    A4S_NATIVE_CACHE_BYTES(false),
+
+    /** Latest observation timestamp among the subtasks used for an issued wall forecast. */
+    A4S_NATIVE_OBSERVED_MILLIS(false),
+
     INPUT_RATE(false);
 
     @Getter private final boolean calculateAverage;
@@ -237,6 +249,8 @@ public enum ScalingMetric {
                     A4S_REQUIRED_PROCESSING_CAPACITY,
                     A4S_OBSERVED_WALL_THROUGHPUT,
                     A4S_CURRENT_WALL_THROUGHPUT_FORECAST,
+                    A4S_TARGET_WALL_THROUGHPUT_FORECAST,
+                    A4S_RECOVERY_WALL_THROUGHPUT_FORECAST,
                     TARGET_DATA_RATE,
                     CATCH_UP_DATA_RATE,
                     LAG,

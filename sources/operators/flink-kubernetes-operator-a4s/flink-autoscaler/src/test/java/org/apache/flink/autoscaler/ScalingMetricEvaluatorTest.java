@@ -102,10 +102,10 @@ public class ScalingMetricEvaluatorTest {
                                 ScalingMetric.LOAD, 0.8)));
         start.setCacheCostSamples(
                 Map.of(vertex, List.of(new CacheCostSample(
-                        0, "original", 987, 524288, 1, 200, 100, 100, 100,
+                        0, "original", 987, 100L << 20, 1, 200, 100, 100, 100,
                         10, 10, 50_000, 100_000, 500, 10, 1_000, 2, 0, 0))));
         var latest = new CacheCostSample(
-                0, "original", 987, 524288, 1, 10_200, 5_100, 5_100, 5_100,
+                0, "original", 987, 100L << 20, 1, 10_200, 5_100, 5_100, 5_100,
                 110, 110, 150_000, 2_200_000, 5_500, 610, 61_000, 2, 0, 0);
         end.setCacheCostSamples(Map.of(vertex, List.of(latest)));
 

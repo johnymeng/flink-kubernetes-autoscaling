@@ -17,6 +17,7 @@
 
 package org.apache.flink.autoscaler;
 
+import org.apache.flink.autoscaler.a4s.RecoveryThroughput;
 import org.apache.flink.autoscaler.metrics.EvaluatedScalingMetric;
 import org.apache.flink.autoscaler.metrics.ScalingMetric;
 
@@ -42,6 +43,8 @@ public class ScalingSummary {
     private ResourceProfile newResourceProfile;
 
     private Map<ScalingMetric, EvaluatedScalingMetric> metrics;
+
+    private RecoveryThroughput recoveryThroughput;
 
     public ScalingSummary(
             int currentParallelism,

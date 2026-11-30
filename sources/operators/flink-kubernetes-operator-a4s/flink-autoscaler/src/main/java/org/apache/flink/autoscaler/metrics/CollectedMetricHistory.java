@@ -32,4 +32,6 @@ public class CollectedMetricHistory {
     final SortedMap<Instant, CollectedMetrics> metricHistory;
     final Instant jobRunningTs;
     @Setter private boolean fullyCollected;
+    /** Collected counters available to recovery forecasts while scaling decisions are suspended. */
+    private SortedMap<Instant, CollectedMetrics> stabilizationHistory;
 }

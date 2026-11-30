@@ -24,18 +24,26 @@ import org.apache.flink.autoscaler.event.AutoScalerEventHandler;
 import org.apache.flink.autoscaler.exceptions.NotReadyException;
 import org.apache.flink.autoscaler.metrics.AutoscalerFlinkMetrics;
 import org.apache.flink.autoscaler.metrics.EvaluatedMetrics;
+import org.apache.flink.autoscaler.metrics.CollectedMetricHistory;
+import org.apache.flink.autoscaler.metrics.ScalingMetric;
+import org.apache.flink.autoscaler.metrics.EvaluatedScalingMetric;
+import org.apache.flink.autoscaler.a4s.RecoveryThroughput;
+import org.apache.flink.autoscaler.a4s.CacheCostSample;
 import org.apache.flink.autoscaler.realizer.ScalingRealizer;
 import org.apache.flink.autoscaler.state.AutoScalerStateStore;
 import org.apache.flink.autoscaler.tuning.ConfigChanges;
 import org.apache.flink.configuration.PipelineOptions;
 import org.apache.flink.util.Preconditions;
+import org.apache.flink.runtime.jobgraph.JobVertexID;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.time.Clock;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.SortedMap;
 import java.util.concurrent.ConcurrentHashMap;
 
 import static org.apache.flink.autoscaler.config.AutoScalerOptions.AUTOSCALER_ENABLED;
@@ -199,6 +207,95 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
         scalingRealizer.realizeConfigOverrides(ctx, configChanges);
     }
 
+    /** Refresh only the latest authorized transition, including collections inside stabilization. */
+    @VisibleForTesting
+    static boolean updateRecoveryForecasts(
+            CollectedMetricHistory collected,
+            Map<JobVertexID, SortedMap<Instant, ScalingSummary>> scalingHistory,
+            Map<JobVertexID, Double> issued) {
+        var history = collected.getStabilizationHistory() != null
+                ? collected.getStabilizationHistory() : collected.getMetricHistory();
+        if (history.isEmpty()) {
+            return false;
+        }
+        var latest = history.get(history.lastKey()).getCacheCostSamples();
+        if (latest == null) {
+            return false;
+        }
+        boolean changed = false;
+        for (var item : scalingHistory.entrySet()) {
+            var decisions = item.getValue();
+            if (decisions.isEmpty()) {
+                continue;
+            }
+            Instant decision = decisions.lastKey();
+            var forecast = decisions.get(decision).getRecoveryThroughput();
+            if (forecast == null || forecast.getMeasuredFirstMinute() != null || forecast.isClosed()) {
+                continue;
+            }
+            var samples = latest.get(item.getKey());
+            if (!forecast.matchesTarget(samples) || !history.lastKey().isAfter(decision)) {
+                continue;
+            }
+            var start = forecast.getStartSamples();
+            if (start == null) {
+                if (samples.stream().noneMatch(task -> task.getRecordsIn() > 0)) {
+                    continue;
+                }
+                // Do not learn a delayed controller's arbitrary steady minute as a recovery.
+                if (collected.getJobRunningTs().isAfter(decision)
+                        && history.lastKey().isAfter(collected.getJobRunningTs().plusSeconds(60))) {
+                    forecast.setClosed(true);
+                } else {
+                    forecast.setStartSamples(samples);
+                }
+                changed = true;
+                continue;
+            }
+            double elapsed = 0;
+            for (int i = 0; i < samples.size(); i++) {
+                elapsed += (samples.get(i).getObservedAtMillis() - start.get(i).getObservedAtMillis())
+                        / (1000.0 * samples.size());
+            }
+            if (elapsed < 5) {
+                continue;
+            }
+            // At most one sampling interval beyond a minute is admitted for calibration.
+            var measured = RecoveryThroughput.measuredRate(start, samples, 1, 90);
+            if (measured.isEmpty()) {
+                // A new attempt, counter reset or long observation gap invalidates this origin.
+                forecast.setClosed(true);
+                forecast.setStartSamples(null);
+                changed = true;
+                continue;
+            }
+            double updated = forecast.update(measured.get(), elapsed);
+            issued.put(item.getKey(), updated);
+            LOG.info("A4S_RECOVERY_WALL vertex={} decision={} newP={} managedBytesPerSlot={} "
+                            + "nativeBytes={} observedMillis={} elapsedSeconds={} horizonSeconds=60 "
+                            + "prior={} observed={} forecast={}",
+                    item.getKey(), decision, forecast.getNewParallelism(), forecast.getTargetManagedBytesPerSlot(),
+                    forecast.getTargetNativeBytes(), samples.stream()
+                            .mapToLong(CacheCostSample::getObservedAtMillis).max().orElseThrow(), elapsed,
+                    forecast.getExpectedRate(), measured.get(), updated);
+            if (elapsed >= 60) {
+                forecast.setMeasuredFirstMinute(measured.get());
+                forecast.setStartSamples(null);
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    private static void publishRecoveryMetrics(EvaluatedMetrics evaluated, Map<JobVertexID, Double> rates) {
+        rates.forEach((id, rate) -> {
+            var metrics = evaluated.getVertexMetrics().get(id);
+            if (metrics != null) {
+                metrics.put(ScalingMetric.A4S_RECOVERY_WALL_THROUGHPUT_FORECAST, EvaluatedScalingMetric.of(rate));
+            }
+        });
+    }
+
     private void runScalingLogic(Context ctx, AutoscalerFlinkMetrics autoscalerMetrics)
             throws Exception {
 
@@ -210,6 +307,11 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
         var now = clock.instant();
         var scalingTracking = getTrimmedScalingTracking(stateStore, ctx, now);
         var scalingHistory = getTrimmedScalingHistory(stateStore, ctx, now);
+        var issuedRecovery = new HashMap<JobVertexID, Double>();
+        if (ctx.getConfiguration().get(AutoScalerOptions.A4S_ONLINE_CACHE_COSTS_ENABLED)
+                && updateRecoveryForecasts(collectedMetrics, scalingHistory, issuedRecovery)) {
+            stateStore.storeScalingHistory(ctx, scalingHistory);
+        }
         // A scaling tracking without an end time gets created whenever a scaling decision is
         // applied. Here, we record the end time for it (runScalingLogic is only called when the job
         // transitions back into the RUNNING state).
@@ -221,6 +323,12 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
         // We require at least 2 metric collections for evaluation as required by rate computations
         // from accumulated metrics
         if (collectedMetrics.getMetricHistory().size() < 2) {
+            // The full scaling evaluator stays suspended during stabilization. Publish the
+            // separate recovery gauge if this job already has registered vertex metrics.
+            var last = lastEvaluatedMetrics.get(ctx.getJobKey());
+            if (last != null) {
+                publishRecoveryMetrics(last, issuedRecovery);
+            }
             return;
         }
         LOG.debug("Collected metrics: {}", collectedMetrics);
@@ -230,6 +338,7 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
         var evaluatedMetrics =
                 evaluator.evaluate(ctx.getConfiguration(), collectedMetrics, restartTime);
         LOG.debug("Evaluated metrics: {}", evaluatedMetrics);
+        publishRecoveryMetrics(evaluatedMetrics, issuedRecovery);
         lastEvaluatedMetrics.put(ctx.getJobKey(), evaluatedMetrics);
 
         initRecommendedParallelism(evaluatedMetrics.getVertexMetrics());

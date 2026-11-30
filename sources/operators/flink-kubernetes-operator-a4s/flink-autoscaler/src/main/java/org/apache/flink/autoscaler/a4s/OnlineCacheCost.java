@@ -18,12 +18,14 @@
 package org.apache.flink.autoscaler.a4s;
 
 import lombok.Value;
+import lombok.AllArgsConstructor;
 
 import java.util.List;
 import java.util.Optional;
 
 /** Fits a per-record cache cost from a completed observation window. */
 @Value
+@AllArgsConstructor
 public class OnlineCacheCost {
     public static final long MIN_WINDOW_SECONDS = 60;
     public static final long MAX_WINDOW_SECONDS = 120;
@@ -35,6 +37,11 @@ public class OnlineCacheCost {
 
     double zeroMissSecondsPerRecord;
     double missPenaltySecondsPerRecord;
+    double residentMissFraction;
+
+    public OnlineCacheCost(double zeroMissSecondsPerRecord, double missPenaltySecondsPerRecord) {
+        this(zeroMissSecondsPerRecord, missPenaltySecondsPerRecord, Double.NaN);
+    }
 
     /**
      * Both lists are ordered by subtask and contain all subtasks of one vertex. A single
@@ -114,7 +121,7 @@ public class OnlineCacheCost {
         double intercept = (busy - foregroundMissSeconds) / records;
         double slope = (foregroundMissSeconds / records) / (totalMisses / totalLookups);
         return positiveFinite(intercept) && positiveFinite(slope)
-                ? Optional.of(new OnlineCacheCost(intercept, slope))
+                ? Optional.of(new OnlineCacheCost(intercept, slope, totalMisses / totalLookups))
                 : Optional.empty();
     }
 

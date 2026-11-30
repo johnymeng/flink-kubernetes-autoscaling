@@ -174,7 +174,9 @@ public abstract class ScalingMetricCollector<KEY, Context extends JobAutoScalerC
         if (isStabilizing) {
             LOG.info("Stabilizing until {}", readable(stableTime));
             stateStore.storeCollectedMetrics(ctx, metricHistory);
-            return new CollectedMetricHistory(topology, Collections.emptySortedMap(), jobRunningTs);
+            var stabilization = new CollectedMetricHistory(topology, Collections.emptySortedMap(), jobRunningTs);
+            stabilization.setStabilizationHistory(metricHistory);
+            return stabilization;
         }
 
         var collectedMetrics = new CollectedMetricHistory(topology, metricHistory, jobRunningTs);

@@ -181,6 +181,53 @@ reservation per slot. This conversion assumes an even split of the working
 set and a dedicated RocksDB managed-memory consumer, as in the Q8 benchmark.
 The live native capacity after restore provides a check on both assumptions.
 
+### Forecasts at a live resize
+
+After quota and placement checks, the online controller records
+`A4S_TARGET_WALL_THROUGHPUT_FORECAST` in scaling history and emits
+`A4S_TARGET_WALL` with the actual proposed parallelism and rounded managed bytes per
+slot. The target is the first minute of join/operator input processing on advancing
+restored attempts. Restart downtime is measured separately.
+
+The starting rate comes from the completed current-allocation wall forecast.
+For an unseen target the multiplier is the square root of the smaller of the
+target/current ratios of parallelism and aggregate native cache. This geometric
+midpoint gives partial credit for additional resources under pressure. Growth
+is limited by the measured incoming target and catch-up demand. A repeat of the
+same transition can instead learn its recovery-to-prior ratio from completed
+observations in that vertex's persisted scaling history. One neutral observation
+regularizes the median ratio. The available historical minimum and maximum are
+reported as scenarios. Cold transitions have no empirical range. Restored
+checkpoint input can make measured throughput exceed newly arriving input.
+
+When a scale-up reduces total native cache and leaves less than one configured
+memtable of write-buffer-manager memory per slot, the decision records
+`shrinkingCacheBelowWriteBuffer`. A bounded Flink REST lookup records the last
+completed checkpoint's per-vertex state size, duration and state-to-target-write-buffer
+ratio when available. The nominal memtable size is a pressure indicator. RocksDB
+can flush a smaller memtable, and the fraction of state accessed after a restore is
+unknown. A cold point estimate at such a placement can be very uncertain. In two
+historical Q8 resizes from P1 × 192 MiB, P4 × 41 MiB achieved about 2,310/s after
+a remote checkpoint and P4 × 33 MiB achieved about 21,000/s after a local checkpoint.
+The pre-resize rates were approximately 26,500/s and 17,200/s. The source mixes
+and builds also differed.
+
+As the new attempts process records, two complete same-attempt native counter
+observations at least five seconds apart issue `A4S_RECOVERY_WALL` and update
+`A4S_RECOVERY_WALL_THROUGHPUT_FORECAST`, including during scheduling stabilization.
+Each forecast covers the next minute. A 15-second prior weight diminishes with
+observed time and with disagreement between the prior and new measured throughput.
+The original decision forecast and the later forecast are separately timestamped.
+The first eligible 60–90 second observation is retained for subsequent comparable
+transitions. The ordinary one-minute rolling model continues on the new allocation.
+
+Online service sizing aligns the short recent miss-rate curve to the native miss
+fraction in the fitted busy-cost window at the actual total resident cache bytes.
+It uses the change along this curve at candidate cache sizes. An out-of-domain
+resident budget or a nonmonotone curve cannot support a cache placement. The
+runtime timer counts only the remainder of ongoing idle and backpressure intervals
+after a reporting tick, preserving the full elapsed duration for its maximum.
+
 The QuickMRC gauge encodes large histogram strings before Flink's
 modified-UTF metric transport. The JobManager decodes them to the original
 histogram before merging and building the curve. Deploy the matching metric

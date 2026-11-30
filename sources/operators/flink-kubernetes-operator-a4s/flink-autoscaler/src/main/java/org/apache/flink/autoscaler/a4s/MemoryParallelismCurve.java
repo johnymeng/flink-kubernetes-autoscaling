@@ -214,7 +214,7 @@ public class MemoryParallelismCurve {
                 minParallelism,
                 maxParallelism,
                 mrc,
-                false, false, Double.NaN);
+                false, false, Double.NaN, 0);
     }
 
     /** Invert the measured per-record cost, omitting parallelisms below the zero-miss budget. */
@@ -226,7 +226,7 @@ public class MemoryParallelismCurve {
             int maxParallelism,
             MissRateCurve mrc) {
         return calibratedCurve(targetThroughputPerSec, zeroMissSecPerRecord, missPenaltySecPerRecord,
-                minParallelism, maxParallelism, mrc, false, Double.NaN);
+                minParallelism, maxParallelism, mrc, false, Double.NaN, 0);
     }
 
     /** Retain feasible points; a finite native-cache MiB budget further restricts each slot. */
@@ -234,13 +234,47 @@ public class MemoryParallelismCurve {
             double targetThroughputPerSec, double zeroMissSecPerRecord, double missPenaltySecPerRecord,
             int minParallelism, int maxParallelism, MissRateCurve mrc, double fixedCacheMiBPerSlot) {
         return calibratedCurve(targetThroughputPerSec, zeroMissSecPerRecord, missPenaltySecPerRecord,
-                minParallelism, maxParallelism, mrc, true, fixedCacheMiBPerSlot);
+                minParallelism, maxParallelism, mrc, true, fixedCacheMiBPerSlot, 0);
+    }
+
+    /**
+     * Keep the measured busy cost at the current whole-vertex native allocation. Only changes in
+     * the short MRC are transferred to the longer cost window. The two windows can see very
+     * different compaction traffic. A resident point outside the observed cache domain cannot
+     * anchor a relative curve.
+     */
+    public static MemoryParallelismCurve fromAnchoredMissRateCurve(
+            double target, double zeroMiss, double penalty, int minP, int maxP,
+            MissRateCurve mrc, double fixedCacheMiB, long residentBytes, double residentMiss) {
+        double shortMiss = Double.NaN;
+        boolean covered = false;
+        long previousBytes = -1;
+        double previousMiss = 1;
+        for (var point : mrc.getPoints()) {
+            long bytes = point.getCacheSizeBytes();
+            double miss = point.getMissRate();
+            if (bytes < previousBytes || !Double.isFinite(miss) || miss < 0 || miss > previousMiss) {
+                return builder().targetThroughput(target).build();
+            }
+            previousBytes = bytes;
+            previousMiss = miss;
+            if (bytes <= residentBytes) {
+                shortMiss = miss;
+            }
+            covered |= bytes >= residentBytes;
+        }
+        if (!covered || !Double.isFinite(shortMiss) || !Double.isFinite(residentMiss)
+                || residentMiss < 0 || residentMiss > 1) {
+            return builder().targetThroughput(target).build();
+        }
+        return calibratedCurve(target, zeroMiss, penalty, minP, maxP, mrc, true, fixedCacheMiB,
+                shortMiss - residentMiss);
     }
 
     private static MemoryParallelismCurve calibratedCurve(
             double targetThroughputPerSec, double zeroMissSecPerRecord, double missPenaltySecPerRecord,
             int minParallelism, int maxParallelism, MissRateCurve mrc, boolean online,
-            double fixedCacheMiBPerSlot) {
+            double fixedCacheMiBPerSlot, double missOffset) {
         if (!Double.isFinite(zeroMissSecPerRecord)
                 || zeroMissSecPerRecord <= 0
                 || !Double.isFinite(missPenaltySecPerRecord)
@@ -259,7 +293,7 @@ public class MemoryParallelismCurve {
                 minParallelism,
                 maxParallelism,
                 mrc,
-                true, online, fixedCacheMiBPerSlot);
+                true, online, fixedCacheMiBPerSlot, missOffset);
     }
 
     private static MemoryParallelismCurve buildFromMissRateCurve(
@@ -270,7 +304,7 @@ public class MemoryParallelismCurve {
             int maxParallelism,
             MissRateCurve mrc,
             boolean calibrated, boolean online,
-            double fixedCacheMiBPerSlot) {
+            double fixedCacheMiBPerSlot, double missOffset) {
         Builder builder = builder().targetThroughput(targetThroughputPerSec);
         double minimumMissRate =
                 mrc.getPoints().stream()
@@ -295,6 +329,14 @@ public class MemoryParallelismCurve {
                                 zeroMissSecPerRecord + missPenaltySecPerRecord));
             }
 
+            // Invert clamp(residentMiss + shortMissAtCandidate - shortMissAtResident, 0, 1).
+            // A physically unconstrained allowance is still uninformative under either axis.
+            if (online && maximumMissRate < 1) {
+                maximumMissRate += missOffset;
+                // A representable equality on the resident point can lose a few ulps in
+                // reciprocal-rate inversion and subtraction of the measured intercept.
+                maximumMissRate += 8 * Math.ulp(1.0);
+            }
             // Perhaps any level miss rate is acceptable, so we clamp to 1.0
             if (maximumMissRate > 1.0) {
                 LOG.warn("Parallelism {} has maximum miss rate {}, clamping to 1.0", parallelism, maximumMissRate);

@@ -35,6 +35,7 @@ import org.apache.flink.autoscaler.a4s.CacheCostSample;
 import org.apache.flink.autoscaler.a4s.MemoryParallelismCurve;
 import org.apache.flink.autoscaler.a4s.OnlineCacheCost;
 import org.apache.flink.autoscaler.a4s.OnlineWallThroughput;
+import org.apache.flink.autoscaler.a4s.RecoveryThroughput;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -100,6 +101,13 @@ public class ScalingMetricEvaluator {
             var vertexMetrics = scalingOutput.get(vertex);
             int parallelism = topology.get(vertex).getParallelism();
             if (onlineCacheCosts) {
+                var nativeSamples = cacheCostSamples(latestCollectedMetrics, vertex);
+                if (nativeSamples.size() == parallelism) {
+                    long nativeBytes = nativeSamples.stream().mapToLong(CacheCostSample::getCapacityBytes).sum();
+                    vertexMetrics.put(A4S_NATIVE_CACHE_BYTES, EvaluatedScalingMetric.of(nativeBytes));
+                    nativeSamples.stream().mapToLong(CacheCostSample::getObservedAtMillis).max().ifPresent(
+                            at -> vertexMetrics.put(A4S_NATIVE_OBSERVED_MILLIS, EvaluatedScalingMetric.of(at)));
+                }
                 forecastWallThroughput(metricsHistory, vertex, parallelism).ifPresent(estimate -> {
                     vertexMetrics.put(A4S_OBSERVED_WALL_THROUGHPUT,
                             EvaluatedScalingMetric.of(estimate.getObservedRecordsPerSecond()));
@@ -110,6 +118,18 @@ public class ScalingMetricEvaluator {
                             vertex, parallelism, OnlineWallThroughput.FORECAST_SECONDS,
                             estimate.getObservedRecordsPerSecond(), estimate.getForecastRecordsPerSecond());
                 });
+                if (!vertexMetrics.containsKey(A4S_CURRENT_WALL_THROUGHPUT_FORECAST)) {
+                    for (var previous : metricsHistory.tailMap(metricsHistory.lastKey().minusSeconds(60)).values()) {
+                        var shortRate = RecoveryThroughput.measuredRate(
+                                cacheCostSamples(previous, vertex), nativeSamples, 5, 60);
+                        if (shortRate.isPresent()) {
+                            var rate = EvaluatedScalingMetric.of(shortRate.get());
+                            vertexMetrics.put(A4S_OBSERVED_WALL_THROUGHPUT, rate);
+                            vertexMetrics.put(A4S_CURRENT_WALL_THROUGHPUT_FORECAST, rate);
+                            break;
+                        }
+                    }
+                }
             }
 
             LOG.debug("A4S: Evaluating metrics for vertex {}", vertex);
@@ -142,13 +162,14 @@ public class ScalingMetricEvaluator {
                     fixedCacheMiB = conf.get(AutoScalerOptions.A4S_MANAGED_MEMORY_OVERRIDE_MB)
                             * MemoryParallelismCurve.nativeCacheFraction(writeBufferRatio);
                 }
-                var curve = MemoryParallelismCurve.fromOnlineMissRateCurve(
+                var curve = MemoryParallelismCurve.fromAnchoredMissRateCurve(
                         requiredCapacity,
                         cost.getZeroMissSecondsPerRecord(),
                         cost.getMissPenaltySecondsPerRecord(),
                         vertexMinParallelism,
                         Math.min(vertexMaxParallelism, topology.get(vertex).getMaxParallelism()),
-                        missRateCurve, fixedCacheMiB);
+                        missRateCurve, fixedCacheMiB, (long) vertexMetrics.get(A4S_NATIVE_CACHE_BYTES).getCurrent(),
+                        cost.getResidentMissFraction());
                 if (curve.getPoints().isEmpty()) {
                     LOG.warn("A4S: No feasible online cache placement for {} at required capacity {} records/s",
                             vertex, requiredCapacity);
@@ -210,7 +231,7 @@ public class ScalingMetricEvaluator {
         if (conf.get(AutoScalerOptions.A4S_ONLINE_CACHE_COSTS_USE_FIXED_BASELINE)) {
             double baseline = conf.get(AutoScalerOptions.A4S_HIT_LATENCY_SEC);
             return fitted.map(
-                    cost -> new OnlineCacheCost(baseline, cost.getMissPenaltySecondsPerRecord()));
+                    cost -> new OnlineCacheCost(baseline, cost.getMissPenaltySecondsPerRecord(), cost.getResidentMissFraction()));
         }
         return fitted;
     }
