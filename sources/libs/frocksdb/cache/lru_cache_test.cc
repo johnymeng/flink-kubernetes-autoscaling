@@ -93,6 +93,13 @@ class LRUCacheTest : public testing::Test {
     ASSERT_EQ(num_high_pri_pool_keys, high_pri_pool_keys);
   }
 
+ protected:
+  std::vector<uint64_t> QuickMRCHistogram() const {
+    return cache_->GetQuickMRCStackDistanceHistogram();
+  }
+
+  void ResetQuickMRCStats() { cache_->ResetQuickMRCStats(); }
+
  private:
   LRUCacheShard* cache_ = nullptr;
 };
@@ -206,15 +213,15 @@ TEST_F(LRUCacheTest, QuickMRCHistogramTracksHitsAndGhostHits) {
   Insert("d");  // evicts oldest
   ASSERT_FALSE(Lookup("b"));
 
-  std::vector<uint64_t> histogram = cache_->GetQuickMRCStackDistanceHistogram();
+  std::vector<uint64_t> histogram = QuickMRCHistogram();
   ASSERT_FALSE(histogram.empty());
   uint64_t total = 0;
   for (size_t i = 0; i + 1 < histogram.size(); ++i) {
     total += histogram[i];
   }
   ASSERT_GE(total, 2U);
-  cache_->ResetQuickMRCStats();
-  std::vector<uint64_t> reset_hist = cache_->GetQuickMRCStackDistanceHistogram();
+  ResetQuickMRCStats();
+  std::vector<uint64_t> reset_hist = QuickMRCHistogram();
   ASSERT_EQ(1U, reset_hist.size());
   ASSERT_EQ(0U, reset_hist.back());
 }
@@ -227,7 +234,7 @@ TEST_F(LRUCacheTest, QuickMRCAppendsCompleteMissBucket) {
   ASSERT_FALSE(Lookup("x"));
   ASSERT_FALSE(Lookup("y"));
 
-  std::vector<uint64_t> histogram = cache_->GetQuickMRCStackDistanceHistogram();
+  std::vector<uint64_t> histogram = QuickMRCHistogram();
   ASSERT_FALSE(histogram.empty());
   ASSERT_EQ(2U, histogram.back());
 }
