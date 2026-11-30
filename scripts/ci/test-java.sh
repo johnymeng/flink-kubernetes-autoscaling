@@ -9,6 +9,7 @@ runtime=sources/flink/flink-runtime-1-18-a4s
 operator=sources/operators/flink-kubernetes-operator-a4s
 backend=flink-state-backends/flink-statebackend-rocksdb
 jni="$out/rocksdbjni-6.20.3-linux64.jar"
+[[ "$(cat "$out/source-revision.txt")" == "$(git rev-parse HEAD)" ]]
 (cd "$out" && sha256sum --check native.sha256)
 export MAVEN_OPTS="${MAVEN_OPTS:-} -Dmaven.repo.local=$out/maven-a4s -Xmx3g"
 maven=(mvn -B -ntp '-Dflink.forkCountUnitTest=1' '-Dflink.forkCountITCase=1')

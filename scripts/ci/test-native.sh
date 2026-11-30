@@ -12,7 +12,7 @@ git archive HEAD:sources/libs/frocksdb | tar -xf - -C "$source_tree"
 cp scripts/ci/test-suites.yaml "$source_tree/ci-test-suites.yaml"
 
 docker build -f images/frocksdb/Dockerfile -t a4s-ci-native "$source_tree"
-docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+docker run --rm -i --user "$(id -u):$(id -g)" -e HOME=/tmp -e TSAN_OPTIONS \
   -v "$source_tree:/src" -v "$out:/out" -w /src a4s-ci-native \
   bash -euo pipefail -s -- "$mode" "${CI_NATIVE_JOBS:-2}" <<'INNER'
 mode="$1"
@@ -53,3 +53,23 @@ if [[ "$mode" == default ]]; then
   (cd /out && sha256sum rocksdbjni-6.20.3-linux64.jar librocksdbjni-linux64.so > native.sha256)
 fi
 INNER
+
+# A successful container exit alone is insufficient evidence.
+python3 - "$out" <<'PY'
+import sys
+from pathlib import Path
+from xml.etree import ElementTree
+
+out = Path(sys.argv[1])
+names = Path("scripts/ci/test-suites.yaml").read_text().split("native:\n", 1)[1].split("jni:\n", 1)[0]
+for line in names.splitlines():
+    name = line.strip().removeprefix("- ")
+    if name:
+        report = ElementTree.parse(out / f"{name}.xml").getroot().attrib
+        if int(report["tests"]) <= int(report.get("disabled", 0)) or int(report["failures"]):
+            raise SystemExit(f"{name}: no successful native test execution")
+PY
+if [[ "$mode" == default ]]; then
+  (cd "$out" && sha256sum --check native.sha256)
+  git rev-parse HEAD > "$out/source-revision.txt"
+fi
