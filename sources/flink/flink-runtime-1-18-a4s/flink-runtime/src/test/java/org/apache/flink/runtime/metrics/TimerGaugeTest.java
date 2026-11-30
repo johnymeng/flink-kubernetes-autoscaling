@@ -93,6 +93,22 @@ public class TimerGaugeTest {
     }
 
     @Test
+    public void testEndAfterUpdateCountsOnlyTheUnreportedTime() {
+        ManualClock clock = new ManualClock(42_000_000);
+        TimerGauge gauge = new TimerGauge(clock);
+        gauge.markStart();
+        clock.advanceTime(5, TimeUnit.SECONDS);
+        gauge.update();
+        clock.advanceTime(3, TimeUnit.SECONDS);
+        gauge.markEnd();
+
+        assertEquals(8_000L, gauge.getAccumulatedCount());
+        assertEquals(3_000L, gauge.getCount());
+        gauge.update();
+        assertEquals(8_000L, gauge.getMaxSingleMeasurement());
+    }
+
+    @Test
     public void testGetWithoutUpdate() {
         ManualClock clock = new ManualClock(42_000_000);
         TimerGauge gauge = new TimerGauge(clock);

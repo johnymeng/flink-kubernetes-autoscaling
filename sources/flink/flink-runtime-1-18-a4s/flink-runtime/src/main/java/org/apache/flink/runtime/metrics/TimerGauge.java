@@ -91,9 +91,11 @@ public class TimerGauge implements Gauge<Long>, View {
 
     public synchronized void markEnd() {
         if (currentMeasurementStartTS != 0) {
-            long currentMeasurement = clock.absoluteTimeMillis() - currentMeasurementStartTS;
-            currentCount += currentMeasurement;
-            accumulatedCount += currentMeasurement;
+            long now = clock.absoluteTimeMillis();
+            long remaining = now - currentUpdateTS;
+            long currentMeasurement = now - currentMeasurementStartTS;
+            currentCount += remaining;
+            accumulatedCount += remaining;
             currentMaxSingleMeasurement = Math.max(currentMaxSingleMeasurement, currentMeasurement);
             currentUpdateTS = 0;
             currentMeasurementStartTS = 0;
