@@ -58,6 +58,7 @@ jobs:
           path: |
             ${{ runner.temp }}/a4s-python-coverage.xml
             ${{ runner.temp }}/native/a4s-java-coverage.xml
+            ${{ runner.temp }}/native/*-dependencies.txt
             sources/flink/flink-runtime-1-18-a4s/**/target/surefire-reports/TEST-*.xml
             sources/operators/flink-kubernetes-operator-a4s/**/target/surefire-reports/TEST-*.xml
             sources/operators/flink-kubernetes-operator-a4s/**/target/failsafe-reports/TEST-*.xml

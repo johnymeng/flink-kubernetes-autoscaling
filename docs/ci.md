@@ -37,8 +37,8 @@ sha="$(git rev-parse HEAD)"
 scripts/ci/stateful-smoke.sh "a4s-benchmark:$sha" "a4s-operator:$sha" "$out/smoke"
 ```
 
-Install `clang-format-18` to lint edits to vendored native code. The lint
-job checks changed owned files, and native formatting uses added lines from
+The lint job checks changed owned files. The pinned clang-format checks
+added native lines from
 the merge base. Spotless and Checkstyle retain their independent Flink and
 operator configurations. The schema check validates the rendered operator
 chart against Kubernetes and cloud FlinkDeployment fixtures against the

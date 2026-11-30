@@ -22,8 +22,8 @@ cleanup() {
     kubectl get pods -A -o wide > "$report/pods.txt" || true
     kubectl get events -A > "$report/events.txt" || true
     kind export logs --name "$cluster" "$report/kind" >/dev/null || true
-    kind delete cluster --name "$cluster"
   fi
+  kind delete cluster --name "$cluster"
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -200,6 +200,13 @@ MANIFEST
     --data-binary "@$report/$estimator-scale-out-request.json" "$url/jobs/$job/justin"
   await 'native P1 to P4 restore' restored_after 4 "$first_checkpoint"
   rest "$url/jobs/$job/justin" > "$report/$estimator-scale-out-applied.json"
+  jq -en --arg vertex "$vertex" \
+    --slurpfile request "$report/$estimator-scale-out-request.json" \
+    --slurpfile observed "$report/$estimator-scale-out-applied.json" '
+      $observed[0][$vertex].appliedResourceProfile.managedMemory.bytes ==
+      $request[0][$vertex].resourceProfile.managedMemory.bytes
+      and $observed[0][$vertex].parallelism.upperBound == 4
+    '
   release_input 64
   await '64 committed output records' output_matches 64
   await 'checkpoint after scale-out' checkpoint_after "$first_checkpoint"

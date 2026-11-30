@@ -96,6 +96,7 @@ jobs:
           path: ${{ runner.temp }}/a4s-images.tar.gz
           if-no-files-found: error
           retention-days: 3
+          compression-level: 0
           overwrite: true
       - name: Upload Java test reports and build receipt
         if: ${{ always() }}

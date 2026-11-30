@@ -46,7 +46,8 @@ docker build --build-arg ARTIFACT_STAGE=checked-artifacts \
   -t "a4s-operator:$sha" -f "$operator/Dockerfile" "$operator"
 
 export MAVEN_OPTS="${MAVEN_OPTS:-} -Dmaven.repo.local=$out/maven-a4s -Xmx3g"
-bash images/flink-benchmark-runtime/build.sh --force-datastream-build \
+DATASTREAM_FLINK_VERSION=1.18-SNAPSHOT DATASTREAM_FLINK_SCOPE=provided \
+  bash images/flink-benchmark-runtime/build.sh --force-datastream-build \
   --runtime-image "a4s-runtime:$sha" --local-image "a4s-benchmark:$sha"
 
 # Compare the library embedded in both images with the freshly tested JNI.
@@ -59,9 +60,31 @@ for component in runtime benchmark; do
     exit 1
   fi
   docker rm "$container"
-  unzip -p "$tmp/$component/lib/flink-dist-1.18-SNAPSHOT.jar" librocksdbjni-linux64.so > "$tmp/$component.so"
+  python3 - "$tmp/$component" <<'PYTHON'
+import sys
+from pathlib import Path
+from zipfile import ZipFile
+
+image = Path(sys.argv[1])
+with ZipFile(image / "lib/flink-dist-1.18-SNAPSHOT.jar") as jar:
+    image.with_suffix(".so").write_bytes(jar.read("librocksdbjni-linux64.so"))
+if image.name == "benchmark":
+    for path in (image / "examples/justin").glob("*.jar"):
+        with ZipFile(path) as jar:
+            if any(name.startswith(("org/apache/flink/", "org/rocksdb/")) and name.endswith(".class")
+                   for name in jar.namelist()):
+                raise SystemExit(f"{path.name} embeds classes owned by the Flink runtime")
+PYTHON
   cmp "$out/librocksdbjni-linux64.so" "$tmp/$component.so"
-  docker run --rm --entrypoint bash "a4s-$component:$sha" -ec 'java -version && /opt/flink/bin/flink --version'
+  docker run --rm -i --entrypoint bash "a4s-$component:$sha" -ec '
+    java -version
+    /opt/flink/bin/flink --version
+    jni="$(mktemp)"
+    cat > "$jni"
+    dependencies="$(ldd "$jni")"
+    printf "%s\n" "$dependencies"
+    if [[ "$dependencies" == *"not found"* ]]; then exit 1; fi
+  ' < "$out/librocksdbjni-linux64.so"
 done
 
 {

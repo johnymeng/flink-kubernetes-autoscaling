@@ -33,9 +33,14 @@ runtime_modules+=,flink-metrics/flink-metrics-jmx,flink-metrics/flink-metrics-pr
 runtime_tests="$(python3 scripts/ci/verify-reports.py runtime "$runtime" --selectors)"
 runtime_phase='test'
 runtime_args=(-Dtest="$runtime_tests" -Dsurefire.failIfNoSpecifiedTests=false)
-if [[ "$mode" == nightly ]]; then
+if [[ "$mode" == nightly ]] ||
+   { [[ -n "${A4S_CI_BASE:-}" ]] && ! git diff --quiet "$A4S_CI_BASE" HEAD -- \
+     "$runtime/flink-runtime/src/main/java/org/apache/flink/runtime/"{scheduler,checkpoint} \
+     "$runtime/$backend/src/main/"; }; then
   runtime_args=()
   runtime_phase=verify
+fi
+if [[ "$mode" == nightly ]]; then
   "${maven[@]}" -f "$runtime/pom.xml" dependency:get \
     -Dartifact=org.jacoco:org.jacoco.agent:0.8.13:jar:runtime -Dtransitive=false
   "${maven[@]}" -f "$runtime/pom.xml" dependency:get \
@@ -53,7 +58,7 @@ if [[ "$mode" == nightly ]]; then
   operator_args+=(-Dit.skip=false)
 fi
 "${maven[@]}" -f "$operator/pom.xml" -pl "$operator_modules" -am \
-  clean verify "${style[@]}" "${operator_args[@]}" -Dfabric8.httpclient.impl=okhttp
+  clean install "${style[@]}" "${operator_args[@]}" -Dfabric8.httpclient.impl=okhttp
 python3 scripts/ci/verify-reports.py operator "$operator"
 
 if [[ "$mode" == nightly ]]; then
@@ -62,4 +67,23 @@ if [[ "$mode" == nightly ]]; then
     --classfiles "$runtime/flink-a4s/target/classes/org/apache/flink/a4s" \
     --classfiles "$operator/flink-autoscaler/target/classes/org/apache/flink/autoscaler/a4s" \
     --xml "$out/a4s-java-coverage.xml"
+  python3 - "$out/a4s-java-coverage.xml" <<'PYTHON'
+import sys
+from xml.etree import ElementTree
+
+report = ElementTree.parse(sys.argv[1])
+for prefix in ("org/apache/flink/a4s", "org/apache/flink/autoscaler/a4s"):
+    packages = (package for package in report.findall("package") if package.attrib["name"].startswith(prefix))
+    if not any(
+        int(counter.attrib["covered"]) > 0
+        for package in packages
+        for counter in package.findall("counter")
+        if counter.attrib["type"] == "LINE"
+    ):
+        raise SystemExit(f"No Java coverage recorded for {prefix}")
+PYTHON
+  "${maven[@]}" -f "$runtime/pom.xml" -pl "flink-a4s,flink-runtime,$backend" \
+    dependency:tree > "$out/runtime-dependencies.txt"
+  "${maven[@]}" -f "$operator/pom.xml" -pl flink-autoscaler,flink-kubernetes-operator \
+    dependency:tree > "$out/operator-dependencies.txt"
 fi
