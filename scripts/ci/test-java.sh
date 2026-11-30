@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+out="${1:?Usage: test-java.sh OUTPUT_DIR [pr|nightly]}"
+out="$(realpath "$out")"
+mode="${2:-pr}"
+runtime=sources/flink/flink-runtime-1-18-a4s
+operator=sources/operators/flink-kubernetes-operator-a4s
+backend=flink-state-backends/flink-statebackend-rocksdb
+jni="$out/rocksdbjni-6.20.3-linux64.jar"
+(cd "$out" && sha256sum --check native.sha256)
+export MAVEN_OPTS="${MAVEN_OPTS:-} -Dmaven.repo.local=$out/maven-a4s -Xmx3g"
+maven=(mvn -B -ntp '-Dflink.forkCountUnitTest=1' '-Dflink.forkCountITCase=1')
+style=(-Dspotless.check.skip=true -Dcheckstyle.skip -Drat.skip=true)
+operator_modules=flink-kubernetes-standalone,flink-kubernetes-operator-api,flink-kubernetes-operator,flink-autoscaler,flink-kubernetes-webhook
+
+"${maven[@]}" --version > "$out/maven.txt"
+"${maven[@]}" -f "$runtime/pom.xml" install:install-file \
+  -Dfile="$jni" -DgroupId=org.rocksdb -DartifactId=frocksdbjni \
+  -Dversion=6.20.3-custom -Dpackaging=jar
+cmp "$jni" "$out/maven-a4s/org/rocksdb/frocksdbjni/6.20.3-custom/frocksdbjni-6.20.3-custom.jar"
+
+# Install the exact Flink distribution and the parent POMs, dependencies and
+# test JARs needed by the operator and benchmark modules.
+runtime_modules=flink-dist,flink-test-utils-parent/flink-connector-test-utils,flink-table/flink-table-test-utils,flink-a4s,flink-clients,flink-kubernetes,flink-runtime-web,flink-test-utils
+runtime_modules+=,flink-metrics/flink-metrics-datadog,flink-metrics/flink-metrics-graphite,flink-metrics/flink-metrics-influxdb
+runtime_modules+=,flink-metrics/flink-metrics-jmx,flink-metrics/flink-metrics-prometheus,flink-metrics/flink-metrics-slf4j,flink-metrics/flink-metrics-statsd
+"${maven[@]}" -f "$runtime/pom.xml" -pl "$runtime_modules" -am -T 2 \
+  clean install -DskipTests "${style[@]}"
+
+runtime_tests="$(python3 scripts/ci/verify-reports.py runtime "$runtime" --selectors)"
+runtime_phase='test'
+runtime_args=(-Dtest="$runtime_tests" -Dsurefire.failIfNoSpecifiedTests=false)
+if [[ "$mode" == nightly ]]; then
+  runtime_args=()
+  runtime_phase=verify
+  "${maven[@]}" -f "$runtime/pom.xml" dependency:get \
+    -Dartifact=org.jacoco:org.jacoco.agent:0.8.13:jar:runtime -Dtransitive=false
+  "${maven[@]}" -f "$runtime/pom.xml" dependency:get \
+    -Dartifact=org.jacoco:org.jacoco.cli:0.8.13:jar:nodeps -Dtransitive=false
+  jacoco="$out/maven-a4s/org/jacoco"
+  rm -f "$out/a4s-java.exec"
+  export JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:-} -javaagent:$jacoco/org.jacoco.agent/0.8.13/org.jacoco.agent-0.8.13-runtime.jar=destfile=$out/a4s-java.exec,includes=org.apache.flink.a4s.*:org.apache.flink.autoscaler.a4s.*"
+fi
+"${maven[@]}" -f "$runtime/pom.xml" -pl "flink-a4s,flink-runtime,$backend" \
+  "$runtime_phase" "${runtime_args[@]}" "${style[@]}"
+python3 scripts/ci/verify-reports.py runtime "$runtime"
+
+operator_args=()
+if [[ "$mode" == nightly ]]; then
+  operator_args+=(-Dit.skip=false)
+fi
+"${maven[@]}" -f "$operator/pom.xml" -pl "$operator_modules" -am \
+  clean verify "${style[@]}" "${operator_args[@]}" -Dfabric8.httpclient.impl=okhttp
+python3 scripts/ci/verify-reports.py operator "$operator"
+
+if [[ "$mode" == nightly ]]; then
+  [[ -s "$out/a4s-java.exec" ]]
+  java -jar "$jacoco/org.jacoco.cli/0.8.13/org.jacoco.cli-0.8.13-nodeps.jar" report "$out/a4s-java.exec" \
+    --classfiles "$runtime/flink-a4s/target/classes/org/apache/flink/a4s" \
+    --classfiles "$operator/flink-autoscaler/target/classes/org/apache/flink/autoscaler/a4s" \
+    --xml "$out/a4s-java-coverage.xml"
+fi

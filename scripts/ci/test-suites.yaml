@@ -1,0 +1,45 @@
+tooling:
+  - scripts/autoscaling/job-monitoring/tests
+  - experiments/1729-checkpoint-aware-rescaling
+  - experiments
+  - experiments/1724-kafka-q20-unique/analysis
+runtime:
+  flink-a4s:
+    - StackDistanceHistogramTest
+    - MissRateCurveTest
+  flink-runtime:
+    - A4SAggregatingVertexMetricsHandlerTest
+    - A4SMissRateCurvePublicationTest
+    - A4SAggregatedMetricsResponseBodyTest
+    - MetricDumpSerializerTest
+    - MetricQueryServiceTest
+    - JustinResourceRequirementsSerializationTest
+    - JustinResourceRequirementsHandlerTest
+    - JustinSlotAssignerTest
+    - SlotSharingSlotAllocatorTest
+    - AdaptiveSchedulerTest
+    - NativeRescaleSlotReuseTest
+  flink-state-backends/flink-statebackend-rocksdb:
+    - RocksDBNativeMetricMonitorTest
+    - RocksDBNativeMetricOptionsTest
+    - RocksDBMemoryControllerUtilsTest
+    - RocksDBSharedResourcesFactoryTest
+    - RocksDBResourceContainerTest
+    - RocksIncrementalCheckpointRescalingTest
+operator:
+  flink-autoscaler:
+    - A4STest
+    - ScalingMetricEvaluatorTest
+    - ScalingExecutorTest
+    - RestApiMetricsCollectorTest
+    - MemoryParallelismCurveTest
+    - CollectedMissRateCurvesTest
+  flink-kubernetes-operator:
+    - NativeMemoryScalingTest
+    - NativeFlinkServiceTest
+native:
+  - shards_mrc_estimator_test
+  - lru_cache_test
+  - block_cache_tracer_test
+jni:
+  - org.rocksdb.LRUCacheTest
