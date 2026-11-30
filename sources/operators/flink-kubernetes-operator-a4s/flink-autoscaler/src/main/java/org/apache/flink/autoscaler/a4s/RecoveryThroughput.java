@@ -29,6 +29,12 @@ import java.util.Optional;
 @Data
 @NoArgsConstructor
 public class RecoveryThroughput {
+    private String jobId;
+    private Long runningGenerationMillis;
+    private Long lastObservationMillis;
+    private long[] lastRecords;
+    private long[] lastTaskMillis;
+    private Double measuredIntervalSeconds;
     private int oldParallelism;
     private int newParallelism;
     private long oldNativeBytes;
@@ -46,6 +52,7 @@ public class RecoveryThroughput {
     private Double checkpointStateToWriteBufferRatio;
     private Double measuredFirstMinute;
     private boolean closed;
+    private boolean targetMismatchReported;
     private List<CacheCostSample> startSamples;
 
     public static Optional<RecoveryThroughput> predict(
@@ -95,19 +102,19 @@ public class RecoveryThroughput {
     }
 
     public boolean matchesTarget(List<CacheCostSample> samples) {
-        if (samples == null || samples.size() != newParallelism) {
+        if (newParallelism <= 0 || samples == null || samples.size() != newParallelism) {
             return false;
         }
-        long total = 0;
+        long perSlotBytes = targetNativeBytes / newParallelism;
         for (int i = 0; i < samples.size(); i++) {
             CacheCostSample sample = samples.get(i);
             if (!OnlineCacheCost.sameAllocation(sample, sample, i)
+                    || sample.getCapacityBytes() != perSlotBytes
                     || sample.getObservedAtMillis() <= 0 || sample.getRecordsIn() < 0) {
                 return false;
             }
-            total += sample.getCapacityBytes();
         }
-        return total == targetNativeBytes;
+        return true;
     }
 
     /** Achieved wall rate on a complete unchanged roster; independent of busy and cache timing. */
@@ -142,5 +149,31 @@ public class RecoveryThroughput {
         double priorSeconds = 15 * agreement;
         double priorWeight = priorSeconds / (priorSeconds + elapsedSeconds);
         return measuredRate * Math.exp(priorWeight * Math.log(expectedRate / measuredRate));
+    }
+
+    public boolean countersRegressed(List<CacheCostSample> samples) {
+        if (lastRecords == null || lastTaskMillis == null) {
+            return false;
+        }
+        for (int i = 0; i < samples.size(); i++) {
+            if (samples.get(i).getObservedAtMillis() < lastTaskMillis[i]
+                    || samples.get(i).getRecordsIn() < lastRecords[i]) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public void remember(List<CacheCostSample> samples, long timestamp) {
+        lastObservationMillis = timestamp;
+        lastRecords = samples.stream().mapToLong(CacheCostSample::getRecordsIn).toArray();
+        lastTaskMillis = samples.stream().mapToLong(CacheCostSample::getObservedAtMillis).toArray();
+    }
+
+    public void close() {
+        closed = true;
+        startSamples = null;
+        lastRecords = null;
+        lastTaskMillis = null;
     }
 }

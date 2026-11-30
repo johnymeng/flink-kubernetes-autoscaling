@@ -187,7 +187,7 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
             if (useA4s) {
                 applyA4sDecisions(conf, currentScalingConf, a4sDecisions, retainedMemory);
                 if (conf.get(A4S_ONLINE_CACHE_COSTS_ENABLED)) {
-                    forecastRecovery(conf, currentScalingConf, evaluatedMetrics, scalingSummaries, scalingHistory);
+                    forecastRecovery(conf, context.getJobID(), currentScalingConf, evaluatedMetrics, scalingSummaries, scalingHistory);
                     recordCheckpointPressure(context, scalingSummaries);
                 }
             } else {
@@ -228,7 +228,7 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
 
     @VisibleForTesting
     static void forecastRecovery(
-            Configuration conf, ScalingConfigurations.ScalingConfiguration applied, EvaluatedMetrics evaluated,
+            Configuration conf, JobID jobId, ScalingConfigurations.ScalingConfiguration applied, EvaluatedMetrics evaluated,
             Map<JobVertexID, ScalingSummary> summaries,
             Map<JobVertexID, SortedMap<Instant, ScalingSummary>> history) {
         evaluated.getVertexMetrics().forEach((id, metrics) -> {
@@ -263,9 +263,15 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
             }
             var previous = new ArrayList<RecoveryThroughput>();
             history.getOrDefault(id, Collections.emptySortedMap()).values()
-                    .forEach(record -> previous.add(record.getRecoveryThroughput()));
+                    .forEach(record -> {
+                        var transition = record.getRecoveryThroughput();
+                        if (transition != null && jobId.toString().equals(transition.getJobId())) {
+                            previous.add(transition);
+                        }
+                    });
             RecoveryThroughput.predict(oldP, newP, oldBytes, perSlotCache * newP, managedBytes,
                     observed.getCurrent(), wall.getCurrent(), incoming, previous).ifPresent(forecast -> {
+                forecast.setJobId(jobId.toString());
                 long writeBufferBytes = (long) (2 * managedBytes * writeBuffer / 3);
                 long memtableBytes = MemorySize.parse(
                         conf.getString("state.backend.rocksdb.writebuffer.size", "64mb")).getBytes();
@@ -275,7 +281,7 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
                         && writeBufferBytes < memtableBytes);
                 summaries.computeIfAbsent(id, key -> new ScalingSummary(oldP, newP, metrics))
                         .setRecoveryThroughput(forecast);
-                metrics.put(A4S_TARGET_WALL_THROUGHPUT_FORECAST, EvaluatedScalingMetric.of(forecast.getExpectedRate()));
+                recordTargetMetrics(metrics, forecast);
                 LOG.info("A4S_TARGET_WALL vertex={} oldP={} newP={} managedBytesPerSlot={} "
                                 + "oldNativeBytes={} targetNativeBytes={} horizonSeconds=60 "
                                 + "horizonStart=firstAdvancingTargetRoster trailing={} currentWall={} "
@@ -290,6 +296,16 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
                         forecast.getHistoricalLowRate(), forecast.getHistoricalHighRate());
             });
         });
+    }
+
+    static void recordTargetMetrics(Map<ScalingMetric, EvaluatedScalingMetric> metrics, RecoveryThroughput forecast) {
+        metrics.put(A4S_TARGET_WALL_THROUGHPUT_FORECAST, EvaluatedScalingMetric.of(forecast.getExpectedRate()));
+        metrics.put(A4S_TARGET_CACHE_PRESSURE_RISK,
+                EvaluatedScalingMetric.of(forecast.isShrinkingCacheBelowWriteBuffer() ? 1 : 0));
+        if (forecast.getHistoricalLowRate() != null) {
+            metrics.put(A4S_TARGET_HISTORICAL_LOW, EvaluatedScalingMetric.of(forecast.getHistoricalLowRate()));
+            metrics.put(A4S_TARGET_HISTORICAL_HIGH, EvaluatedScalingMetric.of(forecast.getHistoricalHighRate()));
+        }
     }
 
     private void recordCheckpointPressure(Context context, Map<JobVertexID, ScalingSummary> summaries) {

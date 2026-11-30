@@ -27,11 +27,13 @@ import org.apache.flink.autoscaler.metrics.EvaluatedScalingMetric;
 import org.apache.flink.autoscaler.metrics.ScalingMetric;
 import org.apache.flink.a4s.core.MissRateCurve;
 import org.apache.flink.configuration.Configuration;
+import org.apache.flink.api.common.JobID;
 import org.apache.flink.runtime.jobgraph.JobVertexID;
 
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
+import java.time.Duration;
 import java.util.Collections;
 import java.util.EnumMap;
 import java.util.HashMap;
@@ -76,7 +78,8 @@ class RecoveryForecastTest {
         Map<JobVertexID, ScalingSummary> summaries = new HashMap<>(Map.of(id, summary));
         var applied = new ScalingConfigurations.ScalingConfiguration(evaluated.getVertexMetrics(), summaries);
         applied.getScaling().get(id).setManagedMemoryMB(79.5);
-        ScalingExecutor.forecastRecovery(new Configuration(), applied, evaluated, summaries, Map.of());
+        var job = new JobID();
+        ScalingExecutor.forecastRecovery(new Configuration(), job, applied, evaluated, summaries, Map.of());
         RecoveryThroughput forecast = summary.getRecoveryThroughput();
         assertEquals(80L << 20, forecast.getTargetManagedBytesPerSlot());
         assertEquals(139810132, forecast.getTargetNativeBytes());
@@ -89,21 +92,64 @@ class RecoveryForecastTest {
         var history = new TreeMap<Instant, CollectedMetrics>();
         collected.setStabilizationHistory(history);
         var issued = new HashMap<JobVertexID, Double>();
+        var tracking = new ScalingTracking();
+        tracking.addScalingRecord(start, new ScalingRecord(Duration.ofSeconds(30)));
         for (int elapsed : new int[]{0, 15, 61}) {
             var snapshot = new CollectedMetrics();
             var first = sample(0, elapsed, 100L + elapsed * 5000L);
             var second = sample(1, elapsed, 200L + elapsed * 5000L);
             snapshot.setCacheCostSamples(Map.of(id, List.of(first, second)));
             history.put(start.plusSeconds(30 + elapsed), snapshot);
-            boolean persisted = JobAutoScalerImpl.updateRecoveryForecasts(collected, Map.of(id, decisions), issued);
-            assertEquals(elapsed != 15, persisted);
+            boolean persisted = JobAutoScalerImpl.updateRecoveryForecasts(collected, Map.of(id, decisions), tracking, job, Duration.ofMinutes(15), issued);
+            assertTrue(persisted);
             if (elapsed == 15) {
                 assertTrue(issued.get(id) > 10000 && issued.get(id) < 15000);
+                var empty = new EvaluatedMetrics(new HashMap<>(), Map.of());
+                JobAutoScalerImpl.publishRecoveryMetrics(empty, issued, Map.of(id, decisions));
+                assertEquals(0, empty.getVertexMetrics().get(id).get(ScalingMetric.A4S_TARGET_CACHE_PRESSURE_RISK).getCurrent());
+                assertNotNull(empty.getVertexMetrics().get(id).get(ScalingMetric.A4S_RECOVERY_WALL_THROUGHPUT_FORECAST));
+                assertFalse(empty.getVertexMetrics().get(id).containsKey(ScalingMetric.TRUE_PROCESSING_RATE));
+                issued.clear();
+                assertFalse(JobAutoScalerImpl.updateRecoveryForecasts(collected, Map.of(id, decisions),
+                        tracking, job, Duration.ofMinutes(15), issued));
+                assertTrue(issued.isEmpty());
             }
         }
         assertEquals(10000.0, forecast.getMeasuredFirstMinute());
         assertNull(forecast.getStartSamples());
+        assertEquals(61.0, forecast.getMeasuredIntervalSeconds());
         assertTrue(collected.getMetricHistory().isEmpty());
+    }
+
+    @Test
+    void staleJobInterveningRestartAndSupersededRequestsCannotSeedACalibration() {
+        var id = new JobVertexID();
+        var job = new JobID();
+        Instant decision = Instant.ofEpochSecond(80);
+        var snapshot = new CollectedMetrics();
+        snapshot.setCacheCostSamples(Map.of(id, List.of(sample(0, 10, 400))));
+        for (int scenario = 0; scenario < 4; scenario++) {
+            var recovery = RecoveryThroughput.predict(2, 1, 200000000, 69905066, 80L << 20,
+                    100, 90, 200, List.of()).orElseThrow();
+            recovery.setJobId(job.toString());
+            var summary = new ScalingSummary(2, 1, Map.of());
+            summary.setRecoveryThroughput(recovery);
+            var decisions = new TreeMap<>(Map.of(decision, summary));
+            var tracker = new ScalingTracking();
+            tracker.addScalingRecord(scenario == 0 ? decision.plusSeconds(1) : decision, new ScalingRecord());
+            if (scenario == 1) {
+                recovery.setRunningGenerationMillis(90000L);
+            }
+            var samples = new TreeMap<>(Map.of(Instant.ofEpochSecond(140), snapshot));
+            var collected = new CollectedMetricHistory(null, samples,
+                    scenario == 3 ? decision.plusSeconds(901) : Instant.ofEpochSecond(130));
+            var issued = new HashMap<JobVertexID, Double>();
+            assertTrue(JobAutoScalerImpl.updateRecoveryForecasts(collected, Map.of(id, decisions), tracker,
+                    scenario == 2 ? new JobID() : job, Duration.ofMinutes(15), issued));
+            assertTrue(recovery.isClosed());
+            assertNull(recovery.getStartSamples());
+            assertTrue(issued.isEmpty());
+        }
     }
 
     @Test
@@ -117,6 +163,21 @@ class RecoveryForecastTest {
         assertTrue(RecoveryThroughput.measuredRate(List.of(before), List.of(after), 5, 60).isEmpty());
         var forecast = RecoveryThroughput.predict(1, 1, 100, 200, 256, 100, 100, 100, List.of()).orElseThrow();
         assertFalse(forecast.matchesTarget(List.of(before)));
+        var balanced = RecoveryThroughput.predict(1, 2, 100, 139810132, 80L << 20,
+                100, 100, 100, List.of()).orElseThrow();
+        var left = sample(0, 10, 10);
+        var right = sample(1, 10, 10);
+        left.setCapacityBytes(left.getCapacityBytes() - 1);
+        right.setCapacityBytes(right.getCapacityBytes() + 1);
+        assertFalse(balanced.matchesTarget(List.of(left, right)));
+        balanced.remember(List.of(left, right), right.getObservedAtMillis());
+        right.setRecordsIn(9);
+        assertTrue(balanced.countersRegressed(List.of(left, right)));
+        right.setRecordsIn(10);
+        left.setObservedAtMillis(left.getObservedAtMillis() - 1);
+        assertTrue(balanced.countersRegressed(List.of(left, right)));
+        balanced.close();
+        assertNull(balanced.getLastRecords());
         assertEquals(0, forecast.update(0, 15));
         assertTrue(forecast.update(1, 15) < 2);
     }

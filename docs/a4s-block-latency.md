@@ -218,8 +218,14 @@ observations at least five seconds apart issue `A4S_RECOVERY_WALL` and update
 Each forecast covers the next minute. A 15-second prior weight diminishes with
 observed time and with disagreement between the prior and new measured throughput.
 The original decision forecast and the later forecast are separately timestamped.
-The first eligible 60–90 second observation is retained for subsequent comparable
-transitions. The ordinary one-minute rolling model continues on the new allocation.
+The first eligible 60–75 second observation and the actual interval duration are
+retained for subsequent comparable transitions within the same job. Each target
+subtask must show the expected native cache bytes. An intervening job or RUNNING
+generation, a superseded resize, or regressing counters closes the pending
+forecast. Requests still pending beyond the configured restart-tracking limit
+expire. Duplicate native observations do not issue another update. The target
+pressure indicator and the empirical low/high endpoints are also registered
+vertex gauges. The endpoints are absent in a cold-start history. The ordinary one-minute rolling model continues on the new allocation.
 
 Online service sizing aligns the short recent miss-rate curve to the native miss
 fraction in the fitted busy-cost window at the actual total resident cache bytes.

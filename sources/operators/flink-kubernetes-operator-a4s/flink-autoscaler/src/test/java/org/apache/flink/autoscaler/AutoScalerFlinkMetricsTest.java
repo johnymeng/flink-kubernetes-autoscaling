@@ -107,6 +107,27 @@ public class AutoScalerFlinkMetricsTest {
     }
 
     @Test
+    public void recoveryGaugeSurvivesRunningStateClearAndRegistersNewTopologyVertices() {
+        var rates = new HashMap<JobID, EvaluatedMetrics>();
+        metrics.registerScalingMetrics(List.of(jobVertexID), () -> rates.get(jobID));
+        var recovery = new HashMap<ScalingMetric, EvaluatedScalingMetric>();
+        recovery.put(ScalingMetric.A4S_RECOVERY_WALL_THROUGHPUT_FORECAST,
+                EvaluatedScalingMetric.of(1234));
+        recovery.put(ScalingMetric.A4S_TARGET_CACHE_PRESSURE_RISK, EvaluatedScalingMetric.of(1));
+        var old = new EvaluatedMetrics(Map.of(jobVertexID, recovery), Map.of());
+        rates.put(jobID, old);
+        assertEquals(1234.0, getCurrentMetricValue(ScalingMetric.A4S_RECOVERY_WALL_THROUGHPUT_FORECAST));
+        rates.clear();
+        assertEquals(Double.NaN, getCurrentMetricValue(ScalingMetric.A4S_RECOVERY_WALL_THROUGHPUT_FORECAST));
+        int before = collectedMetrics.size();
+        metrics.registerScalingMetrics(List.of(jobVertexID, new JobVertexID()), () -> rates.get(jobID));
+        org.junit.jupiter.api.Assertions.assertTrue(collectedMetrics.size() > before);
+        rates.put(jobID, old);
+        assertEquals(1.0, getCurrentMetricValue(ScalingMetric.A4S_TARGET_CACHE_PRESSURE_RISK));
+        assertEquals(Double.NaN, getCurrentMetricValue(ScalingMetric.A4S_TARGET_HISTORICAL_LOW));
+    }
+
+    @Test
     public void testMetricsCleanup() {
         var evaluatedMetrics = new EvaluatedMetrics(Map.of(jobVertexID, testMetrics()), Map.of());
         var lastEvaluatedMetrics = new HashMap<JobID, EvaluatedMetrics>();

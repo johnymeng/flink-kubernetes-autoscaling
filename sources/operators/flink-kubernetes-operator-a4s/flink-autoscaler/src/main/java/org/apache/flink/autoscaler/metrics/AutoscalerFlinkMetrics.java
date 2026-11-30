@@ -26,6 +26,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.List;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.Supplier;
@@ -49,7 +51,7 @@ public class AutoscalerFlinkMetrics {
 
     private final MetricGroup metricGroup;
 
-    private boolean scalingMetricsInitialized;
+    private final Set<JobVertexID> registeredVertices = new HashSet<>();
 
     public AutoscalerFlinkMetrics(MetricGroup metricGroup) {
         this.numScalings = metricGroup.counter("scalings");
@@ -72,17 +74,10 @@ public class AutoscalerFlinkMetrics {
 
     public void registerScalingMetrics(
             List<JobVertexID> jobVertices, Supplier<EvaluatedMetrics> metricsSupplier) {
-        if (scalingMetricsInitialized) {
-            // It is important that we only initialize these metrics once because the Flink API does
-            // not support registering counters / gauges multiple times.
-            // The metrics will be updated via the provided metricsSupplier.
-            return;
-        }
-        scalingMetricsInitialized = true;
-
-        LOG.info("Registering scaling metrics");
         for (JobVertexID jobVertexID : jobVertices) {
-
+            if (!registeredVertices.add(jobVertexID)) {
+                continue;
+            }
             MetricGroup jobVertexGroup =
                     metricGroup.addGroup(JOB_VERTEX_ID, jobVertexID.toHexString());
 
