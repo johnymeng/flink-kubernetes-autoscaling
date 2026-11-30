@@ -233,9 +233,11 @@ TEST(LRUCacheQuickMRCTest, AppendsCompleteMissBucket) {
 
   ASSERT_EQ(nullptr, cache->Lookup("x"));
   ASSERT_EQ(nullptr, cache->Lookup("y"));
-  ASSERT_EQ(std::vector<uint64_t>{2}, cache->GetQuickMRCStackDistanceHistogram());
+  ASSERT_EQ(std::vector<uint64_t>{2},
+            cache->GetQuickMRCStackDistanceHistogram());
   cache->ResetQuickMRCStats();
-  ASSERT_EQ(std::vector<uint64_t>{0}, cache->GetQuickMRCStackDistanceHistogram());
+  ASSERT_EQ(std::vector<uint64_t>{0},
+            cache->GetQuickMRCStackDistanceHistogram());
 }
 
 }  // namespace ROCKSDB_NAMESPACE
