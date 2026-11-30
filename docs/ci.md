@@ -49,7 +49,10 @@ The [suite inventory](../scripts/ci/test-suites.yaml) lists the minimum
 required tests. The runtime installs the matching SNAPSHOT artifacts,
 then executes selected tests. The operator runs its complete autoscaler
 unit suite and the selected operator modules. The report verifier requires
-every named suite to execute tests. The native job checks the three Google
+every named suite and selected method pattern to execute tests. The PR
+scheduler selection covers resource matching and applied profiles. The
+broader baseline includes an execution-graph test that can wait indefinitely
+for task submissions. The native job checks the three Google
 Test reports and loads JNI from the JAR under test. The stack verifies the
 native SHA-256 after transport, Maven install, and image packaging.
 

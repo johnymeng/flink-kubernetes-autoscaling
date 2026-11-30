@@ -23,8 +23,13 @@ cleanup() {
     kubectl get events -A > "$report/events.txt" || true
     kind export logs --name "$cluster" "$report/kind" >/dev/null || true
   fi
-  kind delete cluster --name "$cluster"
-  rm -rf "$work"
+  local cleanup_status=0
+  kind delete cluster --name "$cluster" || cleanup_status=1
+  # Flink's container UID owns checkpoint and output files under this mount.
+  docker run --rm --user 0:0 --entrypoint chown -v "$work/shared:/smoke" \
+    "$benchmark" -R "$(id -u):$(id -g)" /smoke || cleanup_status=1
+  rm -rf "$work" || cleanup_status=1
+  return "$cleanup_status"
 }
 trap cleanup EXIT
 
@@ -100,12 +105,12 @@ restored_after() {
 }
 
 output_matches() {
-  python3 scripts/ci/verify-smoke-output.py "$work/shared/output" "$1"
+  python3 scripts/ci/verify-smoke-output.py "$trial/output" "$1"
 }
 
 release_input() {
-  printf '%s\n' "$1" > "$work/shared/limit.new"
-  mv "$work/shared/limit.new" "$work/shared/limit"
+  printf '%s\n' "$1" > "$trial/limit.new"
+  mv "$trial/limit.new" "$trial/limit"
 }
 
 estimator_active() {
@@ -116,7 +121,8 @@ estimator_active() {
 for estimator in quickmrc shards; do
   name="a4s-$estimator"
   port_log="$report/$estimator-port-forward.txt"
-  rm -rf "$work/shared/output" "$work/shared/checkpoints"
+  trial="$work/shared/$estimator"
+  install -d -m 777 "$trial"
   release_input 32
   cat > "$work/deployment.yaml" <<MANIFEST
 apiVersion: flink.apache.org/v1beta1
@@ -139,7 +145,7 @@ spec:
     taskmanager.memory.network.max: "192m"
     state.backend: rocksdb
     state.backend.incremental: "true"
-    state.checkpoints.dir: file:///ci/shared/checkpoints/$name
+    state.checkpoints.dir: file:///ci/shared/$estimator/checkpoints
     state.backend.rocksdb.metrics.stack-distance-histogram: "true"
     state.backend.rocksdb.a4s.quick-mrc.enabled: "true"
     state.backend.rocksdb.a4s.mrc-estimator: "$estimator"
@@ -168,6 +174,7 @@ spec:
   job:
     jarURI: local:///ci/shared/stateful-smoke.jar
     entryClass: StatefulSmoke
+    args: [$estimator]
     parallelism: 1
     upgradeMode: stateless
 MANIFEST

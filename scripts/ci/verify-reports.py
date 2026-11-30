@@ -2,6 +2,7 @@
 """Read the suite inventory and fail when Maven did not execute its required tests."""
 
 import argparse
+from fnmatch import fnmatchcase
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -26,7 +27,7 @@ def main():
     missing = []
     for module, required in suites.items():
         reports = (args.root / module / "target/surefire-reports").glob("TEST-*.xml")
-        executed = set()
+        executed = {}
         for path in sorted(reports):
             report = ElementTree.parse(path).getroot()
             if any(
@@ -34,9 +35,24 @@ def main():
             ):
                 raise SystemExit(f"Failed tests in {path}")
             if int(report.get("tests", 0)) > int(report.get("skipped", 0)):
-                executed.add(report.attrib["name"].rsplit(".", 1)[-1])
+                suite = report.attrib["name"].rsplit(".", 1)[-1]
+                executed.setdefault(suite, set()).update(
+                    case.attrib["name"].split("(", 1)[0].split("[", 1)[0]
+                    for case in report.findall("testcase")
+                    if case.find("skipped") is None
+                )
         print(f"{module}: {len(executed)} suites with executed tests")
-        missing.extend(f"{module}/{test}" for test in required if test not in executed)
+        for selector in required:
+            suite, _, patterns = selector.partition("#")
+            methods = executed.get(suite, set())
+            if not methods or (
+                patterns
+                and not all(
+                    any(fnmatchcase(method, pattern) for method in methods)
+                    for pattern in patterns.split("+")
+                )
+            ):
+                missing.append(f"{module}/{selector}")
     if missing:
         raise SystemExit("Required suites did not execute:\n" + "\n".join(missing))
 

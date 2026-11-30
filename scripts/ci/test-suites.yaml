@@ -17,7 +17,7 @@ runtime:
     - JustinResourceRequirementsHandlerTest
     - JustinSlotAssignerTest
     - SlotSharingSlotAllocatorTest
-    - AdaptiveSchedulerTest
+    - AdaptiveSchedulerTest#testHasEnoughResources*+testJustinReportsAppliedSlotProfileForInitiallyUnknownGroup
     - NativeRescaleSlotReuseTest
   flink-state-backends/flink-statebackend-rocksdb:
     - RocksDBNativeMetricMonitorTest

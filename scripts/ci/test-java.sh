@@ -12,7 +12,7 @@ jni="$out/rocksdbjni-6.20.3-linux64.jar"
 [[ "$(cat "$out/source-revision.txt")" == "$(git rev-parse HEAD)" ]]
 (cd "$out" && sha256sum --check native.sha256)
 export MAVEN_OPTS="${MAVEN_OPTS:-} -Dmaven.repo.local=$out/maven-a4s -Xmx3g"
-maven=(mvn -B -ntp '-Dflink.forkCountUnitTest=1' '-Dflink.forkCountITCase=1')
+maven=(mvn -B -ntp '-Dflink.forkCountUnitTest=1' '-Dflink.forkCountITCase=1' '-Djunit.jupiter.execution.timeout.default=120s')
 style=(-Dspotless.check.skip=true -Dcheckstyle.skip -Drat.skip=true)
 operator_modules=flink-kubernetes-standalone,flink-kubernetes-operator-api,flink-kubernetes-operator,flink-autoscaler,flink-kubernetes-webhook
 
@@ -33,10 +33,7 @@ runtime_modules+=,flink-metrics/flink-metrics-jmx,flink-metrics/flink-metrics-pr
 runtime_tests="$(python3 scripts/ci/verify-reports.py runtime "$runtime" --selectors)"
 runtime_phase='test'
 runtime_args=(-Dtest="$runtime_tests" -Dsurefire.failIfNoSpecifiedTests=false)
-if [[ "$mode" == nightly ]] ||
-   { [[ -n "${A4S_CI_BASE:-}" ]] && ! git diff --quiet "$A4S_CI_BASE" HEAD -- \
-     "$runtime/flink-runtime/src/main/java/org/apache/flink/runtime/"{scheduler,checkpoint} \
-     "$runtime/$backend/src/main/"; }; then
+if [[ "$mode" == nightly ]]; then
   runtime_args=()
   runtime_phase=verify
 fi

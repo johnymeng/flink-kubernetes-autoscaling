@@ -20,16 +20,17 @@ import java.util.Collections;
 
 public final class StatefulSmoke {
     public static void main(String[] args) throws Exception {
+        String trial = "/ci/shared/" + args[0];
         StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
         env.setParallelism(1);
         env.setMaxParallelism(16);
         env.disableOperatorChaining();
         env.enableCheckpointing(2000);
-        env.addSource(new ControlledSource()).name("Input").uid("input")
+        env.addSource(new ControlledSource(trial + "/limit")).name("Input").uid("input")
                 .keyBy(value -> value % 8)
                 .process(new Count()).name("Keyed count").uid("count")
                 .sinkTo(FileSink.forRowFormat(
-                                new Path("file:///ci/shared/output"), new SimpleStringEncoder<String>("UTF-8"))
+                                new Path("file://" + trial + "/output"), new SimpleStringEncoder<String>("UTF-8"))
                         .withRollingPolicy(OnCheckpointRollingPolicy.build())
                         .build())
                 .name("Committed output").uid("output");
@@ -37,13 +38,18 @@ public final class StatefulSmoke {
     }
 
     public static final class ControlledSource implements SourceFunction<Integer>, CheckpointedFunction {
+        private final String limitFile;
         private volatile boolean running = true;
         private int next;
         private transient ListState<Integer> cursor;
 
+        ControlledSource(String limitFile) {
+            this.limitFile = limitFile;
+        }
+
         @Override
         public void run(SourceContext<Integer> context) throws Exception {
-            java.nio.file.Path limitPath = java.nio.file.Path.of("/ci/shared/limit");
+            java.nio.file.Path limitPath = java.nio.file.Path.of(limitFile);
             while (running) {
                 int limit = Integer.parseInt(Files.readString(limitPath).trim());
                 synchronized (context.getCheckpointLock()) {
