@@ -243,6 +243,9 @@ public enum ScalingMetric {
     /** One when a scale-up shrinks total native cache and leaves a sub-memtable write buffer per slot. */
     A4S_TARGET_CACHE_PRESSURE_RISK(false),
 
+    /** Availability of comparable recent logical state when a contraction carries cache pressure. */
+    A4S_TARGET_CONTRACTION_STATE_EVIDENCE(false),
+
     /** Completed matching local transitions available when this target forecast was issued. */
     A4S_TARGET_MATCHING_TRANSITIONS(false),
 
@@ -273,6 +276,7 @@ public enum ScalingMetric {
                     A4S_TARGET_WALL_THROUGHPUT_FORECAST,
                     A4S_RECOVERY_WALL_THROUGHPUT_FORECAST,
                     A4S_TARGET_CACHE_PRESSURE_RISK,
+                    A4S_TARGET_CONTRACTION_STATE_EVIDENCE,
                     A4S_TARGET_MATCHING_TRANSITIONS,
                     A4S_TARGET_HISTORICAL_LOW,
                     A4S_TARGET_HISTORICAL_HIGH,

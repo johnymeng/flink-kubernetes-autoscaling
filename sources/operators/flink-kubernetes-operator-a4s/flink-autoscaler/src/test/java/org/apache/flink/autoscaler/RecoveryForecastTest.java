@@ -129,6 +129,81 @@ class RecoveryForecastTest {
     }
 
     @Test
+    void pressureCorrectionRequiresVerifiedContractionStateAndChangesSmoothlyWithOldLoad() {
+        var fallback = coldContraction();
+        double original = fallback.getExpectedRate();
+        fallback.applyContractionPressure(4, 2000, 1000, 50, Double.NaN, Double.NaN, List.of());
+        assertEquals(original, fallback.getExpectedRate());
+        assertNull(fallback.getColdContractionMultiplier());
+
+        var healthy = coldContraction();
+        healthy.applyContractionPressure(4, 2000, 400, 50, 1, 0, List.of());
+        assertEquals(original, healthy.getExpectedRate());
+
+        var onset = coldContraction();
+        onset.applyContractionPressure(4, 2000, 401, 50, 0.9, 0, List.of());
+        assertTrue(onset.getExpectedRate() < original && onset.getExpectedRate() > original * 0.998);
+
+        var strong = coldContraction();
+        strong.applyContractionPressure(4, 2000, 1000, 50, 0.8, 0, List.of());
+        double expectedMultiplier = 1 - 0.6 * 0.8 * (1 - Math.sqrt(0.2));
+        assertEquals(original * expectedMultiplier, strong.getExpectedRate(), 1e-9);
+        assertEquals(10, strong.getCheckpointStateToWriteBufferRatio());
+        assertEquals(2.5, strong.getCheckpointStateToNativeRatio());
+
+        var retained = RecoveryThroughput.predict(1, 2, 1000, 1000, 600,
+                100, 100, 100, List.of()).orElseThrow();
+        retained.setShrinkingCacheBelowWriteBuffer(true);
+        retained.applyContractionPressure(4, 2000, 100_000, 50, 1, 100_000, List.of());
+        assertEquals(100, retained.getExpectedRate());
+
+        var growsPerSlot = RecoveryThroughput.predict(1, 2, 30L << 20, 71_652_692, 41L << 20,
+                100, 100, 300, List.of()).orElseThrow();
+        // A 41 MiB managed target can expand native cache per task. An old risk marker may
+        // be present in serialized history but the physical contraction guard still applies.
+        growsPerSlot.setShrinkingCacheBelowWriteBuffer(true);
+        growsPerSlot.applyContractionPressure(4, 2000, 1000L << 20, 14L << 20, 1, 100_000, List.of());
+        assertEquals(100 * Math.sqrt(2), growsPerSlot.getExpectedRate(), 1e-9);
+        assertNull(growsPerSlot.getColdContractionMultiplier());
+
+        var queued = coldContraction();
+        queued.applyContractionPressure(4, 2000, 1000, 50, Double.NaN, 6000, List.of());
+        assertEquals(original * (1 - 0.6 * 0.5 * (1 - Math.sqrt(0.2))), queued.getExpectedRate(), 1e-9);
+    }
+
+    @Test
+    void pressureHistoryCalibratesOnlyMatchingPressureAdjustedTransitions() {
+        var legacy = coldContraction();
+        legacy.setMeasuredFirstMinute(1000.0);
+        var adjusted = coldContraction();
+        adjusted.applyContractionPressure(4, 2000, 1000, 50, 0.8, 0, List.of(legacy));
+        assertEquals(0, adjusted.getMatchingTransitions());
+        double prior = adjusted.getExpectedRate();
+        adjusted.setMeasuredFirstMinute(prior * 0.8);
+
+        var repeated = coldContraction();
+        repeated.applyContractionPressure(7, 5000, 1000, 50, 0.8, 0, List.of(legacy, adjusted));
+        assertEquals(1, repeated.getMatchingTransitions());
+        assertEquals(prior * 0.9, repeated.getExpectedRate(), 1e-9);
+    }
+
+    @Test
+    void checkpointPressureEvidenceExpiresAfterTwoConfiguredIntervals() {
+        assertFalse(ScalingExecutor.recentPressureCheckpoint(null, 5000));
+        assertFalse(ScalingExecutor.recentPressureCheckpoint(Duration.ZERO, 5000));
+        assertFalse(ScalingExecutor.recentPressureCheckpoint(Duration.ofSeconds(90), -1));
+        assertTrue(ScalingExecutor.recentPressureCheckpoint(Duration.ofSeconds(90), 180_000));
+        assertFalse(ScalingExecutor.recentPressureCheckpoint(Duration.ofSeconds(90), 180_001));
+    }
+
+    private static RecoveryThroughput coldContraction() {
+        var forecast = RecoveryThroughput.predict(1, 2, 1000, 400, 240,
+                100, 100, 100, List.of()).orElseThrow();
+        forecast.setShrinkingCacheBelowWriteBuffer(true);
+        return forecast;
+    }
+
+    @Test
     void publishedFootprintIssuesBeforeRestoreAndUpdatesInsideStabilization() {
         var id = new JobVertexID();
         var metrics = new EnumMap<ScalingMetric, EvaluatedScalingMetric>(ScalingMetric.class);
@@ -347,6 +422,7 @@ class RecoveryForecastTest {
         ScalingExecutor.recordTargetMetrics(metrics, forecast);
         assertEquals(0, metrics.get(ScalingMetric.A4S_TARGET_MATCHING_TRANSITIONS).getCurrent());
         assertEquals(1, metrics.get(ScalingMetric.A4S_TARGET_CACHE_PRESSURE_RISK).getCurrent());
+        assertEquals(0, metrics.get(ScalingMetric.A4S_TARGET_CONTRACTION_STATE_EVIDENCE).getCurrent());
         var messages = new HashMap<String, String>();
         AutoScalerEventHandler<Integer, JobAutoScalerContext<Integer>> handler =
                 (ctx, type, reason, message, key, interval) -> messages.put(reason, message);
@@ -356,6 +432,7 @@ class RecoveryForecastTest {
         assertTrue(message.contains("22097 input records/s"));
         assertTrue(message.contains("Provisional"));
         assertTrue(message.contains("can be much lower"));
+        assertTrue(message.contains("Insufficient recent logical vertex state"));
         var mapper = new org.apache.flink.shaded.jackson2.com.fasterxml.jackson.databind.ObjectMapper();
         var stored = mapper.writeValueAsString(forecast);
         assertTrue(stored.contains("PROVISIONAL_UNSEEN_TRANSITION_WITH_CACHE_PRESSURE"));

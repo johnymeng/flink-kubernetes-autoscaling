@@ -37,6 +37,8 @@ import org.apache.flink.runtime.rest.messages.checkpoints.CheckpointStatistics.C
 import org.apache.flink.runtime.rest.messages.checkpoints.CheckpointingStatisticsHeaders;
 import org.apache.flink.runtime.rest.messages.checkpoints.CheckpointStatisticDetailsHeaders;
 import org.apache.flink.runtime.rest.messages.checkpoints.CheckpointIdPathParameter;
+import org.apache.flink.runtime.checkpoint.CheckpointStatsStatus;
+import org.apache.flink.streaming.api.environment.ExecutionCheckpointingOptions;
 import org.apache.flink.autoscaler.topology.JobTopology;
 import org.apache.flink.autoscaler.tuning.MemoryTuning;
 import org.apache.flink.autoscaler.utils.CalendarUtils;
@@ -211,9 +213,12 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
                             .anyMatch(metrics -> metrics.containsKey(A4S_OBSERVED_WALL_THROUGHPUT))
                                     ? readLatestCheckpoint(context) : Optional.<CompletedCheckpointStatistics>empty();
                     var work = replayWork(evaluatedMetrics, collectedMetrics, checkpoint, restartTime, now);
-                    forecastRecovery(conf, context.getJobID(), currentScalingConf, evaluatedMetrics,
+                    prepareRecoveryForecasts(conf, context.getJobID(), currentScalingConf, evaluatedMetrics,
                             scalingSummaries, scalingHistory, work, context.getResourceInstanceId().orElse(null));
-                    checkpoint.ifPresent(latest -> recordCheckpointPressure(context, scalingSummaries, latest));
+                    checkpoint.filter(latest -> decisionCheckpoint(latest, collectedMetrics, now))
+                            .ifPresent(latest -> recordCheckpointPressure(context, scalingSummaries,
+                                    scalingHistory, evaluatedMetrics, work, latest, now));
+                    publishRecoveryForecasts(conf, evaluatedMetrics, scalingSummaries);
                 }
             } else {
                 policy(context, currentScalingConf, conf);
@@ -266,10 +271,11 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
             Configuration conf, JobID jobId, ScalingConfigurations.ScalingConfiguration applied, EvaluatedMetrics evaluated,
             Map<JobVertexID, ScalingSummary> summaries,
             Map<JobVertexID, SortedMap<Instant, ScalingSummary>> history) {
-        forecastRecovery(conf, jobId, applied, evaluated, summaries, history, Map.of(), null);
+        prepareRecoveryForecasts(conf, jobId, applied, evaluated, summaries, history, Map.of(), null);
+        publishRecoveryForecasts(conf, evaluated, summaries);
     }
 
-    static void forecastRecovery(
+    private static void prepareRecoveryForecasts(
             Configuration conf, JobID jobId, ScalingConfigurations.ScalingConfiguration applied, EvaluatedMetrics evaluated,
             Map<JobVertexID, ScalingSummary> summaries,
             Map<JobVertexID, SortedMap<Instant, ScalingSummary>> history, Map<JobVertexID, ReplayWork> work,
@@ -306,15 +312,7 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
             if (catchUp != null && Double.isFinite(catchUp.getCurrent())) {
                 incoming += Math.max(0, catchUp.getCurrent());
             }
-            var previous = new ArrayList<RecoveryThroughput>();
-            history.getOrDefault(id, Collections.emptySortedMap()).values()
-                    .forEach(record -> {
-                        var transition = record.getRecoveryThroughput();
-                        if (transition != null && jobId.toString().equals(transition.getJobId())
-                                && Objects.equals(resourceInstanceId, transition.getResourceInstanceId())) {
-                            previous.add(transition);
-                        }
-                    });
+            var previous = previousRecoveries(history, id, jobId, resourceInstanceId);
             RecoveryThroughput.predict(oldP, newP, oldBytes, perSlotCache * newP, managedBytes,
                     observed.getCurrent(), wall.getCurrent(), incoming, previous, work.get(id)).ifPresent(forecast -> {
                 forecast.setJobId(jobId.toString());
@@ -328,32 +326,65 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
                         && writeBufferBytes < memtableBytes);
                 summaries.computeIfAbsent(id, key -> new ScalingSummary(oldP, newP, metrics))
                         .setRecoveryThroughput(forecast);
-                recordTargetMetrics(metrics, forecast);
-                LOG.info("A4S_TARGET_WALL vertex={} oldP={} newP={} managedBytesPerSlot={} "
-                                + "oldNativeBytes={} targetNativeBytes={} horizonSeconds=60 "
-                                + "horizonStart=firstAdvancingTargetRoster trailing={} currentWall={} "
-                                + "demandBound={} prior={} matches={} forecast={} observedMillis={} "
-                                + "writeBufferBytesPerSlot={} memtableBytes={} shrinkingCacheBelowWriteBuffer={} "
-                                + "historicalLow={} historicalHigh={} supportStatus={} "
-                                + "availableWorkRate={} productiveRate={}",
-                        id, oldP, newP, managedBytes, oldBytes, forecast.getTargetNativeBytes(),
-                        forecast.getTrailingRate(), wall.getCurrent(), forecast.getDemandBound(),
-                        forecast.getUncalibratedRate(), forecast.getMatchingTransitions(), forecast.getExpectedRate(),
-                        (long) metrics.getOrDefault(A4S_NATIVE_OBSERVED_MILLIS, EvaluatedScalingMetric.of(-1)).getCurrent(),
-                        writeBufferBytes, memtableBytes, forecast.isShrinkingCacheBelowWriteBuffer(),
-                        forecast.getHistoricalLowRate(), forecast.getHistoricalHighRate(), forecast.getSupportStatus(),
-                        forecast.getAvailableWorkRate(), forecast.getProductiveRate());
-                if (forecast.getReplayWork() != null) {
-                    var inputs = forecast.getReplayWork();
-                    LOG.info("A4S_TARGET_REPLAY_WORK vertex={} checkpoint={} checkpointTriggerMillis={} "
-                                    + "checkpointCounterBracketed={} offeredRate={} pendingRecords={} replayRecords={} "
-                                    + "oldBusyDuty={} restartSeconds={} availableWorkRate={} productiveRate={}",
-                            id, inputs.getCheckpointId(), inputs.getCheckpointTriggerMillis(),
-                            inputs.isCheckpointCounterBracketed(), inputs.getOfferedRate(), inputs.getPendingRecords(),
-                            inputs.getReplayRecords(), inputs.getOldBusyDuty(), inputs.getRestartSeconds(),
-                            forecast.getAvailableWorkRate(), forecast.getProductiveRate());
-                }
             });
+        });
+    }
+
+    private static List<RecoveryThroughput> previousRecoveries(
+            Map<JobVertexID, SortedMap<Instant, ScalingSummary>> history, JobVertexID id, JobID jobId,
+            @Nullable String resourceInstanceId) {
+        var previous = new ArrayList<RecoveryThroughput>();
+        history.getOrDefault(id, Collections.emptySortedMap()).values().forEach(record -> {
+            var transition = record.getRecoveryThroughput();
+            if (transition != null && jobId.toString().equals(transition.getJobId())
+                    && Objects.equals(resourceInstanceId, transition.getResourceInstanceId())) {
+                previous.add(transition);
+            }
+        });
+        return previous;
+    }
+
+    private static void publishRecoveryForecasts(Configuration conf, EvaluatedMetrics evaluated,
+            Map<JobVertexID, ScalingSummary> summaries) {
+        double writeBuffer = conf.getDouble("state.backend.rocksdb.memory.write-buffer-ratio", 0.5);
+        long memtableBytes = MemorySize.parse(conf.getString("state.backend.rocksdb.writebuffer.size", "64mb")).getBytes();
+        summaries.forEach((id, summary) -> {
+            var forecast = summary.getRecoveryThroughput();
+            if (forecast == null) {
+                return;
+            }
+            var metrics = evaluated.getVertexMetrics().get(id);
+            var wall = metrics.getOrDefault(A4S_UNCAPPED_CURRENT_WALL_THROUGHPUT_FORECAST,
+                    metrics.get(A4S_CURRENT_WALL_THROUGHPUT_FORECAST));
+            long managedBytes = forecast.getTargetManagedBytesPerSlot();
+            long writeBufferBytes = (long) (2 * managedBytes * writeBuffer / 3);
+            recordTargetMetrics(metrics, forecast);
+            LOG.info("A4S_TARGET_WALL vertex={} oldP={} newP={} managedBytesPerSlot={} "
+                            + "oldNativeBytes={} targetNativeBytes={} horizonSeconds=60 "
+                            + "horizonStart=firstAdvancingTargetRoster trailing={} currentWall={} "
+                            + "demandBound={} prior={} matches={} forecast={} observedMillis={} "
+                            + "writeBufferBytesPerSlot={} memtableBytes={} shrinkingCacheBelowWriteBuffer={} "
+                            + "historicalLow={} historicalHigh={} supportStatus={} "
+                            + "availableWorkRate={} productiveRate={} coldContractionBaseline={} coldContractionMultiplier={}",
+                    id, forecast.getOldParallelism(), forecast.getNewParallelism(), managedBytes,
+                    forecast.getOldNativeBytes(), forecast.getTargetNativeBytes(),
+                    forecast.getTrailingRate(), wall.getCurrent(), forecast.getDemandBound(),
+                    forecast.getUncalibratedRate(), forecast.getMatchingTransitions(), forecast.getExpectedRate(),
+                    (long) metrics.getOrDefault(A4S_NATIVE_OBSERVED_MILLIS, EvaluatedScalingMetric.of(-1)).getCurrent(),
+                    writeBufferBytes, memtableBytes, forecast.isShrinkingCacheBelowWriteBuffer(),
+                    forecast.getHistoricalLowRate(), forecast.getHistoricalHighRate(), forecast.getSupportStatus(),
+                    forecast.getAvailableWorkRate(), forecast.getProductiveRate(),
+                    forecast.getColdContractionBaseline(), forecast.getColdContractionMultiplier());
+            if (forecast.getReplayWork() != null) {
+                var inputs = forecast.getReplayWork();
+                LOG.info("A4S_TARGET_REPLAY_WORK vertex={} checkpoint={} checkpointTriggerMillis={} "
+                                + "checkpointCounterBracketed={} offeredRate={} pendingRecords={} replayRecords={} "
+                                + "oldBusyDuty={} restartSeconds={} availableWorkRate={} productiveRate={}",
+                        id, inputs.getCheckpointId(), inputs.getCheckpointTriggerMillis(),
+                        inputs.isCheckpointCounterBracketed(), inputs.getOfferedRate(), inputs.getPendingRecords(),
+                        inputs.getReplayRecords(), inputs.getOldBusyDuty(), inputs.getRestartSeconds(),
+                        forecast.getAvailableWorkRate(), forecast.getProductiveRate());
+            }
         });
     }
 
@@ -362,6 +393,10 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
         metrics.put(A4S_TARGET_MATCHING_TRANSITIONS, EvaluatedScalingMetric.of(forecast.getMatchingTransitions()));
         metrics.put(A4S_TARGET_CACHE_PRESSURE_RISK,
                 EvaluatedScalingMetric.of(forecast.isShrinkingCacheBelowWriteBuffer() ? 1 : 0));
+        if (forecast.isShrinkingCacheBelowWriteBuffer()) {
+            metrics.put(A4S_TARGET_CONTRACTION_STATE_EVIDENCE,
+                    EvaluatedScalingMetric.of(forecast.getCompletedCheckpointId() == null ? 0 : 1));
+        }
         if (forecast.getHistoricalLowRate() != null) {
             metrics.put(A4S_TARGET_HISTORICAL_LOW, EvaluatedScalingMetric.of(forecast.getHistoricalLowRate()));
             metrics.put(A4S_TARGET_HISTORICAL_HIGH, EvaluatedScalingMetric.of(forecast.getHistoricalHighRate()));
@@ -386,10 +421,7 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
     private static Map<JobVertexID, ReplayWork> replayWork(
             EvaluatedMetrics evaluated, @Nullable CollectedMetricHistory collected,
             Optional<CompletedCheckpointStatistics> latest, Duration restart, Instant decision) {
-        if (collected == null || latest.isEmpty() || latest.get().isDiscarded()
-                || latest.get().getTriggerTimestamp() < collected.getJobRunningTs().toEpochMilli()
-                || latest.get().getLatestAckTimestamp() < latest.get().getTriggerTimestamp()
-                || latest.get().getLatestAckTimestamp() > decision.toEpochMilli()) {
+        if (latest.isEmpty() || !decisionCheckpoint(latest.get(), collected, decision)) {
             return Map.of();
         }
         var checkpoint = latest.get();
@@ -421,8 +453,23 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
         return work;
     }
 
+    private static boolean decisionCheckpoint(CompletedCheckpointStatistics checkpoint,
+            @Nullable CollectedMetricHistory collected, Instant decision) {
+        return collected != null && !checkpoint.isDiscarded()
+                && checkpoint.getTriggerTimestamp() >= collected.getJobRunningTs().toEpochMilli()
+                && checkpoint.getLatestAckTimestamp() >= checkpoint.getTriggerTimestamp()
+                && checkpoint.getLatestAckTimestamp() <= decision.toEpochMilli();
+    }
+
+    @VisibleForTesting
+    static boolean recentPressureCheckpoint(@Nullable Duration interval, long ageMillis) {
+        return interval != null && !interval.isNegative() && !interval.isZero() && ageMillis >= 0
+                && Duration.ofMillis(ageMillis).dividedBy(2).compareTo(interval) <= 0;
+    }
+
     private void recordCheckpointPressure(Context context, Map<JobVertexID, ScalingSummary> summaries,
-            CompletedCheckpointStatistics latest) {
+            Map<JobVertexID, SortedMap<Instant, ScalingSummary>> history, EvaluatedMetrics evaluated,
+            Map<JobVertexID, ReplayWork> work, CompletedCheckpointStatistics latest, Instant decision) {
         var exposed = new HashMap<JobVertexID, RecoveryThroughput>();
         summaries.forEach((id, summary) -> {
             var forecast = summary.getRecoveryThroughput();
@@ -431,6 +478,11 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
             }
         });
         if (exposed.isEmpty()) {
+            return;
+        }
+        var configuredInterval = context.getConfiguration().get(ExecutionCheckpointingOptions.CHECKPOINTING_INTERVAL);
+        long checkpointAgeMillis = decision.toEpochMilli() - latest.getLatestAckTimestamp();
+        if (!recentPressureCheckpoint(configuredInterval, checkpointAgeMillis)) {
             return;
         }
         // The summary endpoint omits per-vertex state. Use only a checkpoint that has already
@@ -446,19 +498,38 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
             double writeBuffer = context.getConfiguration().getDouble("state.backend.rocksdb.memory.write-buffer-ratio", 0.5);
             exposed.forEach((id, forecast) -> {
                 var task = tasks.get(id);
-                if (task != null) {
+                if (task != null && task.getCheckpointId() == latest.getId()
+                        && task.getCheckpointStatus() == CheckpointStatsStatus.COMPLETED
+                        && task.getNumSubtasks() == forecast.getOldParallelism()
+                        && task.getNumAckSubtasks() == task.getNumSubtasks()
+                        && task.getLatestAckTimestamp() >= latest.getTriggerTimestamp()
+                        && task.getLatestAckTimestamp() <= decision.toEpochMilli()) {
                     long perSlot = (long) (2 * forecast.getTargetManagedBytesPerSlot() * writeBuffer / 3);
                     if (perSlot <= 0) {
                         return;
                     }
-                    double ratio = task.getStateSize() / ((double) perSlot * forecast.getNewParallelism());
-                    forecast.setCompletedCheckpointStateBytes(task.getStateSize());
-                    forecast.setCheckpointStateToWriteBufferRatio(ratio);
-                    LOG.info("A4S_TARGET_STATE_PRESSURE vertex={} checkpoint={} completedMillis={} "
+                    var metrics = evaluated.getVertexMetrics().get(id);
+                    var nativeWork = work.get(id);
+                    double duty = nativeWork == null
+                            ? metrics.getOrDefault(LOAD, EvaluatedScalingMetric.avg(Double.NaN)).getAverage()
+                            : nativeWork.getOldBusyDuty();
+                    double pending = metrics.getOrDefault(A4S_RECOVERY_PENDING_INPUT,
+                            EvaluatedScalingMetric.of(Double.NaN)).getCurrent();
+                    forecast.applyContractionPressure(latest.getId(), latest.getLatestAckTimestamp(),
+                            task.getStateSize(), perSlot, duty, pending,
+                            previousRecoveries(history, id, context.getJobID(), forecast.getResourceInstanceId()));
+                    LOG.info("A4S_TARGET_STATE_PRESSURE vertex={} checkpoint={} checkpointTriggerMillis={} "
+                                    + "completedMillis={} checkpointAgeMillis={} "
                                     + "vertexStateBytes={} vertexCheckpointMillis={} targetWriteBufferBytesPerSlot={} "
-                                    + "stateToTargetWriteBufferRatio={}",
-                            id, latest.getId(), latest.getLatestAckTimestamp(), task.getStateSize(),
-                            task.getDuration(), perSlot, ratio);
+                                    + "stateToTargetWriteBufferRatio={} stateToTargetNativeRatio={} oldBusyDuty={} oldDutyBasis={} "
+                                    + "oldPendingRecords={} coldContractionBaseline={} coldContractionMultiplier={}",
+                            id, latest.getId(), latest.getTriggerTimestamp(), latest.getLatestAckTimestamp(),
+                            checkpointAgeMillis, task.getStateSize(),
+                            task.getDuration(), perSlot, forecast.getCheckpointStateToWriteBufferRatio(),
+                            forecast.getCheckpointStateToNativeRatio(), forecast.getOldPressureDuty(),
+                            nativeWork == null ? "autoscalerLoad" : "sameAttemptNativeCounters",
+                            forecast.getOldPressurePendingRecords(), forecast.getColdContractionBaseline(),
+                            forecast.getColdContractionMultiplier());
                 }
             });
         } catch (InterruptedException interrupted) {

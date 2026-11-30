@@ -252,6 +252,26 @@ a remote checkpoint and P4 × 33 MiB achieved about 21,000/s after a local check
 The pre-resize rates were approximately 26,500/s and 17,200/s. The source mixes
 and builds also differed.
 
+A contraction can lower the decision-time point further when a completed
+checkpoint provides the vertex's logical state size for the current job
+generation. The checkpoint must cover all old subtasks, have finished before
+the decision, and be no more than two configured checkpoint intervals old.
+Once the state exceeds both target native cache and aggregate write-buffer
+bytes, the controller blends toward the geometric mean of aggregate and
+per-task cache retention. The blend weight is the share of logical state
+outside target cache times the greater of measured old busy duty and the
+share of queued work in one old-throughput minute plus that queue. This is
+a conservative first-minute prior under measured pressure. The original point
+remains when state or load evidence cannot support an adjustment. Future
+matching recoveries calibrate the pressure-adjusted prior separately. The
+decision event and logs report the checkpoint, original point and multiplier.
+Set `execution.checkpointing.interval` to enable the recency check and keep
+successful periodic checkpoints enabled. A pressure decision with no qualifying
+checkpoint records `A4S_TARGET_CONTRACTION_STATE_EVIDENCE=0` and says so in
+the Kubernetes event. RocksDB live-SST gauges describe physical files and may
+include reused file content after rescaling. A byte count without comparable
+vertex identity and file ownership is insufficient for this logical-state input.
+
 As the new attempts process records, two complete same-attempt native counter
 observations at least five seconds apart issue `A4S_RECOVERY_WALL` and update
 `A4S_RECOVERY_WALL_THROUGHPUT_FORECAST`, including during scheduling stabilization.

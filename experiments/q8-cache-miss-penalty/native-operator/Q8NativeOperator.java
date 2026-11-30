@@ -12,6 +12,7 @@ public final class Q8NativeOperator {
         entries.put("org.apache.flink.autoscaler.a4s.A4S", "variant.jar");
         entries.put("org.apache.flink.a4s.core.MissRateCurve", "telemetry.jar");
         entries.put("org.apache.flink.kubernetes.operator.autoscaler.AutoscalerFactory", "wiring.jar");
+        entries.put("org.apache.flink.kubernetes.operator.autoscaler.KubernetesJobAutoScalerContext", "wiring.jar");
         entries.put("org.apache.flink.kubernetes.operator.autoscaler.KubernetesScalingRealizer", "wiring.jar");
         entries.put("org.apache.flink.kubernetes.operator.service.NativeFlinkService", "wiring.jar");
         for (Map.Entry<String,String> row : entries.entrySet()) {

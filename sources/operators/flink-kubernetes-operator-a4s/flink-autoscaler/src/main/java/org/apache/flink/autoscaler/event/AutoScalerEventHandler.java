@@ -115,6 +115,18 @@ public interface AutoScalerEventHandler<KEY, Context extends JobAutoScalerContex
         if (forecast.isShrinkingCacheBelowWriteBuffer()) {
             support += " Aggregate native cache shrinks and the slot write-buffer budget falls below one RocksDB memtable."
                     + " Achieved throughput can be much lower.";
+            if (forecast.getCompletedCheckpointId() == null) {
+                support += " Insufficient recent logical vertex state for a contraction adjustment."
+                        + " The estimate remains provisional.";
+            }
+        }
+        if (forecast.getColdContractionMultiplier() != null) {
+            support += String.format(Locale.ROOT,
+                    " Completed checkpoint %d measured %.1f MiB of vertex state. "
+                            + "The aggregate-cache prior of %.0f records/s was reduced by a factor of %.3f "
+                            + "before any local recovery calibration.", forecast.getCompletedCheckpointId(),
+                    forecast.getCompletedCheckpointStateBytes() / (double) (1L << 20),
+                    forecast.getColdContractionBaseline(), forecast.getColdContractionMultiplier());
         }
         if (forecast.getReplayWork() != null) {
             var work = forecast.getReplayWork();

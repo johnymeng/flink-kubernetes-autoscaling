@@ -63,8 +63,15 @@ public class RecoveryThroughput {
     private Double historicalLowRate;
     private Double historicalHighRate;
     private boolean shrinkingCacheBelowWriteBuffer;
+    private Long completedCheckpointId;
+    private Long completedCheckpointMillis;
     private Long completedCheckpointStateBytes;
     private Double checkpointStateToWriteBufferRatio;
+    private Double checkpointStateToNativeRatio;
+    private Double oldPressureDuty;
+    private Double oldPressurePendingRecords;
+    private Double coldContractionBaseline;
+    private Double coldContractionMultiplier;
     private Double measuredFirstMinute;
     private boolean closed;
     private boolean targetMismatchReported;
@@ -122,29 +129,77 @@ public class RecoveryThroughput {
                 out.uncalibratedRate = Math.max(out.uncalibratedRate, Math.min(productive, available));
             }
         }
+        out.calibrate(history);
+        return Optional.of(out);
+    }
+
+    /** Adjust a severe contraction using decision-visible logical state and old load. */
+    public void applyContractionPressure(long checkpointId, long completedMillis, long stateBytes,
+            long targetWriteBufferBytesPerSlot, double duty, double pendingRecords,
+            List<RecoveryThroughput> history) {
+        if (!shrinkingCacheBelowWriteBuffer || targetNativeBytes <= 0 || oldNativeBytes <= targetNativeBytes
+                || targetWriteBufferBytesPerSlot <= 0 || stateBytes < 0 || coldContractionMultiplier != null) {
+            return;
+        }
+        completedCheckpointId = checkpointId;
+        completedCheckpointMillis = completedMillis;
+        completedCheckpointStateBytes = stateBytes;
+        double targetWbmBytes = (double) targetWriteBufferBytesPerSlot * newParallelism;
+        checkpointStateToWriteBufferRatio = stateBytes / targetWbmBytes;
+        checkpointStateToNativeRatio = (double) stateBytes / targetNativeBytes;
+        if (Double.isFinite(duty) && duty >= 0 && duty <= 1) {
+            oldPressureDuty = duty;
+        }
+        if (Double.isFinite(pendingRecords) && pendingRecords >= 0) {
+            oldPressurePendingRecords = pendingRecords;
+        }
+        if (stateBytes <= Math.max(targetNativeBytes, targetWbmBytes) || uncalibratedRate <= 0
+                || oldParallelism <= 0 || newParallelism <= oldParallelism) {
+            return;
+        }
+        double queuedShare = oldPressurePendingRecords == null || oldPressurePendingRecords == 0 ? 0
+                : oldPressurePendingRecords / (oldPressurePendingRecords + trailingRate * OnlineWallThroughput.FORECAST_SECONDS);
+        double pressure = Math.max(oldPressureDuty == null ? 0 : oldPressureDuty, queuedShare);
+        if (!(pressure > 0)) {
+            return;
+        }
+        // Per-task cache loss can expose more work to writes and compaction after repartitioning.
+        // The geometric midpoint of aggregate and per-task retention is a cold prior, blended
+        // with the original aggregate-only point by the measured state shortfall and load.
+        double perTaskRetention = ((double) targetNativeBytes / newParallelism) / ((double) oldNativeBytes / oldParallelism);
+        double uncoveredState = 1 - (double) targetNativeBytes / stateBytes;
+        coldContractionBaseline = uncalibratedRate;
+        coldContractionMultiplier = 1 - uncoveredState * pressure * (1 - Math.sqrt(perTaskRetention));
+        uncalibratedRate *= coldContractionMultiplier;
+        calibrate(history);
+    }
+
+    private void calibrate(List<RecoveryThroughput> history) {
         List<Double> ratios = new ArrayList<>();
         for (RecoveryThroughput previous : history) {
-            if (previous != null && previous.oldParallelism == oldP && previous.newParallelism == newP
-                    && previous.oldNativeBytes == oldBytes && previous.targetNativeBytes == targetBytes
-                    && previous.targetManagedBytesPerSlot == managedBytes
-                    && (previous.replayWork == null) == (out.replayWork == null)
+            if (previous != null && previous.oldParallelism == oldParallelism && previous.newParallelism == newParallelism
+                    && previous.oldNativeBytes == oldNativeBytes && previous.targetNativeBytes == targetNativeBytes
+                    && previous.targetManagedBytesPerSlot == targetManagedBytesPerSlot
+                    && (previous.replayWork == null) == (replayWork == null)
+                    && (previous.coldContractionMultiplier == null) == (coldContractionMultiplier == null)
                     && previous.uncalibratedRate > 0 && previous.measuredFirstMinute != null
                     && Double.isFinite(previous.measuredFirstMinute) && previous.measuredFirstMinute >= 0) {
                 ratios.add(previous.measuredFirstMinute / previous.uncalibratedRate);
             }
         }
-        out.matchingTransitions = ratios.size();
+        matchingTransitions = ratios.size();
+        historicalLowRate = null;
+        historicalHighRate = null;
         if (!ratios.isEmpty()) {
-            out.historicalLowRate = out.uncalibratedRate * Collections.min(ratios);
-            out.historicalHighRate = out.uncalibratedRate * Collections.max(ratios);
+            historicalLowRate = uncalibratedRate * Collections.min(ratios);
+            historicalHighRate = uncalibratedRate * Collections.max(ratios);
         }
         ratios.add(1.0);  // One neutral observation regularizes sparse transition history.
         Collections.sort(ratios);
         int middle = ratios.size() / 2;
         double ratio = (ratios.get(middle) + ratios.get((ratios.size() - 1) / 2)) / 2;
         // Repeated recoveries can process checkpoint replay in addition to newly offered work.
-        out.expectedRate = out.uncalibratedRate * ratio;
-        return Optional.of(out);
+        expectedRate = uncalibratedRate * ratio;
     }
 
     public static boolean observesInputLimitedWork(

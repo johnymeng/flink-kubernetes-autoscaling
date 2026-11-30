@@ -24,12 +24,18 @@ operator="$module/flink-kubernetes-operator/src/main/java"
 wiring="$operator/org/apache/flink/kubernetes/operator"
 # This recipe overlays the scaling code on a compatible packaged operator. Decline
 # a base with other operator changes that would be missing from this classpath.
-for path in "$module/flink-kubernetes-operator" "$module/flink-kubernetes-operator-api"; do
-    git -C "$repo" diff --quiet "$base_revision" "$revision" -- "$path" || {
-        echo "Operator modules differ at $path. Supply a base built from $revision." >&2
-        exit 1
-    }
-done
+operator_paths=("$module/flink-kubernetes-operator" "$module/flink-kubernetes-operator-api")
+instance_context="$wiring/autoscaler/KubernetesJobAutoScalerContext.java"
+# The application-instance binding is compiled into the wiring overlay. An old packaged
+# context is compatible only if that class still exists in both trees.
+if git -C "$repo" cat-file -e "$base_revision:$instance_context" \
+        && git -C "$repo" cat-file -e "$revision:$instance_context"; then
+    operator_paths+=(":(exclude)$instance_context")
+fi
+git -C "$repo" diff --quiet "$base_revision" "$revision" -- "${operator_paths[@]}" || {
+    echo "Operator sources differ outside the supported context overlay. Supply a base built from $revision." >&2
+    exit 1
+}
 git -C "$repo" archive "$revision" "$autoscaler" "$wiring/autoscaler" \
     "$wiring/reconciler/deployment/ApplicationReconciler.java" \
     "$wiring/service/AbstractFlinkService.java" "$wiring/service/NativeFlinkService.java" | tar -xf - -C "$tmp"

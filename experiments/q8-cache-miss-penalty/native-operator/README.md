@@ -14,7 +14,7 @@ The helper requires Bash 4+, a JDK with `javac --release 11`, Python 3 with PyYA
 - The shaded `flink-kubernetes-operator-1.11-SNAPSHOT-shaded.jar` from that image. The rendered pod hashes its own copy on startup. For example, use `docker create "$BASE_IMAGE"`, `docker cp` the JAR from the resulting container’s `/flink-kubernetes-operator/` directory, then remove the disposable container.
 - The Flink distribution library directory, matching operator compile dependencies and Lombok JAR, and the common `abi3-mrc-telemetry.jar` from the experiment build. See the [experiment build guide](../BUILD.md). Both arms use the same telemetry ABI so the online policy can deserialize Q8's runtime metrics.
 
-Run the following for each arm, supplying `REVISION` as a full commit and changing `ARM_NAMESPACE` and `OUT_DIR` between arms. Set `REPO` to the project checkout. Use the same base wherever the operator and operator API source trees match. The build checks this compatibility, archives the requested revision, and compiles the autoscaler and native operator wiring from its committed sources.
+Run the following for each arm, supplying `REVISION` as a full commit and changing `ARM_NAMESPACE` and `OUT_DIR` between arms. Set `REPO` to the project checkout. The build checks compatibility with the base operator and API before archiving the requested revision. The wiring overlay compiles `KubernetesJobAutoScalerContext` and supplies the application-instance binding needed to associate recovery episodes with the deployment UID. An existing base can differ in that file when both trees still contain it.
 
 ```bash
 HELPER="$REPO/experiments/q8-cache-miss-penalty/native-operator"
@@ -39,3 +39,5 @@ sha256sum "$OUT_DIR/variant.jar"
 ```
 
 Pass `--operator-deployment flink-kubernetes-operator`, `--operator-container flink-kubernetes-operator`, and `--operator-jar /opt/q8-operator/variant.jar`, together with the corresponding digest, revision and namespace, to the [Q8 runner](../QUICK.md). The Flink job and the operator run in the same namespace for this installation.
+
+For recovery-forecast comparisons, record the runtime image and its metric classes along with the controller revision. Use a fresh FlinkDeployment and checkpoint path in each arm. The deployed context must come from `wiring.jar`, and the autoscaler from `variant.jar`. Verify that the controller publishes `TargetThroughputForecast` for the requested footprint and that every scored `A4S_RECOVERY_WALL` entry identifies its `recoveryEpisode` and exact applied cache bytes. Keep the independent task counters and checkpoint completions used to score each horizon. The [throughput validation notes](../../../docs/a4s-online-throughput-validation.md) describe the required outcome windows.
