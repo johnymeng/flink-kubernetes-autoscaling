@@ -90,7 +90,7 @@ done
 {
   printf 'revision %s\n' "$sha"
   git submodule status --recursive
-  cat "$out"/{maven,compiler-default,jdk-native-default,native-flags-default}.txt "$out/native.sha256"
+  cat "$out"/{maven,compiler,jdk-native,native-flags}.txt "$out/native.sha256"
   (
     cd "$tmp"
     find runtime/lib benchmark/lib benchmark/examples/justin operator/app -name '*.jar' -print0 |

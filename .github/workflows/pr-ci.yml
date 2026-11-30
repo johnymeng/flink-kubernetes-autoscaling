@@ -46,14 +46,30 @@ jobs:
       - run: scripts/ci/test-tooling.sh
 
   native:
-    name: Native and JNI tests
+    name: C++ cache and tracer tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: scripts/ci/test-native.sh cpp "$RUNNER_TEMP/native"
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: a4s-cpp-tests-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native/
+          retention-days: 7
+
+  jni:
+    name: Build and test the matching JNI JAR
     runs-on: ubuntu-24.04
     timeout-minutes: 100
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - run: scripts/ci/test-native.sh default "$RUNNER_TEMP/native"
+      - run: scripts/ci/test-native.sh jni "$RUNNER_TEMP/native"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: a4s-native
@@ -64,7 +80,7 @@ jobs:
 
   stack:
     name: Test and package matching Flink and operator
-    needs: [native]
+    needs: [jni]
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
@@ -138,7 +154,7 @@ jobs:
   merge-gate:
     name: a4s-merge-gate
     if: ${{ always() }}
-    needs: [lint, tooling, native, stack, integration]
+    needs: [lint, tooling, native, jni, stack, integration]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
