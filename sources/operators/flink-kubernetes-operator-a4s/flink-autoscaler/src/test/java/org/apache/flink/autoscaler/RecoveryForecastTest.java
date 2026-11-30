@@ -136,7 +136,8 @@ class RecoveryForecastTest {
         metrics.put(ScalingMetric.TRUE_PROCESSING_RATE, EvaluatedScalingMetric.avg(26000));
         metrics.put(ScalingMetric.A4S_NATIVE_CACHE_BYTES, EvaluatedScalingMetric.of(139810133));
         metrics.put(ScalingMetric.A4S_OBSERVED_WALL_THROUGHPUT, EvaluatedScalingMetric.of(22000));
-        metrics.put(ScalingMetric.A4S_CURRENT_WALL_THROUGHPUT_FORECAST, EvaluatedScalingMetric.of(20000));
+        metrics.put(ScalingMetric.A4S_CURRENT_WALL_THROUGHPUT_FORECAST, EvaluatedScalingMetric.of(5000));
+        metrics.put(ScalingMetric.A4S_UNCAPPED_CURRENT_WALL_THROUGHPUT_FORECAST, EvaluatedScalingMetric.of(20000));
         metrics.put(ScalingMetric.TARGET_DATA_RATE, EvaluatedScalingMetric.avg(32000));
         var evaluated = new EvaluatedMetrics(Map.of(id, metrics), Map.of());
         var summary = new ScalingSummary(1, 2, metrics);

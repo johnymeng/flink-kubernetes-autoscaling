@@ -21,13 +21,16 @@ import org.apache.flink.a4s.core.MissRateCurve;
 import org.apache.flink.api.java.tuple.Tuple2;
 import org.apache.flink.autoscaler.a4s.A4S;
 import org.apache.flink.autoscaler.a4s.CacheCostSample;
+import org.apache.flink.autoscaler.a4s.SourceSupply;
 import org.apache.flink.autoscaler.config.AutoScalerOptions;
 import org.apache.flink.autoscaler.metrics.CollectedMetricHistory;
 import org.apache.flink.autoscaler.metrics.CollectedMetrics;
 import org.apache.flink.autoscaler.metrics.EvaluatedScalingMetric;
+import org.apache.flink.autoscaler.metrics.FlinkMetric;
 import org.apache.flink.autoscaler.metrics.MetricAggregator;
 import org.apache.flink.autoscaler.metrics.ScalingMetric;
 import org.apache.flink.autoscaler.topology.JobTopology;
+import org.apache.flink.autoscaler.topology.ShipStrategy;
 import org.apache.flink.autoscaler.topology.VertexInfo;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.runtime.jobgraph.JobVertexID;
@@ -180,6 +183,68 @@ public class ScalingMetricEvaluatorTest {
         var evaluated = evaluator.evaluate(new Configuration(), history, Duration.ZERO);
         assertTrue(evaluated.getMemoryParallelismCurves().isEmpty());
         assertTrue(evaluated.getVertexMetrics().containsKey(vertex));
+    }
+
+    @Test
+    void boundsThePublicWallPointWithoutChangingCapacityOrTheUnboundedDecisionInput() {
+        var vertex = new JobVertexID();
+        var topology = new JobTopology(new VertexInfo(vertex, Map.of(), 1, 24, null));
+        var snapshots = new TreeMap<Instant, CollectedMetrics>();
+        for (int elapsed = 0; elapsed <= 60; elapsed += 5) {
+            long millis = 100_000 + elapsed * 1000;
+            var sample = new CacheCostSample();
+            sample.setSubtask(0);
+            sample.setAttempt("same");
+            sample.setCacheId(987);
+            sample.setCapacityBytes(100L << 20);
+            sample.setRecordsIn(50_000L * elapsed);
+            sample.setObservedAtMillis(millis);
+            double count = 12_000.0 * elapsed;
+            var metrics = Map.of(ScalingMetric.NUM_RECORDS_IN, count, ScalingMetric.NUM_RECORDS_OUT, count,
+                    ScalingMetric.LAG, 0.0, ScalingMetric.LOAD, 0.5);
+            var collection = new CollectedMetrics(Map.of(vertex, metrics), Map.of());
+            collection.setCacheCostSamples(Map.of(vertex, List.of(sample)));
+            long[] counters = new long[]{(long) count};
+            collection.setSourceSupply(Map.of(vertex, new SourceSupply.Snapshot("same-job", 99_000,
+                    millis, millis, new String[]{"source", "target"}, counters, counters, counters, 0)));
+            snapshots.put(Instant.ofEpochMilli(millis), collection);
+        }
+        var history = new CollectedMetricHistory(topology, snapshots, Instant.ofEpochSecond(99));
+        var config = new Configuration().set(AutoScalerOptions.A4S_ONLINE_CACHE_COSTS_ENABLED, true);
+        var raw = evaluator.evaluate(config, history, Duration.ZERO).getVertexMetrics().get(vertex);
+        var capped = evaluator.evaluate(config, history, Duration.ZERO, Instant.ofEpochSecond(160))
+                .getVertexMetrics().get(vertex);
+        assertEquals(12_000, capped.get(ScalingMetric.A4S_CURRENT_WALL_THROUGHPUT_FORECAST).getCurrent());
+        assertEquals(50_000, capped.get(ScalingMetric.A4S_UNCAPPED_CURRENT_WALL_THROUGHPUT_FORECAST).getCurrent());
+        assertEquals(raw.get(ScalingMetric.TRUE_PROCESSING_RATE), capped.get(ScalingMetric.TRUE_PROCESSING_RATE));
+        assertEquals(raw.get(ScalingMetric.A4S_OBSERVED_WALL_THROUGHPUT),
+                capped.get(ScalingMetric.A4S_OBSERVED_WALL_THROUGHPUT));
+    }
+
+    @Test
+    void onlyMeasuresDirectSingleDeliveryInputsWithKnownPendingCounters() {
+        var source = new JobVertexID();
+        var target = new JobVertexID();
+        var names = Map.of(source, Map.of("Source__example.pendingRecords", FlinkMetric.PENDING_RECORDS));
+        var direct = new JobTopology(new VertexInfo(source, Map.of(), 2, 24),
+                new VertexInfo(target, Map.of(source, ShipStrategy.HASH), 2, 24));
+        var inputs = RestSourceSupplyMetrics.directSources(direct, target, names);
+        assertEquals(1, inputs.size());
+        assertEquals(2, inputs.get(0).getParallelism());
+        assertEquals("Source__example.numRecordsOut", inputs.get(0).getEmittedMetric());
+        assertTrue(RestSourceSupplyMetrics.directSources(direct, target, Map.of()).isEmpty());
+        assertTrue(RestSourceSupplyMetrics.directSources(direct, target, Map.of(source, Map.of(
+                "one.pendingRecords", FlinkMetric.PENDING_RECORDS,
+                "two.pendingRecords", FlinkMetric.PENDING_RECORDS))).isEmpty());
+
+        var broadcast = new JobTopology(new VertexInfo(source, Map.of(), 2, 24),
+                new VertexInfo(target, Map.of(source, ShipStrategy.BROADCAST), 2, 24));
+        assertTrue(RestSourceSupplyMetrics.directSources(broadcast, target, names).isEmpty());
+
+        var fanOut = new JobTopology(new VertexInfo(source, Map.of(), 2, 24),
+                new VertexInfo(target, Map.of(source, ShipStrategy.HASH), 2, 24),
+                new VertexInfo(new JobVertexID(), Map.of(source, ShipStrategy.HASH), 2, 24));
+        assertTrue(RestSourceSupplyMetrics.directSources(fanOut, target, names).isEmpty());
     }
 
     @Test

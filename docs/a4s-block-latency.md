@@ -281,6 +281,22 @@ indicator and historical scenario endpoints are also registered vertex gauges.
 The endpoints are absent in a cold-start history. The ordinary one-minute rolling
 model continues on the new allocation.
 
+As replay drains, the current and recovery wall forecasts can use a separate
+estimate of the work available in the next minute. This applies to vertices
+fed directly by single-delivery sources with a single destination. The controller
+checks each running source and target attempt, complete task record counters,
+and pending and emitted records from each source rank. Two adjacent intervals
+of 10–20 seconds infer new arrivals from changes in emitted plus pending
+records. The larger estimate and the remaining pending and in-flight work
+bound the next-minute point. The cap includes a timing allowance for the age
+of the latest observations. An incomplete, stale or inconsistent source view
+leaves the original wall point in effect. `A4S_AVAILABLE_INPUT_RATE` and
+`A4S_UNCAPPED_CURRENT_WALL_THROUGHPUT_FORECAST` expose the two inputs when
+qualified. The `A4S_CURRENT_WALL_INPUT_CAP` and `A4S_RECOVERY_INPUT_CAP` logs
+identify reductions and include their source observations. A new resize still
+uses the uncapped old wall rate, because it can create additional replay work.
+The service capacity model continues to control cache placement.
+
 Online service sizing aligns the short recent miss-rate curve to the native miss
 fraction in the fitted busy-cost window at the actual total resident cache bytes.
 It uses the change along this curve at candidate cache sizes. An out-of-domain

@@ -228,6 +228,12 @@ public enum ScalingMetric {
     /** Forecast for the next minute at the same allocation. */
     A4S_CURRENT_WALL_THROUGHPUT_FORECAST(false),
 
+    /** Current wall forecast before the finite source-work estimate is applied. */
+    A4S_UNCAPPED_CURRENT_WALL_THROUGHPUT_FORECAST(false),
+
+    /** Inferred supply to a direct-input vertex over the next minute. */
+    A4S_AVAILABLE_INPUT_RATE(false),
+
     /** Expected first restored minute at the requested P and managed memory. */
     A4S_TARGET_WALL_THROUGHPUT_FORECAST(false),
 
@@ -262,6 +268,8 @@ public enum ScalingMetric {
                     A4S_REQUIRED_PROCESSING_CAPACITY,
                     A4S_OBSERVED_WALL_THROUGHPUT,
                     A4S_CURRENT_WALL_THROUGHPUT_FORECAST,
+                    A4S_UNCAPPED_CURRENT_WALL_THROUGHPUT_FORECAST,
+                    A4S_AVAILABLE_INPUT_RATE,
                     A4S_TARGET_WALL_THROUGHPUT_FORECAST,
                     A4S_RECOVERY_WALL_THROUGHPUT_FORECAST,
                     A4S_TARGET_CACHE_PRESSURE_RISK,

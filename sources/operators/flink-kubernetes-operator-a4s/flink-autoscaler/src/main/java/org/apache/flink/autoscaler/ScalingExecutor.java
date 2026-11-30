@@ -277,7 +277,9 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
         evaluated.getVertexMetrics().forEach((id, metrics) -> {
             var profile = applied.getScaling().get(id);
             var observed = metrics.get(A4S_OBSERVED_WALL_THROUGHPUT);
-            var wall = metrics.get(A4S_CURRENT_WALL_THROUGHPUT_FORECAST);
+            // A stable allocation's finite queue does not include replay or downtime for a new resize.
+            var wall = metrics.getOrDefault(A4S_UNCAPPED_CURRENT_WALL_THROUGHPUT_FORECAST,
+                    metrics.get(A4S_CURRENT_WALL_THROUGHPUT_FORECAST));
             var nativeBytes = metrics.get(A4S_NATIVE_CACHE_BYTES);
             if (profile == null || observed == null || wall == null || nativeBytes == null) {
                 return;

@@ -17,6 +17,8 @@
 
 package org.apache.flink.autoscaler;
 
+import org.apache.flink.autoscaler.a4s.SourceSupply;
+
 import org.apache.flink.annotation.VisibleForTesting;
 import org.apache.flink.api.common.JobID;
 import org.apache.flink.api.common.JobStatus;
@@ -167,6 +169,13 @@ public abstract class ScalingMetricCollector<KEY, Context extends JobAutoScalerC
                         conf);
 
         scalingMetrics.setCacheCostSamples(cacheCostSamples);
+        if (cacheCostSamples != null && !cacheCostSamples.isEmpty()) {
+            var supply = querySourceSupply(ctx, topology, filteredVertexMetricNames, cacheCostSamples,
+                    jobRunningTs, clock);
+            if (!supply.isEmpty()) {
+                scalingMetrics.setSourceSupply(supply);
+            }
+        }
 
         // Add scaling metrics to history if they were computed successfully
         metricHistory.put(now, scalingMetrics);
@@ -195,6 +204,13 @@ public abstract class ScalingMetricCollector<KEY, Context extends JobAutoScalerC
 
     protected abstract Map<FlinkMetric, AggregatedMetric> queryTmMetrics(Context ctx)
             throws Exception;
+
+    /** Optional attempt-bound work measurements for supported direct-input vertices. */
+    protected Map<JobVertexID, SourceSupply.Snapshot> querySourceSupply(
+            Context ctx, JobTopology topology, Map<JobVertexID, Map<String, FlinkMetric>> metricNames,
+            Map<JobVertexID, List<CacheCostSample>> cacheSamples, Instant running, Clock clock) {
+        return Map.of();
+    }
 
     protected Duration getMetricWindowSize(Configuration conf) {
         return conf.get(AutoScalerOptions.METRICS_WINDOW);

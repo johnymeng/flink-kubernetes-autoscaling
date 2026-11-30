@@ -17,6 +17,8 @@
 
 package org.apache.flink.autoscaler;
 
+import org.apache.flink.autoscaler.a4s.SourceSupply;
+
 import org.apache.flink.annotation.VisibleForTesting;
 import org.apache.flink.autoscaler.config.AutoScalerOptions;
 import org.apache.flink.autoscaler.metrics.CollectedMetricHistory;
@@ -67,6 +69,11 @@ public class ScalingMetricEvaluator {
 
     public EvaluatedMetrics evaluate(
             Configuration conf, CollectedMetricHistory collectedMetrics, Duration restartTime) {
+        return evaluate(conf, collectedMetrics, restartTime, null);
+    }
+
+    EvaluatedMetrics evaluate(Configuration conf, CollectedMetricHistory collectedMetrics,
+            Duration restartTime, Instant issue) {
         LOG.debug("Restart time used in metrics evaluation: {}", restartTime);
         var scalingOutput = new HashMap<JobVertexID, Map<ScalingMetric, EvaluatedScalingMetric>>();
         var memoryParallelismCurves = new HashMap<JobVertexID, MemoryParallelismCurve>();
@@ -109,14 +116,16 @@ public class ScalingMetricEvaluator {
                             at -> vertexMetrics.put(A4S_NATIVE_OBSERVED_MILLIS, EvaluatedScalingMetric.of(at)));
                 }
                 forecastWallThroughput(metricsHistory, vertex, parallelism).ifPresent(estimate -> {
+                    double point = boundCurrentWallForecast(vertexMetrics, metricsHistory, vertex, issue,
+                            estimate.getForecastRecordsPerSecond());
                     vertexMetrics.put(A4S_OBSERVED_WALL_THROUGHPUT,
                             EvaluatedScalingMetric.of(estimate.getObservedRecordsPerSecond()));
                     vertexMetrics.put(A4S_CURRENT_WALL_THROUGHPUT_FORECAST,
-                            EvaluatedScalingMetric.of(estimate.getForecastRecordsPerSecond()));
+                            EvaluatedScalingMetric.of(point));
                     LOG.info("A4S wall throughput for {}: parallelism={}, horizonSeconds={}, "
                                     + "observedRecordsPerSecond={}, forecastRecordsPerSecond={}",
                             vertex, parallelism, OnlineWallThroughput.FORECAST_SECONDS,
-                            estimate.getObservedRecordsPerSecond(), estimate.getForecastRecordsPerSecond());
+                            estimate.getObservedRecordsPerSecond(), point);
                 });
                 if (!vertexMetrics.containsKey(A4S_CURRENT_WALL_THROUGHPUT_FORECAST)) {
                     for (var previous : metricsHistory.tailMap(metricsHistory.lastKey().minusSeconds(60)).values()) {
@@ -125,7 +134,8 @@ public class ScalingMetricEvaluator {
                         if (shortRate.isPresent()) {
                             var rate = EvaluatedScalingMetric.of(shortRate.get());
                             vertexMetrics.put(A4S_OBSERVED_WALL_THROUGHPUT, rate);
-                            vertexMetrics.put(A4S_CURRENT_WALL_THROUGHPUT_FORECAST, rate);
+                            double point = boundCurrentWallForecast(vertexMetrics, metricsHistory, vertex, issue, shortRate.get());
+                            vertexMetrics.put(A4S_CURRENT_WALL_THROUGHPUT_FORECAST, EvaluatedScalingMetric.of(point));
                             break;
                         }
                     }
@@ -207,6 +217,26 @@ public class ScalingMetricEvaluator {
                 globalMetrics, 
                 memoryParallelismCurves, 
                 collectedMissRateCurves);
+    }
+
+    private static double boundCurrentWallForecast(Map<ScalingMetric, EvaluatedScalingMetric> metrics,
+            SortedMap<Instant, CollectedMetrics> history, JobVertexID vertex, Instant issue, double point) {
+        var supply = SourceSupply.estimate(history, vertex, issue);
+        if (supply.isEmpty()) {
+            return point;
+        }
+        var evidence = supply.get();
+        metrics.put(A4S_UNCAPPED_CURRENT_WALL_THROUGHPUT_FORECAST, EvaluatedScalingMetric.of(point));
+        metrics.put(A4S_AVAILABLE_INPUT_RATE, EvaluatedScalingMetric.of(evidence.getAvailableRate()));
+        double bounded = Math.min(point, evidence.getAvailableRate());
+        if (bounded < point) {
+            LOG.info("A4S_CURRENT_WALL_INPUT_CAP vertex={} forecast={} uncappedForecast={} availableInputRate={} "
+                            + "arrivalRate={} pendingRecords={} inFlightRecords={} sampledMillis={} dataAgeMillis={}",
+                    vertex, bounded, point, evidence.getAvailableRate(), evidence.getArrivalRate(),
+                    evidence.getPendingRecords(), evidence.getInFlightRecords(), evidence.getSampledMillis(),
+                    evidence.getDataAgeMillis());
+        }
+        return bounded;
     }
 
     private static MemoryParallelismCurve requireFeasibleCurve(

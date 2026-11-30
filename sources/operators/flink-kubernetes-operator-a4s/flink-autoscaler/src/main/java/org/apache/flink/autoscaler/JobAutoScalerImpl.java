@@ -17,6 +17,8 @@
 
 package org.apache.flink.autoscaler;
 
+import org.apache.flink.autoscaler.a4s.SourceSupply;
+
 import org.apache.flink.annotation.VisibleForTesting;
 import org.apache.flink.api.common.JobStatus;
 import org.apache.flink.autoscaler.config.AutoScalerOptions;
@@ -225,6 +227,15 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
             Map<JobVertexID, SortedMap<Instant, ScalingSummary>> scalingHistory, ScalingTracking tracking,
             JobID jobId, String resourceInstanceId, Duration maximumPendingAge, Duration stabilizationInterval,
             Map<JobVertexID, Double> issued) {
+        return updateRecoveryForecasts(collected, scalingHistory, tracking, jobId, resourceInstanceId,
+                maximumPendingAge, stabilizationInterval, issued, null);
+    }
+
+    static boolean updateRecoveryForecasts(
+            CollectedMetricHistory collected,
+            Map<JobVertexID, SortedMap<Instant, ScalingSummary>> scalingHistory, ScalingTracking tracking,
+            JobID jobId, String resourceInstanceId, Duration maximumPendingAge, Duration stabilizationInterval,
+            Map<JobVertexID, Double> issued, Instant issueTime) {
         var history = collected.getStabilizationHistory() != null
                 ? collected.getStabilizationHistory() : collected.getMetricHistory();
         if (history.isEmpty()) {
@@ -342,16 +353,29 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
             boolean finished = forecast.captureFirstMinute(samples, elapsed);
             forecast.remember(samples, lastObserved);
             changed = true;
-            double updated = forecast.update(measured.get(), elapsed);
+            double uncapped = forecast.update(measured.get(), elapsed);
+            var supply = SourceSupply.estimate(history, item.getKey(), issueTime);
+            double updated = Math.min(uncapped, supply.map(SourceSupply.Estimate::getAvailableRate)
+                    .orElse(Double.POSITIVE_INFINITY));
             issued.put(item.getKey(), updated);
             LOG.info("A4S_RECOVERY_WALL vertex={} decision={} newP={} managedBytesPerSlot={} "
                             + "nativeBytes={} observedMillis={} elapsedSeconds={} horizonSeconds=60 "
                             + "prior={} observed={} forecast={} targetSupportStatus={} "
-                            + "basis=observedTargetCountersAndPrior recoveryEpisode={} runningGenerationMillis={}",
+                            + "basis=observedTargetCountersAndPrior recoveryEpisode={} runningGenerationMillis={} "
+                            + "uncappedForecast={} availableInputRate={}",
                     item.getKey(), decision, forecast.getNewParallelism(), forecast.getTargetManagedBytesPerSlot(),
                     forecast.getTargetNativeBytes(), lastObserved, elapsed,
                     forecast.getExpectedRate(), measured.get(), updated, forecast.getSupportStatus(),
-                    forecast.getRecoveryEpisode(), forecast.getRunningGenerationMillis());
+                    forecast.getRecoveryEpisode(), forecast.getRunningGenerationMillis(), uncapped,
+                    supply.map(SourceSupply.Estimate::getAvailableRate).orElse(null));
+            if (updated < uncapped) {
+                var evidence = supply.orElseThrow();
+                LOG.info("A4S_RECOVERY_INPUT_CAP vertex={} decision={} recoveryEpisode={} arrivalRate={} "
+                                + "pendingRecords={} inFlightRecords={} sampledMillis={} dataAgeMillis={}",
+                        item.getKey(), decision, forecast.getRecoveryEpisode(), evidence.getArrivalRate(),
+                        evidence.getPendingRecords(), evidence.getInFlightRecords(), evidence.getSampledMillis(),
+                        evidence.getDataAgeMillis());
+            }
             if (finished) {
                 forecast.close();
             }
@@ -412,7 +436,7 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
                 && updateRecoveryForecasts(collectedMetrics, scalingHistory, scalingTracking, ctx.getJobID(),
                         ctx.getResourceInstanceId().orElse(null),
                         ctx.getConfiguration().get(AutoScalerOptions.TRACKED_RESTART_TIME_LIMIT),
-                        ctx.getConfiguration().get(AutoScalerOptions.STABILIZATION_INTERVAL), issuedRecovery)) {
+                        ctx.getConfiguration().get(AutoScalerOptions.STABILIZATION_INTERVAL), issuedRecovery, now)) {
             stateStore.storeScalingHistory(ctx, scalingHistory);
         }
 
@@ -437,7 +461,7 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
         // Scaling tracking data contains previous restart times that are taken into account
         var restartTime = scalingTracking.getMaxRestartTimeOrDefault(ctx.getConfiguration());
         var evaluatedMetrics =
-                evaluator.evaluate(ctx.getConfiguration(), collectedMetrics, restartTime);
+                evaluator.evaluate(ctx.getConfiguration(), collectedMetrics, restartTime, now);
         LOG.debug("Evaluated metrics: {}", evaluatedMetrics);
         publishRecoveryMetrics(evaluatedMetrics, issuedRecovery, scalingHistory);
         lastEvaluatedMetrics.put(ctx.getJobKey(), evaluatedMetrics);

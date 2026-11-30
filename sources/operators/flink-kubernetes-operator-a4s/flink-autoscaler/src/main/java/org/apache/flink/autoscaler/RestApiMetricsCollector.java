@@ -19,6 +19,9 @@ package org.apache.flink.autoscaler;
 
 import org.apache.flink.api.common.JobID;
 import org.apache.flink.a4s.core.MissRateCurve;
+import org.apache.flink.autoscaler.a4s.CacheCostSample;
+import org.apache.flink.autoscaler.a4s.SourceSupply;
+import org.apache.flink.autoscaler.topology.JobTopology;
 import org.apache.flink.autoscaler.utils.a4s.A4SAggregatedMetricsResponseBody;
 import org.apache.flink.autoscaler.utils.a4s.A4SAggregatedVertexMetricsHeaders;
 import org.apache.flink.autoscaler.metrics.FlinkMetric;
@@ -49,6 +52,8 @@ import org.slf4j.LoggerFactory;
 import java.util.List;
 import java.util.Map;
 import java.util.Collection;
+import java.time.Clock;
+import java.time.Instant;
 import java.util.stream.Collectors;
 
 import static org.apache.flink.autoscaler.metrics.FlinkMetric.HEAP_MEMORY_MAX;
@@ -83,6 +88,13 @@ public class RestApiMetricsCollector<KEY, Context extends JobAutoScalerContext<K
                         Collectors.toMap(
                                 Map.Entry::getKey,
                                 e -> queryAggregatedVertexMetrics(ctx, e.getKey(), e.getValue())));
+    }
+
+    @Override
+    protected Map<JobVertexID, SourceSupply.Snapshot> querySourceSupply(
+            Context ctx, JobTopology topology, Map<JobVertexID, Map<String, FlinkMetric>> metricNames,
+            Map<JobVertexID, List<CacheCostSample>> cacheSamples, Instant running, Clock clock) {
+        return RestSourceSupplyMetrics.query(ctx, topology, metricNames, cacheSamples, running, clock);
     }
 
     @Override
