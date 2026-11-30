@@ -221,11 +221,13 @@ public class ScalingMetricEvaluator {
 
     private static double boundCurrentWallForecast(Map<ScalingMetric, EvaluatedScalingMetric> metrics,
             SortedMap<Instant, CollectedMetrics> history, JobVertexID vertex, Instant issue, double point) {
-        var supply = SourceSupply.estimate(history, vertex, issue);
-        if (supply.isEmpty()) {
+        var supply = SourceSupply.assess(history, vertex, issue);
+        if (supply.getEstimate().isEmpty()) {
+            LOG.debug("A4S_CURRENT_WALL_INPUT_ABSTAIN vertex={} issue={} reason={}",
+                    vertex, issue, supply.getStatus());
             return point;
         }
-        var evidence = supply.get();
+        var evidence = supply.getEstimate().orElseThrow();
         metrics.put(A4S_UNCAPPED_CURRENT_WALL_THROUGHPUT_FORECAST, EvaluatedScalingMetric.of(point));
         metrics.put(A4S_AVAILABLE_INPUT_RATE, EvaluatedScalingMetric.of(evidence.getAvailableRate()));
         double bounded = Math.min(point, evidence.getAvailableRate());

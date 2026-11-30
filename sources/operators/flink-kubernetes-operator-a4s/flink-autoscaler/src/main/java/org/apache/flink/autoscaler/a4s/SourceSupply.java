@@ -38,6 +38,7 @@ public final class SourceSupply {
     private static final long MAX_SAMPLE_AGE_MILLIS = 8_000;
     private static final long MIN_INTERVAL_MILLIS = 10_000;
     private static final long MAX_INTERVAL_MILLIS = 20_000;
+    private static final long MAX_METER_SKEW_RECORDS = 1;
 
     private SourceSupply() {}
 
@@ -66,33 +67,70 @@ public final class SourceSupply {
         long dataAgeMillis;
     }
 
-    /** Each retained input must have been fully available at issuance. */
+    public enum Status {
+        ELIGIBLE,
+        MISSING_SAMPLE,
+        SAMPLE_AFTER_ISSUE,
+        INVALID_SAMPLE,
+        STALE_SAMPLE,
+        ROSTER_CHANGED,
+        SAMPLE_CLOCK_GAP,
+        COUNTER_RESET,
+        INSUFFICIENT_ACCOUNTING_WINDOWS,
+        NEGATIVE_ARRIVALS,
+        EDGE_RECORD_EXPANSION
+    }
+
+    @Value
+    public static class Assessment {
+        Status status;
+        Optional<Estimate> estimate;
+    }
+
     public static Optional<Estimate> estimate(List<Snapshot> observations, long issueMillis) {
+        return assess(observations, issueMillis).getEstimate();
+    }
+
+    /** Each retained input must have been fully available at issuance. */
+    public static Assessment assess(List<Snapshot> observations, long issueMillis) {
         if (observations.isEmpty()) {
-            return Optional.empty();
+            return unavailable(Status.MISSING_SAMPLE);
         }
         var newest = observations.get(observations.size() - 1);
-        if (!valid(newest, issueMillis) || issueMillis - newest.sampledMillis > MAX_SAMPLE_AGE_MILLIS) {
-            return Optional.empty();
+        var latestStatus = validity(newest, issueMillis);
+        if (latestStatus != Status.ELIGIBLE) {
+            return unavailable(latestStatus);
+        }
+        if (issueMillis - newest.sampledMillis > MAX_SAMPLE_AGE_MILLIS) {
+            return unavailable(Status.STALE_SAMPLE);
         }
         var stable = new ArrayList<Snapshot>();
         stable.add(newest);
+        var boundary = Status.INSUFFICIENT_ACCOUNTING_WINDOWS;
         for (int i = observations.size() - 2; i >= 0; i--) {
             var sample = observations.get(i);
-            if (!continues(sample, stable.get(stable.size() - 1), issueMillis)
-                    || newest.sampledMillis - sample.sampledMillis > 2 * MAX_INTERVAL_MILLIS) {
+            var continuity = continuity(sample, stable.get(stable.size() - 1), issueMillis);
+            if (continuity != Status.ELIGIBLE) {
+                boundary = continuity;
+                break;
+            }
+            if (newest.sampledMillis - sample.sampledMillis > 2 * MAX_INTERVAL_MILLIS) {
                 break;
             }
             stable.add(sample);
         }
         for (int n = 1; n < stable.size(); n++) {
             var middle = stable.get(n);
-            if (!validInterval(middle, newest)) {
+            var recent = accounting(middle, newest);
+            if (recent != Status.ELIGIBLE) {
+                boundary = accountingFailure(boundary, recent);
                 continue;
             }
             for (int m = n + 1; m < stable.size(); m++) {
                 var oldest = stable.get(m);
-                if (!validInterval(oldest, middle)) {
+                var earlier = accounting(oldest, middle);
+                if (earlier != Status.ELIGIBLE) {
+                    boundary = accountingFailure(boundary, earlier);
                     continue;
                 }
                 double arrival = Math.max(arrivalRate(oldest, middle), arrivalRate(middle, newest));
@@ -105,28 +143,47 @@ public final class SourceSupply {
                 double limit = arrival + (newest.pendingRecords + inFlight + arrival * age / 1000)
                         / OnlineWallThroughput.FORECAST_SECONDS;
                 if (Double.isFinite(limit)) {
-                    return Optional.of(new Estimate(limit, arrival, newest.pendingRecords, inFlight,
-                            newest.sampledMillis, age));
+                    return new Assessment(Status.ELIGIBLE, Optional.of(new Estimate(
+                            limit, arrival, newest.pendingRecords, inFlight, newest.sampledMillis, age)));
                 }
             }
         }
-        return Optional.empty();
+        return unavailable(boundary);
     }
 
     public static Optional<Estimate> estimate(SortedMap<Instant, CollectedMetrics> history,
             JobVertexID vertex, Instant issue) {
+        return assess(history, vertex, issue).getEstimate();
+    }
+
+    public static Assessment assess(SortedMap<Instant, CollectedMetrics> history,
+            JobVertexID vertex, Instant issue) {
         if (issue == null) {
-            return Optional.empty();
+            return unavailable(Status.MISSING_SAMPLE);
         }
         var observations = history.tailMap(issue.minusMillis(2 * MAX_INTERVAL_MILLIS + MAX_SAMPLE_AGE_MILLIS))
                 .values().stream().map(CollectedMetrics::getSourceSupply)
                 .map(supply -> supply == null ? null : supply.get(vertex)).collect(Collectors.toList());
-        return estimate(observations, issue.toEpochMilli());
+        return assess(observations, issue.toEpochMilli());
     }
 
-    private static boolean valid(Snapshot sample, long issueMillis) {
-        return sample != null && sample.jobId != null && sample.sampledMillis >= sample.runningGenerationMillis
-                && sample.sampledMillis <= sample.availableMillis && sample.availableMillis <= issueMillis
+    private static Assessment unavailable(Status status) {
+        return new Assessment(status, Optional.empty());
+    }
+
+    private static Status accountingFailure(Status boundary, Status interval) {
+        return interval == Status.INSUFFICIENT_ACCOUNTING_WINDOWS ? boundary : interval;
+    }
+
+    private static Status validity(Snapshot sample, long issueMillis) {
+        if (sample == null) {
+            return Status.MISSING_SAMPLE;
+        }
+        if (sample.availableMillis > issueMillis) {
+            return Status.SAMPLE_AFTER_ISSUE;
+        }
+        boolean valid = sample.jobId != null && sample.sampledMillis >= sample.runningGenerationMillis
+                && sample.sampledMillis <= sample.availableMillis
                 && sample.roster != null && sample.sourceRecords != null && sample.emittedRecords != null
                 && sample.receivedRecords != null && sample.sourceRecords.length == sample.emittedRecords.length
                 && sample.sourceRecords.length > 0 && sample.receivedRecords.length > 0
@@ -135,17 +192,30 @@ public final class SourceSupply {
                 && Arrays.stream(sample.emittedRecords).allMatch(n -> n >= 0)
                 && Arrays.stream(sample.receivedRecords).allMatch(n -> n >= 0)
                 && Double.isFinite(sample.pendingRecords) && sample.pendingRecords >= 0;
+        return valid ? Status.ELIGIBLE : Status.INVALID_SAMPLE;
     }
 
-    private static boolean continues(Snapshot before, Snapshot after, long issueMillis) {
-        return valid(before, issueMillis) && before.jobId.equals(after.jobId)
-                && before.runningGenerationMillis == after.runningGenerationMillis
-                && Arrays.equals(before.roster, after.roster)
-                && after.sampledMillis - before.sampledMillis > 0
-                && after.sampledMillis - before.sampledMillis <= MAX_SAMPLE_AGE_MILLIS
-                && monotone(before.sourceRecords, after.sourceRecords)
-                && monotone(before.emittedRecords, after.emittedRecords)
-                && monotone(before.receivedRecords, after.receivedRecords);
+    private static Status continuity(Snapshot before, Snapshot after, long issueMillis) {
+        var valid = validity(before, issueMillis);
+        if (valid != Status.ELIGIBLE) {
+            return valid;
+        }
+        if (!before.jobId.equals(after.jobId) || before.runningGenerationMillis != after.runningGenerationMillis
+                || !Arrays.equals(before.roster, after.roster)) {
+            return Status.ROSTER_CHANGED;
+        }
+        // Reconciliation may take longer than latest-sample freshness. A pair can still
+        // account for the whole interval as long as its length fits an accounting window.
+        long elapsed = after.sampledMillis - before.sampledMillis;
+        if (elapsed <= 0 || elapsed > MAX_INTERVAL_MILLIS) {
+            return Status.SAMPLE_CLOCK_GAP;
+        }
+        if (!monotone(before.sourceRecords, after.sourceRecords)
+                || !monotone(before.emittedRecords, after.emittedRecords)
+                || !monotone(before.receivedRecords, after.receivedRecords)) {
+            return Status.COUNTER_RESET;
+        }
+        return Status.ELIGIBLE;
     }
 
     private static boolean monotone(long[] before, long[] after) {
@@ -160,26 +230,34 @@ public final class SourceSupply {
         return true;
     }
 
-    private static boolean validInterval(Snapshot before, Snapshot after) {
+    private static Status accounting(Snapshot before, Snapshot after) {
         long elapsed = after.sampledMillis - before.sampledMillis;
-        if (elapsed < MIN_INTERVAL_MILLIS || elapsed > MAX_INTERVAL_MILLIS || arrivalRate(before, after) < 0) {
-            return false;
+        if (elapsed < MIN_INTERVAL_MILLIS || elapsed > MAX_INTERVAL_MILLIS) {
+            return Status.INSUFFICIENT_ACCOUNTING_WINDOWS;
         }
-        // The source operator that reports pending work must account for all records emitted
-        // onto the edge. A chained mapping that expands the stream invalidates the bound.
+        if (arrivalRate(before, after) < 0) {
+            return Status.NEGATIVE_ARRIVALS;
+        }
+        // The source counter and task-edge counter are read independently. Allow one
+        // record crossing that observation boundary, and include it in the work bound.
+        // Larger excess is insufficient evidence for a non-expanding chain.
         for (int i = 0; i < before.emittedRecords.length; i++) {
             long emitted = after.emittedRecords[i] - before.emittedRecords[i];
             long source = after.sourceRecords[i] - before.sourceRecords[i];
-            if (emitted > source) {
-                return false;
+            if (emitted - source > MAX_METER_SKEW_RECORDS) {
+                return Status.EDGE_RECORD_EXPANSION;
             }
         }
-        return true;
+        return Status.ELIGIBLE;
     }
 
     private static double arrivalRate(Snapshot before, Snapshot after) {
-        return (sum(after.sourceRecords) - sum(before.sourceRecords)
-                        + after.pendingRecords - before.pendingRecords)
+        double produced = 0;
+        for (int i = 0; i < before.emittedRecords.length; i++) {
+            produced += Math.max(after.sourceRecords[i] - before.sourceRecords[i],
+                    after.emittedRecords[i] - before.emittedRecords[i]);
+        }
+        return (produced + after.pendingRecords - before.pendingRecords)
                 * 1000 / (after.sampledMillis - before.sampledMillis);
     }
 

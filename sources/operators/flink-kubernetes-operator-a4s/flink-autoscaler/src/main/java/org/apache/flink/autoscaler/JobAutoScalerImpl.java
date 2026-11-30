@@ -354,7 +354,8 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
             forecast.remember(samples, lastObserved);
             changed = true;
             double uncapped = forecast.update(measured.get(), elapsed);
-            var supply = SourceSupply.estimate(history, item.getKey(), issueTime);
+            var assessment = SourceSupply.assess(history, item.getKey(), issueTime);
+            var supply = assessment.getEstimate();
             double updated = Math.min(uncapped, supply.map(SourceSupply.Estimate::getAvailableRate)
                     .orElse(Double.POSITIVE_INFINITY));
             issued.put(item.getKey(), updated);
@@ -362,12 +363,12 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
                             + "nativeBytes={} observedMillis={} elapsedSeconds={} horizonSeconds=60 "
                             + "prior={} observed={} forecast={} targetSupportStatus={} "
                             + "basis=observedTargetCountersAndPrior recoveryEpisode={} runningGenerationMillis={} "
-                            + "uncappedForecast={} availableInputRate={}",
+                            + "uncappedForecast={} availableInputRate={} inputSupplyStatus={}",
                     item.getKey(), decision, forecast.getNewParallelism(), forecast.getTargetManagedBytesPerSlot(),
                     forecast.getTargetNativeBytes(), lastObserved, elapsed,
                     forecast.getExpectedRate(), measured.get(), updated, forecast.getSupportStatus(),
                     forecast.getRecoveryEpisode(), forecast.getRunningGenerationMillis(), uncapped,
-                    supply.map(SourceSupply.Estimate::getAvailableRate).orElse(null));
+                    supply.map(SourceSupply.Estimate::getAvailableRate).orElse(null), assessment.getStatus());
             if (updated < uncapped) {
                 var evidence = supply.orElseThrow();
                 LOG.info("A4S_RECOVERY_INPUT_CAP vertex={} decision={} recoveryEpisode={} arrivalRate={} "

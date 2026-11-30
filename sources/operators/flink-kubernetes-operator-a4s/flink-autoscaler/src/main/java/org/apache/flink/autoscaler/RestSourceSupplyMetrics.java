@@ -70,7 +70,11 @@ final class RestSourceSupplyMetrics {
         var plans = new HashMap<JobVertexID, List<SourceInput>>();
         for (var target : nativeSamples.keySet()) {
             var inputs = directSources(topology, target, metricNames);
-            if (!inputs.isEmpty() && nativeSamples.get(target).size() == topology.get(target).getParallelism()) {
+            if (inputs.isEmpty()) {
+                LOG.debug("A4S_SOURCE_SAMPLE_SKIP vertex={} reason=UNVERIFIED_DIRECT_SOURCE_MAPPING", target);
+            } else if (nativeSamples.get(target).size() != topology.get(target).getParallelism()) {
+                LOG.debug("A4S_SOURCE_SAMPLE_SKIP vertex={} reason=INCOMPLETE_NATIVE_ROSTER", target);
+            } else {
                 plans.put(target, inputs);
             }
         }
@@ -95,6 +99,7 @@ final class RestSourceSupplyMetrics {
                     .get(POLL_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
             long responded = clock.millis();
             if (responded < started || responded - started > 3_000) {
+                LOG.debug("A4S_SOURCE_SAMPLE_SKIP reason=UNRELIABLE_QUERY_CLOCK");
                 return Map.of();
             }
             var output = new HashMap<JobVertexID, SourceSupply.Snapshot>();
@@ -109,7 +114,7 @@ final class RestSourceSupplyMetrics {
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
         } catch (Exception unavailable) {
-            LOG.debug("Source supply at the forecast origin unavailable", unavailable);
+            LOG.debug("A4S_SOURCE_SAMPLE_SKIP reason=REST_QUERY_FAILED", unavailable);
         }
         return Map.of();
     }
@@ -172,6 +177,7 @@ final class RestSourceSupplyMetrics {
             long started, long responded) {
         var targets = taskRoster(details.get(vertex).join(), nativeSamples.size(), started);
         if (targets.isEmpty()) {
+            LOG.debug("A4S_SOURCE_SAMPLE_SKIP vertex={} reason=TARGET_ROSTER_UNAVAILABLE", vertex);
             return null;
         }
         int sourceTasks = inputs.stream().mapToInt(SourceInput::getParallelism).sum();
@@ -184,6 +190,8 @@ final class RestSourceSupplyMetrics {
         for (var input : inputs) {
             var tasks = taskRoster(details.get(input.id).join(), input.parallelism, started);
             if (tasks.isEmpty()) {
+                LOG.debug("A4S_SOURCE_SAMPLE_SKIP vertex={} source={} reason=SOURCE_ROSTER_UNAVAILABLE",
+                        vertex, input.id);
                 return null;
             }
             for (var task : tasks) {
@@ -194,6 +202,8 @@ final class RestSourceSupplyMetrics {
                 if (!io.isRecordsWrittenComplete() || !Double.isFinite(backlog) || backlog < 0
                         || !Double.isFinite(sourceCounter) || sourceCounter < 0 || sourceCounter >= Long.MAX_VALUE
                         || sourceCounter != Math.floor(sourceCounter)) {
+                    LOG.debug("A4S_SOURCE_SAMPLE_SKIP vertex={} source={} rank={} reason=SOURCE_COUNTER_UNAVAILABLE",
+                            vertex, input.id, task.getSubtaskIndex());
                     return null;
                 }
                 roster[offset] = identity(input.id, task);
@@ -210,6 +220,7 @@ final class RestSourceSupplyMetrics {
             String suffix = "_" + vertex.toHexString() + "_" + i + "_" + task.getAttempt();
             if (!io.isRecordsReadComplete() || nativeSample == null || nativeSample.getAttempt() == null
                     || !nativeSample.getAttempt().endsWith(suffix) || nativeSample.getObservedAtMillis() < task.getStartTime()) {
+                LOG.debug("A4S_SOURCE_SAMPLE_SKIP vertex={} rank={} reason=TARGET_ATTEMPT_UNVERIFIED", vertex, i);
                 return null;
             }
             roster[offset + i] = identity(vertex, task);
