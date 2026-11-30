@@ -216,27 +216,26 @@ TEST_F(LRUCacheTest, QuickMRCHistogramTracksHitsAndGhostHits) {
   std::vector<uint64_t> histogram = QuickMRCHistogram();
   ASSERT_FALSE(histogram.empty());
   uint64_t total = 0;
-  for (size_t i = 0; i + 1 < histogram.size(); ++i) {
-    total += histogram[i];
+  for (uint64_t hits : histogram) {
+    total += hits;
   }
-  ASSERT_GE(total, 2U);
+  ASSERT_EQ(2U, total);
   ResetQuickMRCStats();
-  std::vector<uint64_t> reset_hist = QuickMRCHistogram();
-  ASSERT_EQ(1U, reset_hist.size());
-  ASSERT_EQ(0U, reset_hist.back());
+  ASSERT_TRUE(QuickMRCHistogram().empty());
 }
 
-TEST_F(LRUCacheTest, QuickMRCAppendsCompleteMissBucket) {
-  NewCache(3);
-  Insert("a");
-  Insert("b");
+TEST(LRUCacheQuickMRCTest, AppendsCompleteMissBucket) {
+  LRUCacheOptions options;
+  options.capacity = 3;
+  options.num_shard_bits = 0;
+  options.quick_mrc_enabled = true;
+  const auto cache = NewLRUCache(options);
 
-  ASSERT_FALSE(Lookup("x"));
-  ASSERT_FALSE(Lookup("y"));
-
-  std::vector<uint64_t> histogram = QuickMRCHistogram();
-  ASSERT_FALSE(histogram.empty());
-  ASSERT_EQ(2U, histogram.back());
+  ASSERT_EQ(nullptr, cache->Lookup("x"));
+  ASSERT_EQ(nullptr, cache->Lookup("y"));
+  ASSERT_EQ(std::vector<uint64_t>{2}, cache->GetQuickMRCStackDistanceHistogram());
+  cache->ResetQuickMRCStats();
+  ASSERT_EQ(std::vector<uint64_t>{0}, cache->GetQuickMRCStackDistanceHistogram());
 }
 
 }  // namespace ROCKSDB_NAMESPACE
