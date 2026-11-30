@@ -349,6 +349,13 @@ public abstract class ScalingMetricCollector<KEY, Context extends JobAutoScalerC
 
                     if (jobTopology.isSource(jobVertexID)) {
                         ScalingMetrics.computeLagMetrics(vertexFlinkMetrics, vertexScalingMetrics);
+                        var pending = vertexFlinkMetrics.get(FlinkMetric.PENDING_RECORDS);
+                        if (conf.get(AutoScalerOptions.A4S_ONLINE_CACHE_COSTS_ENABLED) && pending != null) {
+                            Double count = pending.getSum();
+                            if (count != null && Double.isFinite(count) && count >= 0) {
+                                vertexScalingMetrics.put(ScalingMetric.A4S_RECOVERY_PENDING_INPUT, count);
+                            }
+                        }
                     }
 
                     ScalingMetrics.computeLoadMetrics(

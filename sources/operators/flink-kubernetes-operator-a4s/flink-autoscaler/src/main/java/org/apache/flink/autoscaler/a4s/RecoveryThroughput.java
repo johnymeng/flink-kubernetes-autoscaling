@@ -19,6 +19,7 @@ package org.apache.flink.autoscaler.a4s;
 
 import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.annotation.JsonProperty;
 
+import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
@@ -32,6 +33,9 @@ import java.util.Optional;
 @Data
 @NoArgsConstructor
 public class RecoveryThroughput {
+    private static final double INPUT_RATE_TOLERANCE = 0.05;
+    private static final double EMPTY_QUEUE_SECONDS = 5;
+
     private String jobId;
     private Long runningGenerationMillis;
     private Long lastObservationMillis;
@@ -49,6 +53,9 @@ public class RecoveryThroughput {
     private double demandBound;
     private double uncalibratedRate;
     private double expectedRate;
+    private ReplayWork replayWork;
+    private Double availableWorkRate;
+    private Double productiveRate;
     private int matchingTransitions;
     private Double historicalLowRate;
     private Double historicalHighRate;
@@ -63,6 +70,12 @@ public class RecoveryThroughput {
     public static Optional<RecoveryThroughput> predict(
             int oldP, int newP, long oldBytes, long targetBytes, long managedBytes,
             double trailing, double wall, double demand, List<RecoveryThroughput> history) {
+        return predict(oldP, newP, oldBytes, targetBytes, managedBytes, trailing, wall, demand, history, null);
+    }
+
+    public static Optional<RecoveryThroughput> predict(
+            int oldP, int newP, long oldBytes, long targetBytes, long managedBytes,
+            double trailing, double wall, double demand, List<RecoveryThroughput> history, ReplayWork work) {
         if (oldP <= 0 || newP <= 0 || oldBytes <= 0 || targetBytes <= 0 || managedBytes <= 0
                 || !Double.isFinite(wall) || wall < 0 || !Double.isFinite(trailing) || trailing < 0) {
             return Optional.empty();
@@ -82,11 +95,31 @@ public class RecoveryThroughput {
         double demandBound = Double.isFinite(demand) && demand >= 0 ? Math.max(wall, demand) : wall;
         out.demandBound = demandBound;
         out.uncalibratedRate = Math.min(out.uncalibratedRate, demandBound);
+        if (newP > oldP && oldBytes - targetBytes < newP && work != null
+                && observesInputLimitedWork(trailing, wall, work.offeredRate, work.pendingRecords, work.oldBusyDuty)
+                && Double.isFinite(work.replayRecords) && work.replayRecords >= 0
+                && Double.isFinite(work.restartSeconds) && work.restartSeconds >= 0) {
+            // Credit only the observed idle fraction of the spare busy service, discounted by
+            // per-task cache retention. Aggregate cache and task growth still bound transfer.
+            double perTaskRetention = Math.min(1, (double) targetBytes / newP / ((double) oldBytes / oldP));
+            double idle = 1 - work.oldBusyDuty;
+            double spare = trailing / work.oldBusyDuty - trailing;
+            double productive = (wall + spare * idle * perTaskRetention) * Math.sqrt(resources);
+            double available = work.offeredRate + (work.pendingRecords + work.replayRecords
+                    + work.offeredRate * work.restartSeconds) / OnlineWallThroughput.FORECAST_SECONDS;
+            if (Double.isFinite(productive) && Double.isFinite(available)) {
+                out.replayWork = work;
+                out.productiveRate = productive;
+                out.availableWorkRate = available;
+                out.uncalibratedRate = Math.max(out.uncalibratedRate, Math.min(productive, available));
+            }
+        }
         List<Double> ratios = new ArrayList<>();
         for (RecoveryThroughput previous : history) {
             if (previous != null && previous.oldParallelism == oldP && previous.newParallelism == newP
                     && previous.oldNativeBytes == oldBytes && previous.targetNativeBytes == targetBytes
                     && previous.targetManagedBytesPerSlot == managedBytes
+                    && (previous.replayWork == null) == (out.replayWork == null)
                     && previous.uncalibratedRate > 0 && previous.measuredFirstMinute != null
                     && Double.isFinite(previous.measuredFirstMinute) && previous.measuredFirstMinute >= 0) {
                 ratios.add(previous.measuredFirstMinute / previous.uncalibratedRate);
@@ -104,6 +137,103 @@ public class RecoveryThroughput {
         // Repeated recoveries can process checkpoint replay in addition to newly offered work.
         out.expectedRate = out.uncalibratedRate * ratio;
         return Optional.of(out);
+    }
+
+    public static boolean observesInputLimitedWork(
+            double trailing, double wall, double incoming, double backlog, double duty) {
+        return Double.isFinite(trailing) && trailing > 0 && Double.isFinite(wall)
+                && Double.isFinite(incoming) && incoming > 0
+                && Double.isFinite(backlog) && backlog >= 0 && backlog <= incoming * EMPTY_QUEUE_SECONDS
+                && Double.isFinite(duty) && duty > 0 && duty < 1
+                && Math.abs(trailing - incoming) <= incoming * INPUT_RATE_TOLERANCE
+                && wall >= trailing * (1 - INPUT_RATE_TOLERANCE);
+    }
+
+    /** Work at the decision origin, in vertex input records and records per second. */
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class ReplayWork {
+        private double offeredRate;
+        private double pendingRecords;
+        private double replayRecords;
+        private double restartSeconds;
+        private double oldBusyDuty;
+        private long checkpointId;
+        private long checkpointTriggerMillis;
+        private boolean checkpointCounterBracketed;
+
+        /** Recover the old vertex's replay debt and measured duty from one stable roster. */
+        public static Optional<ReplayWork> from(
+                List<List<CacheCostSample>> snapshots, double offered, double pending, double restartSeconds,
+                long checkpointId, long checkpointMillis) {
+            if (snapshots.isEmpty()) {
+                return Optional.empty();
+            }
+            var current = snapshots.get(snapshots.size() - 1);
+            double busyDuty = 0;
+            double replayRecords = 0;
+            boolean allBracketed = true;
+            for (int task = 0; task < current.size(); task++) {
+                var end = current.get(task);
+                if (!OnlineCacheCost.sameAllocation(end, end, task)
+                        || end.getObservedAtMillis() <= checkpointMillis || end.getRecordsIn() < 0) {
+                    return Optional.empty();
+                }
+                CacheCostSample start = null;
+                CacheCostSample after = end;
+                Double checkpointCount = null;
+                for (int i = snapshots.size() - 2; i >= 0; i--) {
+                    var row = snapshots.get(i);
+                    if (row == null || row.size() != current.size()) {
+                        break;
+                    }
+                    var before = row.get(task);
+                    if (!OnlineCacheCost.sameAllocation(end, before, task)
+                            || before.getObservedAtMillis() <= 0 || before.getRecordsIn() < 0
+                            || before.getObservedAtMillis() > after.getObservedAtMillis()
+                            || before.getRecordsIn() > after.getRecordsIn()) {
+                        break;
+                    }
+                    long span = end.getObservedAtMillis() - before.getObservedAtMillis();
+                    if (span >= 60_000 && span <= 120_000) {
+                        start = before;
+                    }
+                    long interval = after.getObservedAtMillis() - before.getObservedAtMillis();
+                    if (before.getObservedAtMillis() == checkpointMillis) {
+                        checkpointCount = (double) before.getRecordsIn();
+                    } else if (before.getObservedAtMillis() < checkpointMillis
+                            && checkpointMillis <= after.getObservedAtMillis() && interval <= 15_000) {
+                        double fraction = (double) (checkpointMillis - before.getObservedAtMillis()) / interval;
+                        checkpointCount = before.getRecordsIn() + (after.getRecordsIn() - before.getRecordsIn()) * fraction;
+                    }
+                    after = before;
+                }
+                if (start == null) {
+                    return Optional.empty();
+                }
+                long elapsed = end.getObservedAtMillis() - start.getObservedAtMillis();
+                double duty = (end.getBusyMillis() - start.getBusyMillis()) / elapsed;
+                if (!Double.isFinite(duty) || duty < 0 || duty > 1) {
+                    return Optional.empty();
+                }
+                busyDuty += duty / current.size();
+                if (checkpointCount == null) {
+                    allBracketed = false;
+                    // Fall back to the recent same-task rate, capped by this attempt's total.
+                    double recentRatePerMillis = (double) (end.getRecordsIn() - start.getRecordsIn()) / elapsed;
+                    double unobserved = Math.max(0, after.getObservedAtMillis() - checkpointMillis) * recentRatePerMillis;
+                    replayRecords += checkpointMillis < after.getObservedAtMillis()
+                            ? end.getRecordsIn() - after.getRecordsIn() + Math.min(after.getRecordsIn(), unobserved)
+                            : Math.min(end.getRecordsIn(), recentRatePerMillis * (end.getObservedAtMillis() - checkpointMillis));
+                } else {
+                    replayRecords += end.getRecordsIn() - checkpointCount;
+                }
+            }
+            return current.isEmpty() ? Optional.empty() : Optional.of(new ReplayWork(
+                    offered, pending, replayRecords, restartSeconds, busyDuty,
+                    checkpointId, checkpointMillis, allBracketed));
+        }
     }
 
     public enum SupportStatus {

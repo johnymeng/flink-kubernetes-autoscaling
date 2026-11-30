@@ -65,6 +65,63 @@ class RecoveryForecastTest {
     }
 
     @Test
+    void replaySupplyAndProductiveHeadroomIndependentlyLimitTheTargetPoint() {
+        var replay = new RecoveryThroughput.ReplayWork(100, 50, 2_000, 15, 0.25, 9, 120_000, true);
+        var forecast = RecoveryThroughput.predict(1, 2, 1000, 1000, 600,
+                100, 100, 100, List.of(), replay).orElseThrow();
+        assertEquals(100 + 3_550 / 60.0, forecast.getAvailableWorkRate());
+        assertEquals(212.5, forecast.getProductiveRate());
+        assertEquals(forecast.getAvailableWorkRate(), forecast.getExpectedRate());
+
+        replay.setReplayRecords(20_000);
+        var oldColdHistory = RecoveryThroughput.predict(1, 2, 1000, 1000, 600,
+                100, 100, 100, List.of()).orElseThrow();
+        oldColdHistory.setMeasuredFirstMinute(212.5);
+        forecast = RecoveryThroughput.predict(1, 2, 1000, 1000, 600,
+                100, 100, 100, List.of(oldColdHistory), replay).orElseThrow();
+        assertEquals(212.5, forecast.getExpectedRate());
+        assertEquals(0, forecast.getMatchingTransitions());
+
+        var saturated = RecoveryThroughput.predict(1, 2, 1000, 1000, 600,
+                80, 80, 100, List.of(), replay).orElseThrow();
+        assertNull(saturated.getReplayWork());
+        assertEquals(80, saturated.getExpectedRate());
+        var shrink = RecoveryThroughput.predict(1, 2, 1000, 500, 300,
+                100, 100, 100, List.of(), replay).orElseThrow();
+        assertNull(shrink.getReplayWork());
+        assertEquals(100 * Math.sqrt(0.5), shrink.getExpectedRate());
+        replay.setPendingRecords(501);
+        assertNull(RecoveryThroughput.predict(1, 2, 1000, 1000, 600,
+                100, 100, 100, List.of(), replay).orElseThrow().getReplayWork());
+    }
+
+    @Test
+    void replayUsesCheckpointCounterBracketsAndBoundsMissingHistoryByAttemptCount() {
+        var snapshots = new java.util.ArrayList<List<CacheCostSample>>();
+        for (int seconds = 0; seconds <= 75; seconds += 15) {
+            var sample = sample(0, seconds, 1_000 + 100L * seconds);
+            sample.setBusyMillis(250.0 * seconds);
+            snapshots.add(List.of(sample));
+        }
+        var bracketed = RecoveryThroughput.ReplayWork.from(snapshots, 100, 0, 15,
+                9, 152_500).orElseThrow();
+        assertTrue(bracketed.isCheckpointCounterBracketed());
+        assertEquals(5_250, bracketed.getReplayRecords());
+        assertEquals(0.25, bracketed.getOldBusyDuty());
+
+        var older = RecoveryThroughput.ReplayWork.from(snapshots, 100, 0, 15,
+                9, 105_000).orElseThrow();
+        assertFalse(older.isCheckpointCounterBracketed());
+        assertEquals(8_500, older.getReplayRecords());
+        assertTrue(RecoveryThroughput.ReplayWork.from(snapshots, 100, 0, 15,
+                9, 210_000).isEmpty());
+
+        snapshots.get(3).get(0).setAttempt("another-attempt");
+        assertTrue(RecoveryThroughput.ReplayWork.from(snapshots, 100, 0, 15,
+                9, 152_500).isEmpty());
+    }
+
+    @Test
     void publishedFootprintIssuesBeforeRestoreAndUpdatesInsideStabilization() {
         var id = new JobVertexID();
         var metrics = new EnumMap<ScalingMetric, EvaluatedScalingMetric>(ScalingMetric.class);

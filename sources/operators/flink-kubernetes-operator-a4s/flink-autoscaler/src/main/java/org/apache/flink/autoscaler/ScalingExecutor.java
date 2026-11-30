@@ -19,9 +19,11 @@ package org.apache.flink.autoscaler;
 
 import org.apache.flink.annotation.VisibleForTesting;
 import org.apache.flink.api.common.JobID;
+import org.apache.flink.autoscaler.a4s.CacheCostSample;
 import org.apache.flink.autoscaler.config.AutoScalerOptions;
 import org.apache.flink.autoscaler.event.AutoScalerEventHandler;
 import org.apache.flink.autoscaler.metrics.EvaluatedMetrics;
+import org.apache.flink.autoscaler.metrics.CollectedMetricHistory;
 import org.apache.flink.autoscaler.metrics.EvaluatedScalingMetric;
 import org.apache.flink.autoscaler.metrics.ScalingMetric;
 import org.apache.flink.autoscaler.resources.NoopResourceCheck;
@@ -30,6 +32,8 @@ import org.apache.flink.autoscaler.state.AutoScalerStateStore;
 import org.apache.flink.autoscaler.a4s.A4S;
 import org.apache.flink.autoscaler.a4s.A4S.Decision;
 import org.apache.flink.autoscaler.a4s.RecoveryThroughput;
+import org.apache.flink.autoscaler.a4s.RecoveryThroughput.ReplayWork;
+import org.apache.flink.runtime.rest.messages.checkpoints.CheckpointStatistics.CompletedCheckpointStatistics;
 import org.apache.flink.runtime.rest.messages.checkpoints.CheckpointingStatisticsHeaders;
 import org.apache.flink.runtime.rest.messages.checkpoints.CheckpointStatisticDetailsHeaders;
 import org.apache.flink.runtime.rest.messages.checkpoints.CheckpointIdPathParameter;
@@ -56,6 +60,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -117,6 +122,20 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
             Instant now,
             JobTopology jobTopology,
             DelayedScaleDown delayedScaleDown)
+            throws Exception {
+        return scaleResource(context, evaluatedMetrics, scalingHistory, scalingTracking, now,
+                jobTopology, delayedScaleDown, null);
+    }
+
+    boolean scaleResource(
+            Context context,
+            EvaluatedMetrics evaluatedMetrics,
+            Map<JobVertexID, SortedMap<Instant, ScalingSummary>> scalingHistory,
+            ScalingTracking scalingTracking,
+            Instant now,
+            JobTopology jobTopology,
+            DelayedScaleDown delayedScaleDown,
+            @Nullable CollectedMetricHistory collectedMetrics)
             throws Exception {
         var conf = context.getConfiguration();
         var restartTime = scalingTracking.getMaxRestartTimeOrDefault(conf);
@@ -187,8 +206,13 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
             if (useA4s) {
                 applyA4sDecisions(conf, currentScalingConf, a4sDecisions, retainedMemory);
                 if (conf.get(A4S_ONLINE_CACHE_COSTS_ENABLED)) {
-                    forecastRecovery(conf, context.getJobID(), currentScalingConf, evaluatedMetrics, scalingSummaries, scalingHistory);
-                    recordCheckpointPressure(context, scalingSummaries);
+                    var checkpoint = evaluatedMetrics.getVertexMetrics().values().stream()
+                            .anyMatch(metrics -> metrics.containsKey(A4S_OBSERVED_WALL_THROUGHPUT))
+                                    ? readLatestCheckpoint(context) : Optional.<CompletedCheckpointStatistics>empty();
+                    var work = replayWork(evaluatedMetrics, collectedMetrics, checkpoint, restartTime, now);
+                    forecastRecovery(conf, context.getJobID(), currentScalingConf, evaluatedMetrics,
+                            scalingSummaries, scalingHistory, work);
+                    checkpoint.ifPresent(latest -> recordCheckpointPressure(context, scalingSummaries, latest));
                 }
             } else {
                 policy(context, currentScalingConf, conf);
@@ -241,6 +265,13 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
             Configuration conf, JobID jobId, ScalingConfigurations.ScalingConfiguration applied, EvaluatedMetrics evaluated,
             Map<JobVertexID, ScalingSummary> summaries,
             Map<JobVertexID, SortedMap<Instant, ScalingSummary>> history) {
+        forecastRecovery(conf, jobId, applied, evaluated, summaries, history, Map.of());
+    }
+
+    static void forecastRecovery(
+            Configuration conf, JobID jobId, ScalingConfigurations.ScalingConfiguration applied, EvaluatedMetrics evaluated,
+            Map<JobVertexID, ScalingSummary> summaries,
+            Map<JobVertexID, SortedMap<Instant, ScalingSummary>> history, Map<JobVertexID, ReplayWork> work) {
         evaluated.getVertexMetrics().forEach((id, metrics) -> {
             var profile = applied.getScaling().get(id);
             var observed = metrics.get(A4S_OBSERVED_WALL_THROUGHPUT);
@@ -280,7 +311,7 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
                         }
                     });
             RecoveryThroughput.predict(oldP, newP, oldBytes, perSlotCache * newP, managedBytes,
-                    observed.getCurrent(), wall.getCurrent(), incoming, previous).ifPresent(forecast -> {
+                    observed.getCurrent(), wall.getCurrent(), incoming, previous, work.get(id)).ifPresent(forecast -> {
                 forecast.setJobId(jobId.toString());
                 long writeBufferBytes = (long) (2 * managedBytes * writeBuffer / 3);
                 long memtableBytes = MemorySize.parse(
@@ -297,13 +328,25 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
                                 + "horizonStart=firstAdvancingTargetRoster trailing={} currentWall={} "
                                 + "demandBound={} prior={} matches={} forecast={} observedMillis={} "
                                 + "writeBufferBytesPerSlot={} memtableBytes={} shrinkingCacheBelowWriteBuffer={} "
-                                + "historicalLow={} historicalHigh={} supportStatus={}",
+                                + "historicalLow={} historicalHigh={} supportStatus={} "
+                                + "availableWorkRate={} productiveRate={}",
                         id, oldP, newP, managedBytes, oldBytes, forecast.getTargetNativeBytes(),
                         forecast.getTrailingRate(), wall.getCurrent(), forecast.getDemandBound(),
                         forecast.getUncalibratedRate(), forecast.getMatchingTransitions(), forecast.getExpectedRate(),
                         (long) metrics.getOrDefault(A4S_NATIVE_OBSERVED_MILLIS, EvaluatedScalingMetric.of(-1)).getCurrent(),
                         writeBufferBytes, memtableBytes, forecast.isShrinkingCacheBelowWriteBuffer(),
-                        forecast.getHistoricalLowRate(), forecast.getHistoricalHighRate(), forecast.getSupportStatus());
+                        forecast.getHistoricalLowRate(), forecast.getHistoricalHighRate(), forecast.getSupportStatus(),
+                        forecast.getAvailableWorkRate(), forecast.getProductiveRate());
+                if (forecast.getReplayWork() != null) {
+                    var inputs = forecast.getReplayWork();
+                    LOG.info("A4S_TARGET_REPLAY_WORK vertex={} checkpoint={} checkpointTriggerMillis={} "
+                                    + "checkpointCounterBracketed={} offeredRate={} pendingRecords={} replayRecords={} "
+                                    + "oldBusyDuty={} restartSeconds={} availableWorkRate={} productiveRate={}",
+                            id, inputs.getCheckpointId(), inputs.getCheckpointTriggerMillis(),
+                            inputs.isCheckpointCounterBracketed(), inputs.getOfferedRate(), inputs.getPendingRecords(),
+                            inputs.getReplayRecords(), inputs.getOldBusyDuty(), inputs.getRestartSeconds(),
+                            forecast.getAvailableWorkRate(), forecast.getProductiveRate());
+                }
             });
         });
     }
@@ -319,7 +362,61 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
         }
     }
 
-    private void recordCheckpointPressure(Context context, Map<JobVertexID, ScalingSummary> summaries) {
+    private Optional<CompletedCheckpointStatistics> readLatestCheckpoint(Context context) {
+        try (var client = context.getRestClusterClient()) {
+            var headers = CheckpointingStatisticsHeaders.getInstance();
+            var parameters = headers.getUnresolvedMessageParameters();
+            parameters.jobPathParameter.resolve(context.getJobID());
+            return Optional.ofNullable(client.sendRequest(headers, parameters, EmptyRequestBody.getInstance())
+                    .get(2, TimeUnit.SECONDS).getLatestCheckpoints().getCompletedCheckpointStatistics());
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        } catch (Exception unavailable) {
+            LOG.debug("Completed checkpoint at the recovery forecast origin is unavailable", unavailable);
+        }
+        return Optional.empty();
+    }
+
+    private static Map<JobVertexID, ReplayWork> replayWork(
+            EvaluatedMetrics evaluated, @Nullable CollectedMetricHistory collected,
+            Optional<CompletedCheckpointStatistics> latest, Duration restart, Instant decision) {
+        if (collected == null || latest.isEmpty() || latest.get().isDiscarded()
+                || latest.get().getTriggerTimestamp() < collected.getJobRunningTs().toEpochMilli()
+                || latest.get().getLatestAckTimestamp() < latest.get().getTriggerTimestamp()
+                || latest.get().getLatestAckTimestamp() > decision.toEpochMilli()) {
+            return Map.of();
+        }
+        var checkpoint = latest.get();
+        var histories = collected.getMetricHistory();
+        var work = new HashMap<JobVertexID, ReplayWork>();
+        evaluated.getVertexMetrics().forEach((id, metrics) -> {
+            var offered = metrics.get(TARGET_DATA_RATE);
+            var pending = metrics.get(A4S_RECOVERY_PENDING_INPUT);
+            var parallelism = metrics.get(PARALLELISM);
+            if (offered == null || pending == null || parallelism == null
+                    || !metrics.containsKey(A4S_OBSERVED_WALL_THROUGHPUT)) {
+                return;
+            }
+            var snapshots = new ArrayList<List<CacheCostSample>>();
+            for (var instant : histories.headMap(decision.plusNanos(1)).values()) {
+                var cache = instant.getCacheCostSamples();
+                var tasks = cache == null ? null : cache.get(id);
+                if (tasks != null && tasks.size() == (int) parallelism.getCurrent()
+                        && tasks.stream().allMatch(task -> task != null
+                        && task.getObservedAtMillis() >= collected.getJobRunningTs().toEpochMilli()
+                        && task.getObservedAtMillis() <= decision.toEpochMilli())) {
+                    snapshots.add(tasks);
+                }
+            }
+            ReplayWork.from(snapshots, offered.getAverage(), pending.getCurrent(),
+                            Math.max(0, restart.toMillis() / 1000.0), checkpoint.getId(), checkpoint.getTriggerTimestamp())
+                    .ifPresent(estimate -> work.put(id, estimate));
+        });
+        return work;
+    }
+
+    private void recordCheckpointPressure(Context context, Map<JobVertexID, ScalingSummary> summaries,
+            CompletedCheckpointStatistics latest) {
         var exposed = new HashMap<JobVertexID, RecoveryThroughput>();
         summaries.forEach((id, summary) -> {
             var forecast = summary.getRecoveryThroughput();
@@ -333,14 +430,6 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
         // The summary endpoint omits per-vertex state. Use only a checkpoint that has already
         // completed, then attribute the detail to the vertex whose cache is changing.
         try (var client = context.getRestClusterClient()) {
-            var headers = CheckpointingStatisticsHeaders.getInstance();
-            var parameters = headers.getUnresolvedMessageParameters();
-            parameters.jobPathParameter.resolve(context.getJobID());
-            var latest = client.sendRequest(headers, parameters, EmptyRequestBody.getInstance())
-                    .get(2, TimeUnit.SECONDS).getLatestCheckpoints().getCompletedCheckpointStatistics();
-            if (latest == null) {
-                return;
-            }
             var details = CheckpointStatisticDetailsHeaders.getInstance();
             var path = details.getUnresolvedMessageParameters();
             path.jobPathParameter.resolve(context.getJobID());

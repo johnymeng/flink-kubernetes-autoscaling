@@ -584,6 +584,8 @@ public class ScalingMetricEvaluator {
             out.put(TARGET_DATA_RATE, EvaluatedScalingMetric.avg(ingestionDataRate));
 
             double lag = latestVertexMetrics.getOrDefault(LAG, 0.);
+            Optional.ofNullable(latestVertexMetrics.get(A4S_RECOVERY_PENDING_INPUT))
+                    .ifPresent(pending -> out.put(A4S_RECOVERY_PENDING_INPUT, EvaluatedScalingMetric.of(pending)));
             double catchUpInputRate = catchUpTargetSec == 0 ? 0 : lag / catchUpTargetSec;
             if (catchUpInputRate > 0) {
                 LOG.debug(
@@ -596,6 +598,7 @@ public class ScalingMetricEvaluator {
             var inputs = topology.get(vertex).getInputs().keySet();
             double sumAvgTargetRate = 0;
             double sumCatchUpDataRate = 0;
+            double sumPendingInput = 0;
             for (var inputVertex : inputs) {
                 var inputEvaluatedMetrics = alreadyEvaluated.get(inputVertex);
                 var inputTargetRate = inputEvaluatedMetrics.get(TARGET_DATA_RATE);
@@ -609,9 +612,14 @@ public class ScalingMetricEvaluator {
                 sumAvgTargetRate += inputTargetRate.getAverage() * outputRatio;
                 sumCatchUpDataRate +=
                         inputEvaluatedMetrics.get(CATCH_UP_DATA_RATE).getCurrent() * outputRatio;
+                var pending = inputEvaluatedMetrics.get(A4S_RECOVERY_PENDING_INPUT);
+                sumPendingInput += pending == null ? Double.NaN : pending.getCurrent() * outputRatio;
             }
             out.put(TARGET_DATA_RATE, EvaluatedScalingMetric.avg(sumAvgTargetRate));
             out.put(CATCH_UP_DATA_RATE, EvaluatedScalingMetric.of(sumCatchUpDataRate));
+            if (Double.isFinite(sumPendingInput) && sumPendingInput >= 0) {
+                out.put(A4S_RECOVERY_PENDING_INPUT, EvaluatedScalingMetric.of(sumPendingInput));
+            }
         }
     }
 

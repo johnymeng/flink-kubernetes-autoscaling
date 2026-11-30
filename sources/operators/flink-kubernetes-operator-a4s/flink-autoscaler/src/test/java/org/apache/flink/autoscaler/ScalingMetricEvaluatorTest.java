@@ -283,6 +283,8 @@ public class ScalingMetricEvaluatorTest {
                                 Map.of(
                                         ScalingMetric.LAG,
                                         1000.,
+                                        ScalingMetric.A4S_RECOVERY_PENDING_INPUT,
+                                        400.,
                                         ScalingMetric.NUM_RECORDS_IN,
                                         100.,
                                         ScalingMetric.NUM_RECORDS_OUT,
@@ -328,6 +330,10 @@ public class ScalingMetricEvaluatorTest {
                 EvaluatedScalingMetric.of(1000),
                 evaluatedMetrics.get(source).get(ScalingMetric.LAG));
         assertFalse(evaluatedMetrics.get(sink).containsKey(ScalingMetric.LAG));
+        assertEquals(EvaluatedScalingMetric.of(400),
+                evaluatedMetrics.get(source).get(ScalingMetric.A4S_RECOVERY_PENDING_INPUT));
+        assertEquals(EvaluatedScalingMetric.of(800),
+                evaluatedMetrics.get(sink).get(ScalingMetric.A4S_RECOVERY_PENDING_INPUT));
 
         conf.set(CATCH_UP_DURATION, Duration.ofSeconds(1));
         evaluatedMetrics =

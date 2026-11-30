@@ -413,7 +413,8 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
                         scalingTracking,
                         now,
                         jobTopology,
-                        delayedScaleDown);
+                        delayedScaleDown,
+                        collectedMetrics);
 
         if (delayedScaleDown.isUpdated()) {
             stateStore.storeDelayedScaleDown(ctx, delayedScaleDown);

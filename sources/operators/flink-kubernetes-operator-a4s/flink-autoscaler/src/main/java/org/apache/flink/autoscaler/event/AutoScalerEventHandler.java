@@ -116,6 +116,14 @@ public interface AutoScalerEventHandler<KEY, Context extends JobAutoScalerContex
             support += " Aggregate native cache shrinks and the slot write-buffer budget falls below one RocksDB memtable."
                     + " Achieved throughput can be much lower.";
         }
+        if (forecast.getReplayWork() != null) {
+            var work = forecast.getReplayWork();
+            support += String.format(Locale.ROOT,
+                    " Estimated input available %.0f records/s (%.0f records/s arriving, %.0f queued records, "
+                            + "%.0f checkpoint replay records, %.1f s estimated restart). Productive rate %.0f records/s.",
+                    forecast.getAvailableWorkRate(), work.getOfferedRate(), work.getPendingRecords(),
+                    work.getReplayRecords(), work.getRestartSeconds(), forecast.getProductiveRate());
+        }
         var message = String.format(Locale.ROOT,
                 "Vertex %s requested P%d with %.1f MiB managed per slot at %s. "
                         + "Expected first minute after input resumes is %.0f input records/s. %s",

@@ -45,6 +45,9 @@ public enum ScalingMetric {
     /** Total number of pending records. */
     LAG(false),
 
+    /** Pending input projected through paths with a reported pending-records metric at each source. */
+    A4S_RECOVERY_PENDING_INPUT(false),
+
     /** Job vertex parallelism. */
     PARALLELISM(false),
 

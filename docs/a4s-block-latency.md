@@ -209,6 +209,32 @@ regularizes the median ratio. The available historical minimum and maximum are
 reported as scenarios. Cold transitions have no empirical range. Restored
 checkpoint input can make measured throughput exceed newly arriving input.
 
+At an input-limited scale-up with preserved aggregate native cache, the controller
+can account for the extra work created by restore. It uses the measured arrival
+rate and projects source pending records through the same edge selectivities as
+ordinary target rates. The latest already completed checkpoint supplies the
+origin for estimating replay from the same old task attempts' cumulative input
+counters. Close observations bracket the checkpoint trigger when available.
+Otherwise the controller extends the recent same-task rate over the uncovered
+period, capped by that attempt's accumulated records. The checkpoint trigger
+approximates when each source captured its state. Flink's configured or tracked
+restart time supplies the estimate of arrivals during the outage.
+
+The resulting available input rate spreads pending records, replay and outage
+arrivals over the first minute. A separate productive rate starts at the current
+wall forecast and adds some of the busy service observed on the old allocation.
+The credited spare service is proportional to measured idle fraction and capped
+by the fraction of per-task native cache retained. The existing total cache and
+parallelism factor still applies. This is a transfer prior for a new allocation.
+The smaller of the available and productive rates can raise the original point
+when the old vertex tracked arrival within 5%, its pending input was within five
+seconds of arrivals and its wall estimate did not fall more than 5%. Missing
+checkpoint, source backlog or native busy counters leave the original estimate
+in effect. The same estimate remains in effect for saturated input and aggregate
+cache contractions. `A4S_TARGET_REPLAY_WORK` records the issue-time operands,
+checkpoint ID and count origin. The decision log and Kubernetes event expose
+the available work rate, productive rate and issued point separately.
+
 When a scale-up reduces total native cache and leaves less than one configured
 memtable of write-buffer-manager memory per slot, the decision records
 `shrinkingCacheBelowWriteBuffer`. A bounded Flink REST lookup records the last
