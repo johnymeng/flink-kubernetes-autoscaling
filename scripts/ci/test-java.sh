@@ -11,6 +11,11 @@ backend=flink-state-backends/flink-statebackend-rocksdb
 jni="$out/rocksdbjni-6.20.3-linux64.jar"
 [[ "$(cat "$out/source-revision.txt")" == "$(git rev-parse HEAD)" ]]
 (cd "$out" && sha256sum --check native.sha256)
+native_dependencies="$(ldd "$out/librocksdbjni-linux64.so")"
+if [[ "$native_dependencies" == *"not found"* ]]; then
+  printf '%s\n' "$native_dependencies" >&2
+  exit 1
+fi
 export MAVEN_OPTS="${MAVEN_OPTS:-} -Dmaven.repo.local=$out/maven-a4s -Xmx3g"
 maven=(mvn -B -ntp '-Dflink.forkCountUnitTest=1' '-Dflink.forkCountITCase=1' '-Djunit.jupiter.execution.timeout.default=120s')
 style=(-Dspotless.check.skip=true -Dcheckstyle.skip -Drat.skip=true)
@@ -36,8 +41,6 @@ runtime_args=(-Dtest="$runtime_tests" -Dsurefire.failIfNoSpecifiedTests=false)
 if [[ "$mode" == nightly ]]; then
   runtime_args=()
   runtime_phase=verify
-fi
-if [[ "$mode" == nightly ]]; then
   "${maven[@]}" -f "$runtime/pom.xml" dependency:get \
     -Dartifact=org.jacoco:org.jacoco.agent:0.8.13:jar:runtime -Dtransitive=false
   "${maven[@]}" -f "$runtime/pom.xml" dependency:get \

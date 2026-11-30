@@ -10,7 +10,8 @@
 ## Reproduce the checks
 
 Use a clean Linux amd64 checkout, Java 11, Python 3.12, Docker with BuildKit, and
-the pinned recursive submodules. Use a new output directory for each build.
+the pinned recursive submodules. The JNI used by Maven needs the host
+Snappy runtime (`libsnappy1v5` on Ubuntu). Use a fresh output directory.
 Store build outputs outside the checkout. The A4S Maven repository lives
 under that output directory. The pipeline starts with cold native and Maven
 builds so identical snapshot coordinates always refer to the current sources.
