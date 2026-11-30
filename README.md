@@ -28,8 +28,10 @@ flink-kubernetes-operator:justin-modified
 ```
 
 Default registry tags are derived from `scripts/env.sh` and
-`cluster/config/env.sh`. Build scripts create local tags only;
-`scripts/images/push-images.sh` is the only script that pushes registry tags.
+`cluster/config/env.sh`. To push local builds, use
+`scripts/images/push-images.sh`. GitHub Actions publishes the verified A4S
+stack to GHCR after a merge. See [CI and release](docs/ci.md) for the checks,
+local reproduction commands, and digest-based lab validation.
 
 ## Initial Setup
 

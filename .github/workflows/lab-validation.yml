@@ -53,7 +53,8 @@ jobs:
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           for image in "$RUNTIME" "$OPERATOR" "$BENCHMARK"; do
             gh attestation verify "oci://$image" --repo "$GITHUB_REPOSITORY" \
-              --signer-workflow .github/workflows/release.yml --source-digest "$REVISION"
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+              --source-ref refs/heads/main --source-digest "$REVISION"
             docker pull "$image"
           done
           docker logout ghcr.io
