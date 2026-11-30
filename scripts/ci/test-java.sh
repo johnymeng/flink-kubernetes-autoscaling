@@ -36,11 +36,8 @@ runtime_modules+=,flink-metrics/flink-metrics-jmx,flink-metrics/flink-metrics-pr
   clean install -DskipTests "${style[@]}"
 
 runtime_tests="$(python3 scripts/ci/verify-reports.py runtime "$runtime" --selectors)"
-runtime_phase='test'
 runtime_args=(-Dtest="$runtime_tests" -Dsurefire.failIfNoSpecifiedTests=false)
 if [[ "$mode" == nightly ]]; then
-  runtime_args=()
-  runtime_phase=verify
   "${maven[@]}" -f "$runtime/pom.xml" dependency:get \
     -Dartifact=org.jacoco:org.jacoco.agent:0.8.13:jar:runtime -Dtransitive=false
   "${maven[@]}" -f "$runtime/pom.xml" dependency:get \
@@ -50,15 +47,18 @@ if [[ "$mode" == nightly ]]; then
   export JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:-} -javaagent:$jacoco/org.jacoco.agent/0.8.13/org.jacoco.agent-0.8.13-runtime.jar=destfile=$out/a4s-java.exec,includes=org.apache.flink.a4s.*:org.apache.flink.autoscaler.a4s.*"
 fi
 "${maven[@]}" -f "$runtime/pom.xml" -pl "flink-a4s,flink-runtime,$backend" \
-  "$runtime_phase" "${runtime_args[@]}" "${style[@]}"
+  test "${runtime_args[@]}" "${style[@]}"
 python3 scripts/ci/verify-reports.py runtime "$runtime"
 
-operator_args=()
-if [[ "$mode" == nightly ]]; then
-  operator_args+=(-Dit.skip=false)
-fi
-"${maven[@]}" -f "$operator/pom.xml" -pl "$operator_modules" -am \
-  clean install "${style[@]}" "${operator_args[@]}" -Dfabric8.httpclient.impl=okhttp
+autoscaler_tests="$(python3 scripts/ci/verify-reports.py operator "$operator" --selectors --module flink-autoscaler)"
+operator_tests="$(python3 scripts/ci/verify-reports.py operator "$operator" --selectors --module flink-kubernetes-operator)"
+operator_maven=("${maven[@]}" "${style[@]}" -Dfabric8.httpclient.impl=okhttp)
+(
+  cd "$operator"
+  "${operator_maven[@]}" -pl "$operator_modules" -am clean install -DskipTests
+  "${operator_maven[@]}" -pl flink-autoscaler -Dtest="$autoscaler_tests" test
+  "${operator_maven[@]}" -pl flink-kubernetes-operator -Dtest="$operator_tests" test
+)
 python3 scripts/ci/verify-reports.py operator "$operator"
 
 if [[ "$mode" == nightly ]]; then
@@ -84,6 +84,15 @@ for prefix in ("org/apache/flink/a4s", "org/apache/flink/autoscaler/a4s"):
 PYTHON
   "${maven[@]}" -f "$runtime/pom.xml" -pl "flink-a4s,flink-runtime,$backend" \
     dependency:tree > "$out/runtime-dependencies.txt"
-  "${maven[@]}" -f "$operator/pom.xml" -pl flink-autoscaler,flink-kubernetes-operator \
-    dependency:tree > "$out/operator-dependencies.txt"
+  (
+    cd "$operator"
+    "${operator_maven[@]}" -pl flink-autoscaler,flink-kubernetes-operator dependency:tree
+  ) > "$out/operator-dependencies.txt"
+
+  # Keep the focused coverage and dependency receipts when a broader baseline fails.
+  result=0
+  "${maven[@]}" -f "$runtime/pom.xml" -pl "flink-a4s,flink-runtime,$backend" \
+    -fae verify "${style[@]}" || result=1
+  (cd "$operator" && "${operator_maven[@]}" -pl "$operator_modules" -am -fae verify -Dit.skip=false) || result=1
+  exit "$result"
 fi

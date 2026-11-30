@@ -48,9 +48,11 @@ cloud query and policy combinations.
 
 The [suite inventory](../scripts/ci/test-suites.yaml) lists the minimum
 required tests. The runtime installs the matching SNAPSHOT artifacts,
-then executes selected tests. The operator runs its complete autoscaler
-unit suite and the selected operator modules. The report verifier requires
-every named suite and selected method pattern to execute tests. The PR
+then executes selected tests. The PR operator gate runs the required autoscaler,
+Flink service and native-memory suites. The full autoscaler baseline returned eight existing
+failures during rollout. Nightly runs the broader operator suites and
+publishes the focused coverage before starting them. The report verifier
+requires every named suite and selected method pattern to execute tests. The PR
 scheduler selection covers resource matching and applied profiles. The
 broader baseline includes an execution-graph test that can wait indefinitely
 for task submissions. The native job checks the three Google

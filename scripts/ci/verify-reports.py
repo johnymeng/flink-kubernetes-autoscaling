@@ -16,10 +16,15 @@ def main():
     parser.add_argument("component", choices=("runtime", "operator"))
     parser.add_argument("root", type=Path)
     parser.add_argument("--selectors", action="store_true")
+    parser.add_argument("--module")
     args = parser.parse_args()
     suites = yaml.safe_load(INVENTORY.read_text())[args.component]
     if not suites or any(not tests for tests in suites.values()):
         parser.error("suite inventory has an empty component or module")
+    if args.module:
+        if args.module not in suites:
+            parser.error(f"unknown {args.component} module: {args.module}")
+        suites = {args.module: suites[args.module]}
     if args.selectors:
         print(",".join(test for tests in suites.values() for test in tests))
         return
