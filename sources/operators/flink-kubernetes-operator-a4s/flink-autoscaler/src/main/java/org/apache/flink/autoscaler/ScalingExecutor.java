@@ -220,6 +220,16 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
 
         autoScalerStateStore.storeConfigChanges(context, configOverrides);
 
+        scalingSummaries.forEach((id, summary) -> {
+            if (summary.getRecoveryThroughput() != null) {
+                try {
+                    autoScalerEventHandler.handleTargetForecastEvent(context, id, now, summary.getRecoveryThroughput());
+                } catch (RuntimeException e) {
+                    LOG.warn("Could not publish target throughput event for vertex {}", id, e);
+                }
+            }
+        });
+
         // Try to clear all delayed scale down requests after scaling.
         delayedScaleDown.clearAll();
 
@@ -287,19 +297,20 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
                                 + "horizonStart=firstAdvancingTargetRoster trailing={} currentWall={} "
                                 + "demandBound={} prior={} matches={} forecast={} observedMillis={} "
                                 + "writeBufferBytesPerSlot={} memtableBytes={} shrinkingCacheBelowWriteBuffer={} "
-                                + "historicalLow={} historicalHigh={}",
+                                + "historicalLow={} historicalHigh={} supportStatus={}",
                         id, oldP, newP, managedBytes, oldBytes, forecast.getTargetNativeBytes(),
                         forecast.getTrailingRate(), wall.getCurrent(), forecast.getDemandBound(),
                         forecast.getUncalibratedRate(), forecast.getMatchingTransitions(), forecast.getExpectedRate(),
                         (long) metrics.getOrDefault(A4S_NATIVE_OBSERVED_MILLIS, EvaluatedScalingMetric.of(-1)).getCurrent(),
                         writeBufferBytes, memtableBytes, forecast.isShrinkingCacheBelowWriteBuffer(),
-                        forecast.getHistoricalLowRate(), forecast.getHistoricalHighRate());
+                        forecast.getHistoricalLowRate(), forecast.getHistoricalHighRate(), forecast.getSupportStatus());
             });
         });
     }
 
     static void recordTargetMetrics(Map<ScalingMetric, EvaluatedScalingMetric> metrics, RecoveryThroughput forecast) {
         metrics.put(A4S_TARGET_WALL_THROUGHPUT_FORECAST, EvaluatedScalingMetric.of(forecast.getExpectedRate()));
+        metrics.put(A4S_TARGET_MATCHING_TRANSITIONS, EvaluatedScalingMetric.of(forecast.getMatchingTransitions()));
         metrics.put(A4S_TARGET_CACHE_PRESSURE_RISK,
                 EvaluatedScalingMetric.of(forecast.isShrinkingCacheBelowWriteBuffer() ? 1 : 0));
         if (forecast.getHistoricalLowRate() != null) {

@@ -238,10 +238,11 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
                 continue;
             }
             Instant running = collected.getJobRunningTs();
+            var start = forecast.getStartSamples();
             if (!decision.equals(active.get().getKey())
                     || (forecast.getJobId() != null && !forecast.getJobId().equals(jobId.toString()))
                     || running.isAfter(decision.plus(maximumPendingAge))
-                    || (forecast.getRunningGenerationMillis() != null
+                    || (start != null && forecast.getRunningGenerationMillis() != null
                             && running.toEpochMilli() != forecast.getRunningGenerationMillis())) {
                 forecast.close();
                 changed = true;
@@ -249,10 +250,6 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
             }
             if (!running.isAfter(decision) || !history.lastKey().isAfter(decision)) {
                 continue;
-            }
-            if (forecast.getRunningGenerationMillis() == null) {
-                forecast.setRunningGenerationMillis(running.toEpochMilli());
-                changed = true;
             }
             var samples = latest.get(item.getKey());
             if (samples == null || samples.isEmpty() || samples.stream().anyMatch(
@@ -281,16 +278,16 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
             if (forecast.getLastObservationMillis() != null && lastObserved <= forecast.getLastObservationMillis()) {
                 continue;
             }
-            var start = forecast.getStartSamples();
             if (start == null) {
                 if (samples.stream().noneMatch(task -> task.getRecordsIn() > 0)) {
                     continue;
                 }
-                // Do not learn a delayed controller's arbitrary steady minute as a recovery.
-                if (collected.getJobRunningTs().isAfter(decision)
-                        && history.lastKey().isAfter(collected.getJobRunningTs().plusSeconds(60))) {
+                // A zero-input attempt can fail during the authorized resize. Bind the restart
+                // generation only when the physically matching roster starts processing input.
+                if (lastObserved > running.plusSeconds(60).toEpochMilli()) {
                     forecast.close();
                 } else {
+                    forecast.setRunningGenerationMillis(running.toEpochMilli());
                     forecast.setStartSamples(samples);
                     forecast.remember(samples, lastObserved);
                 }
@@ -307,7 +304,6 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
             if (shortestMillis < 5_000) {
                 continue;
             }
-            // At most one sampling interval beyond a minute is admitted for calibration.
             var measured = RecoveryThroughput.measuredRate(start, samples, 5, 90);
             if (measured.isEmpty()) {
                 // A new attempt, counter reset or long observation gap invalidates this origin.
@@ -315,23 +311,19 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
                 changed = true;
                 continue;
             }
+            boolean finished = forecast.captureFirstMinute(samples, elapsed);
             forecast.remember(samples, lastObserved);
             changed = true;
             double updated = forecast.update(measured.get(), elapsed);
             issued.put(item.getKey(), updated);
             LOG.info("A4S_RECOVERY_WALL vertex={} decision={} newP={} managedBytesPerSlot={} "
                             + "nativeBytes={} observedMillis={} elapsedSeconds={} horizonSeconds=60 "
-                            + "prior={} observed={} forecast={}",
+                            + "prior={} observed={} forecast={} targetSupportStatus={} basis=observedTargetCountersAndPrior",
                     item.getKey(), decision, forecast.getNewParallelism(), forecast.getTargetManagedBytesPerSlot(),
                     forecast.getTargetNativeBytes(), lastObserved, elapsed,
-                    forecast.getExpectedRate(), measured.get(), updated);
-            if (elapsed >= 60) {
-                if (elapsed <= 75) {
-                    forecast.setMeasuredFirstMinute(measured.get());
-                    forecast.setMeasuredIntervalSeconds(elapsed);
-                }
+                    forecast.getExpectedRate(), measured.get(), updated, forecast.getSupportStatus());
+            if (finished) {
                 forecast.close();
-                changed = true;
             }
         }
         return changed;

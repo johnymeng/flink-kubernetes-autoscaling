@@ -17,10 +17,13 @@
 
 package org.apache.flink.autoscaler.a4s;
 
+import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.annotation.JsonProperty;
+
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
@@ -35,6 +38,8 @@ public class RecoveryThroughput {
     private long[] lastRecords;
     private long[] lastTaskMillis;
     private Double measuredIntervalSeconds;
+    private Double[] firstMinuteInputCounts;
+    private Double maximumInterpolationSeconds;
     private int oldParallelism;
     private int newParallelism;
     private long oldNativeBytes;
@@ -99,6 +104,23 @@ public class RecoveryThroughput {
         // Repeated recoveries can process checkpoint replay in addition to newly offered work.
         out.expectedRate = out.uncalibratedRate * ratio;
         return Optional.of(out);
+    }
+
+    public enum SupportStatus {
+        PROVISIONAL_UNSEEN_TRANSITION,
+        PROVISIONAL_UNSEEN_TRANSITION_WITH_CACHE_PRESSURE,
+        MATCHING_RECOVERY_HISTORY
+    }
+
+    /** The support for the pre-resize point, including in serialized scaling history. */
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    public SupportStatus getSupportStatus() {
+        if (matchingTransitions > 0) {
+            return SupportStatus.MATCHING_RECOVERY_HISTORY;
+        }
+        return shrinkingCacheBelowWriteBuffer
+                ? SupportStatus.PROVISIONAL_UNSEEN_TRANSITION_WITH_CACHE_PRESSURE
+                : SupportStatus.PROVISIONAL_UNSEEN_TRANSITION;
     }
 
     public boolean matchesTarget(List<CacheCostSample> samples) {
@@ -170,9 +192,62 @@ public class RecoveryThroughput {
         lastTaskMillis = samples.stream().mapToLong(CacheCostSample::getObservedAtMillis).toArray();
     }
 
+    /**
+     * Capture each task's cumulative input at its own 60-second boundary. Only the final
+     * bracketing interval is interpolated. A long or missing bracket cannot train later decisions.
+     * Returns true when the pending observation is complete or has expired.
+     */
+    public boolean captureFirstMinute(List<CacheCostSample> samples, double elapsedSeconds) {
+        if (elapsedSeconds > 75) {
+            return true;
+        }
+        for (int i = 0; i < samples.size(); i++) {
+            var start = startSamples.get(i);
+            var end = samples.get(i);
+            long boundary = start.getObservedAtMillis() + 60_000;
+            long endMillis = end.getObservedAtMillis();
+            if (endMillis < boundary || (firstMinuteInputCounts != null && firstMinuteInputCounts[i] != null)) {
+                continue;
+            }
+            long previousMillis = lastTaskMillis == null ? start.getObservedAtMillis() : lastTaskMillis[i];
+            long previousRecords = lastRecords == null ? start.getRecordsIn() : lastRecords[i];
+            if (endMillis - boundary > 15_000 || previousMillis > boundary) {
+                return true;
+            }
+            if (firstMinuteInputCounts == null) {
+                firstMinuteInputCounts = new Double[samples.size()];
+                maximumInterpolationSeconds = 0.0;
+            }
+            if (endMillis == boundary) {
+                firstMinuteInputCounts[i] = (double) (end.getRecordsIn() - start.getRecordsIn());
+            } else {
+                long bracket = endMillis - previousMillis;
+                if (bracket > 15_000 && previousMillis != boundary) {
+                    return true;
+                }
+                double fraction = (double) (boundary - previousMillis) / bracket;
+                firstMinuteInputCounts[i] = (previousRecords - start.getRecordsIn())
+                        + (end.getRecordsIn() - previousRecords) * fraction;
+                if (previousMillis != boundary) {
+                    maximumInterpolationSeconds = Math.max(maximumInterpolationSeconds, bracket / 1000.0);
+                }
+            }
+        }
+        if (firstMinuteInputCounts == null || Arrays.asList(firstMinuteInputCounts).contains(null)) {
+            return false;
+        }
+        measuredFirstMinute = Arrays.stream(firstMinuteInputCounts).mapToDouble(Double::doubleValue).sum() / 60;
+        measuredIntervalSeconds = elapsedSeconds;
+        return true;
+    }
+
     public void close() {
         closed = true;
         startSamples = null;
+        firstMinuteInputCounts = null;
+        if (measuredFirstMinute == null) {
+            maximumInterpolationSeconds = null;
+        }
         lastRecords = null;
         lastTaskMillis = null;
     }

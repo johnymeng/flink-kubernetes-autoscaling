@@ -187,7 +187,16 @@ After quota and placement checks, the online controller records
 `A4S_TARGET_WALL_THROUGHPUT_FORECAST` in scaling history and emits
 `A4S_TARGET_WALL` with the actual proposed parallelism and rounded managed bytes per
 slot. The target is the first minute of join/operator input processing on advancing
-restored attempts. Restart downtime is measured separately.
+restored attempts. Restart downtime is measured separately. Kubernetes publishes the
+point, requested footprint and evidence in a `TargetThroughputForecast` event.
+Use `kubectl get events --field-selector reason=TargetThroughputForecast -n <namespace>`
+to see the decision without decoding the autoscaler ConfigMap.
+
+The same structured forecast includes `supportStatus`. Its values are
+`PROVISIONAL_UNSEEN_TRANSITION`, `PROVISIONAL_UNSEEN_TRANSITION_WITH_CACHE_PRESSURE`
+and `MATCHING_RECOVERY_HISTORY`. The `A4S_TARGET_MATCHING_TRANSITIONS` gauge reports
+how many completed local transitions match the old and requested resources.
+A provisional point remains visible and countable when the expected recovery is uncertain.
 
 The starting rate comes from the completed current-allocation wall forecast.
 For an unseen target the multiplier is the square root of the smaller of the
@@ -218,14 +227,24 @@ observations at least five seconds apart issue `A4S_RECOVERY_WALL` and update
 Each forecast covers the next minute. A 15-second prior weight diminishes with
 observed time and with disagreement between the prior and new measured throughput.
 The original decision forecast and the later forecast are separately timestamped.
-The first eligible 60–75 second observation and the actual interval duration are
-retained for subsequent comparable transitions within the same job. Each target
-subtask must show the expected native cache bytes. An intervening job or RUNNING
-generation, a superseded resize, or regressing counters closes the pending
-forecast. Requests still pending beyond the configured restart-tracking limit
-expire. Duplicate native observations do not issue another update. The target
-pressure indicator and the empirical low/high endpoints are also registered
-vertex gauges. The endpoints are absent in a cold-start history. The ordinary one-minute rolling model continues on the new allocation.
+For a future matching transition in the same job, training uses each task’s input
+counter at its own 60-second boundary. A sample exactly on the boundary supplies
+the count directly. Otherwise the controller interpolates only between adjacent
+native observations spanning at most 15 seconds. An unsupported boundary leaves
+the calibration absent. The observed elapsed time and largest interpolation span
+are preserved as `measuredIntervalSeconds` and `maximumInterpolationSeconds`.
+Older history can carry the average over the actual 60–75 second interval and
+leave `maximumInterpolationSeconds` absent. Each target subtask must show the
+expected native cache bytes. The first matching roster with positive input binds
+the forecast to that RUNNING generation. Zero-read attempts can be retried within
+the same job and authorized resize. A changed job or superseding resize closes
+the pending forecast. Once the roster starts processing, a changed RUNNING
+generation or regressing counter also closes it. The authorization is bounded by
+the configured restart-tracking limit.
+Duplicate native observations do not issue another update. The target pressure
+indicator and historical scenario endpoints are also registered vertex gauges.
+The endpoints are absent in a cold-start history. The ordinary one-minute rolling
+model continues on the new allocation.
 
 Online service sizing aligns the short recent miss-rate curve to the native miss
 fraction in the fitted busy-cost window at the actual total resident cache bytes.

@@ -20,6 +20,7 @@ package org.apache.flink.autoscaler.event;
 import org.apache.flink.annotation.Experimental;
 import org.apache.flink.autoscaler.JobAutoScalerContext;
 import org.apache.flink.autoscaler.ScalingSummary;
+import org.apache.flink.autoscaler.a4s.RecoveryThroughput;
 import org.apache.flink.runtime.jobgraph.JobVertexID;
 
 import org.apache.commons.lang3.StringUtils;
@@ -29,6 +30,8 @@ import javax.annotation.Nullable;
 
 import java.io.Closeable;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Collectors;
 
@@ -99,6 +102,26 @@ public interface AutoScalerEventHandler<KEY, Context extends JobAutoScalerContex
                 scalingReport,
                 SCALING_REPORT_KEY,
                 interval);
+    }
+
+    /** Publish the first-minute point and its support together on the requested allocation. */
+    default void handleTargetForecastEvent(
+            Context context, JobVertexID vertex, Instant decision, RecoveryThroughput forecast) {
+        String support = forecast.getMatchingTransitions() == 0
+                ? "Provisional estimate. No completed local recovery matches this transition."
+                : String.format(Locale.ROOT,
+                        "Calibrated from %d matching local recoveries. Applying their historical ratios gives %.0f to %.0f records/s.",
+                        forecast.getMatchingTransitions(), forecast.getHistoricalLowRate(), forecast.getHistoricalHighRate());
+        if (forecast.isShrinkingCacheBelowWriteBuffer()) {
+            support += " Aggregate native cache shrinks and the slot write-buffer budget falls below one RocksDB memtable."
+                    + " Achieved throughput can be much lower.";
+        }
+        var message = String.format(Locale.ROOT,
+                "Vertex %s requested P%d with %.1f MiB managed per slot at %s. "
+                        + "Expected first minute after input resumes is %.0f input records/s. %s",
+                vertex, forecast.getNewParallelism(), forecast.getTargetManagedBytesPerSlot() / (double) (1L << 20),
+                decision, forecast.getExpectedRate(), support);
+        handleEvent(context, Type.Normal, "TargetThroughputForecast", message, null, null);
     }
 
     /** Close the related resource. */

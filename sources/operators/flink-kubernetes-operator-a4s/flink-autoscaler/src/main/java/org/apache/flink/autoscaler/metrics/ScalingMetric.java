@@ -231,8 +231,11 @@ public enum ScalingMetric {
     /** Forward minute updated from advancing replacement attempts. */
     A4S_RECOVERY_WALL_THROUGHPUT_FORECAST(false),
 
-    /** One when an unseen scale-up contracts total cache below one configured memtable per slot. */
+    /** One when a scale-up shrinks total native cache and leaves a sub-memtable write buffer per slot. */
     A4S_TARGET_CACHE_PRESSURE_RISK(false),
+
+    /** Completed matching local transitions available when this target forecast was issued. */
+    A4S_TARGET_MATCHING_TRANSITIONS(false),
 
     /** Observed same-transition scenario endpoints; absent while no comparable result exists. */
     A4S_TARGET_HISTORICAL_LOW(false),
@@ -259,6 +262,7 @@ public enum ScalingMetric {
                     A4S_TARGET_WALL_THROUGHPUT_FORECAST,
                     A4S_RECOVERY_WALL_THROUGHPUT_FORECAST,
                     A4S_TARGET_CACHE_PRESSURE_RISK,
+                    A4S_TARGET_MATCHING_TRANSITIONS,
                     A4S_TARGET_HISTORICAL_LOW,
                     A4S_TARGET_HISTORICAL_HIGH,
                     TARGET_DATA_RATE,
