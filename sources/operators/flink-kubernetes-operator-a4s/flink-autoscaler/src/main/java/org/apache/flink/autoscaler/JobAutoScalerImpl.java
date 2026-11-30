@@ -216,6 +216,15 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
             CollectedMetricHistory collected,
             Map<JobVertexID, SortedMap<Instant, ScalingSummary>> scalingHistory, ScalingTracking tracking,
             JobID jobId, Duration maximumPendingAge, Map<JobVertexID, Double> issued) {
+        return updateRecoveryForecasts(collected, scalingHistory, tracking, jobId, null,
+                maximumPendingAge, Duration.ZERO, issued);
+    }
+
+    static boolean updateRecoveryForecasts(
+            CollectedMetricHistory collected,
+            Map<JobVertexID, SortedMap<Instant, ScalingSummary>> scalingHistory, ScalingTracking tracking,
+            JobID jobId, String resourceInstanceId, Duration maximumPendingAge, Duration stabilizationInterval,
+            Map<JobVertexID, Double> issued) {
         var history = collected.getStabilizationHistory() != null
                 ? collected.getStabilizationHistory() : collected.getMetricHistory();
         if (history.isEmpty()) {
@@ -241,15 +250,30 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
             var start = forecast.getStartSamples();
             if (!decision.equals(active.get().getKey())
                     || (forecast.getJobId() != null && !forecast.getJobId().equals(jobId.toString()))
-                    || running.isAfter(decision.plus(maximumPendingAge))
-                    || (start != null && forecast.getRunningGenerationMillis() != null
-                            && running.toEpochMilli() != forecast.getRunningGenerationMillis())) {
+                    || (forecast.getResourceInstanceId() != null
+                            && !forecast.getResourceInstanceId().equals(resourceInstanceId))
+                    || running.isAfter(decision.plus(maximumPendingAge))) {
                 forecast.close();
                 changed = true;
                 continue;
             }
             if (!running.isAfter(decision) || !history.lastKey().isAfter(decision)) {
                 continue;
+            }
+            if (start != null && forecast.getRunningGenerationMillis() != null
+                    && running.toEpochMilli() != forecast.getRunningGenerationMillis()) {
+                if (!canRetryRecovery(forecast, collected, resourceInstanceId, stabilizationInterval)) {
+                    forecast.close();
+                    changed = true;
+                    continue;
+                }
+                LOG.info("A4S_RECOVERY_EPISODE_RETRY vertex={} decision={} previousEpisode={} "
+                                + "previousRunningMillis={} newRunningMillis={} previousEpisodeAdvanced={}",
+                        item.getKey(), decision, forecast.getRecoveryEpisode(), forecast.getRunningGenerationMillis(),
+                        running.toEpochMilli(), forecast.hasAdvancingEpisode());
+                forecast.discardPendingEpisode();
+                start = null;
+                changed = true;
             }
             var samples = latest.get(item.getKey());
             if (samples == null || samples.isEmpty() || samples.stream().anyMatch(
@@ -287,9 +311,7 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
                 if (lastObserved > running.plusSeconds(60).toEpochMilli()) {
                     forecast.close();
                 } else {
-                    forecast.setRunningGenerationMillis(running.toEpochMilli());
-                    forecast.setStartSamples(samples);
-                    forecast.remember(samples, lastObserved);
+                    forecast.beginEpisode(running.toEpochMilli(), samples, lastObserved);
                 }
                 changed = true;
                 continue;
@@ -311,6 +333,12 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
                 changed = true;
                 continue;
             }
+            // A positive cumulative snapshot can come from a task that has already stalled.
+            // A valid delta on every clock and an advancing input count confirm the episode.
+            if (!forecast.hasAdvancingEpisode() && measured.get() <= 0) {
+                continue;
+            }
+            forecast.setEpisodeAdvanced(true);
             boolean finished = forecast.captureFirstMinute(samples, elapsed);
             forecast.remember(samples, lastObserved);
             changed = true;
@@ -318,15 +346,34 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
             issued.put(item.getKey(), updated);
             LOG.info("A4S_RECOVERY_WALL vertex={} decision={} newP={} managedBytesPerSlot={} "
                             + "nativeBytes={} observedMillis={} elapsedSeconds={} horizonSeconds=60 "
-                            + "prior={} observed={} forecast={} targetSupportStatus={} basis=observedTargetCountersAndPrior",
+                            + "prior={} observed={} forecast={} targetSupportStatus={} "
+                            + "basis=observedTargetCountersAndPrior recoveryEpisode={} runningGenerationMillis={}",
                     item.getKey(), decision, forecast.getNewParallelism(), forecast.getTargetManagedBytesPerSlot(),
                     forecast.getTargetNativeBytes(), lastObserved, elapsed,
-                    forecast.getExpectedRate(), measured.get(), updated, forecast.getSupportStatus());
+                    forecast.getExpectedRate(), measured.get(), updated, forecast.getSupportStatus(),
+                    forecast.getRecoveryEpisode(), forecast.getRunningGenerationMillis());
             if (finished) {
                 forecast.close();
             }
         }
         return changed;
+    }
+
+    private static boolean canRetryRecovery(RecoveryThroughput forecast, CollectedMetricHistory collected,
+            String resourceInstanceId, Duration stabilizationInterval) {
+        long previous = forecast.getRunningGenerationMillis();
+        long replacement = collected.getJobRunningTs().toEpochMilli();
+        if (replacement <= previous) {
+            return false;
+        }
+        if (!forecast.hasAdvancingEpisode()) {
+            return true;
+        }
+        return resourceInstanceId != null && resourceInstanceId.equals(forecast.getResourceInstanceId())
+                && collected.getStabilizationHistory() != null
+                && forecast.getLastObservationMillis() != null
+                && forecast.getLastObservationMillis() <= previous + stabilizationInterval.toMillis()
+                && replacement <= forecast.getLastObservationMillis() + stabilizationInterval.toMillis();
     }
 
     @VisibleForTesting
@@ -363,7 +410,9 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
         var issuedRecovery = new HashMap<JobVertexID, Double>();
         if (ctx.getConfiguration().get(AutoScalerOptions.A4S_ONLINE_CACHE_COSTS_ENABLED)
                 && updateRecoveryForecasts(collectedMetrics, scalingHistory, scalingTracking, ctx.getJobID(),
-                        ctx.getConfiguration().get(AutoScalerOptions.TRACKED_RESTART_TIME_LIMIT), issuedRecovery)) {
+                        ctx.getResourceInstanceId().orElse(null),
+                        ctx.getConfiguration().get(AutoScalerOptions.TRACKED_RESTART_TIME_LIMIT),
+                        ctx.getConfiguration().get(AutoScalerOptions.STABILIZATION_INTERVAL), issuedRecovery)) {
             stateStore.storeScalingHistory(ctx, scalingHistory);
         }
 

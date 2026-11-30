@@ -64,6 +64,11 @@ public class KubernetesJobAutoScalerContext extends JobAutoScalerContext<Resourc
                 getConfiguration().get(KubernetesConfigOptions.TASK_MANAGER_CPU));
     }
 
+    @Override
+    public Optional<String> getResourceInstanceId() {
+        return Optional.ofNullable(getResource().getMetadata().getUid());
+    }
+
     public AbstractFlinkResource<?, ?> getResource() {
         return resourceContext.getResource();
     }

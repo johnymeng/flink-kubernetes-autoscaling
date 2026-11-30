@@ -33,11 +33,14 @@ import java.util.Optional;
 @Data
 @NoArgsConstructor
 public class RecoveryThroughput {
-    private static final double INPUT_RATE_TOLERANCE = 0.05;
+    private static final double MAX_CURRENT_WALL_DECLINE = 0.05;
     private static final double EMPTY_QUEUE_SECONDS = 5;
 
     private String jobId;
+    private String resourceInstanceId;
     private Long runningGenerationMillis;
+    private int recoveryEpisode;
+    private Boolean episodeAdvanced;
     private Long lastObservationMillis;
     private long[] lastRecords;
     private long[] lastTaskMillis;
@@ -99,12 +102,17 @@ public class RecoveryThroughput {
                 && observesInputLimitedWork(trailing, wall, work.offeredRate, work.pendingRecords, work.oldBusyDuty)
                 && Double.isFinite(work.replayRecords) && work.replayRecords >= 0
                 && Double.isFinite(work.restartSeconds) && work.restartSeconds >= 0) {
-            // Credit only the observed idle fraction of the spare busy service, discounted by
-            // per-task cache retention. Aggregate cache and task growth still bound transfer.
             double perTaskRetention = Math.min(1, (double) targetBytes / newP / ((double) oldBytes / oldP));
             double idle = 1 - work.oldBusyDuty;
-            double spare = trailing / work.oldBusyDuty - trailing;
-            double productive = (wall + spare * idle * perTaskRetention) * Math.sqrt(resources);
+            double busyCapacity = trailing / work.oldBusyDuty;
+            double spare = Math.max(0, busyCapacity - Math.max(trailing, work.offeredRate));
+            // The relative weight of two idle observations versus two busy ones increases
+            // smoothly when the former workload was clearly idle. A geometric cache discount
+            // gives partial credit for per-task space retained after repartitioning.
+            double idleSupport = idle * idle / (idle * idle + work.oldBusyDuty * work.oldBusyDuty);
+            double queueSupport = Math.max(0, 1 - work.pendingRecords / (work.offeredRate * EMPTY_QUEUE_SECONDS));
+            double productive = (wall + spare * idleSupport * queueSupport * Math.sqrt(perTaskRetention))
+                    * Math.sqrt(resources);
             double available = work.offeredRate + (work.pendingRecords + work.replayRecords
                     + work.offeredRate * work.restartSeconds) / OnlineWallThroughput.FORECAST_SECONDS;
             if (Double.isFinite(productive) && Double.isFinite(available)) {
@@ -145,8 +153,8 @@ public class RecoveryThroughput {
                 && Double.isFinite(incoming) && incoming > 0
                 && Double.isFinite(backlog) && backlog >= 0 && backlog <= incoming * EMPTY_QUEUE_SECONDS
                 && Double.isFinite(duty) && duty > 0 && duty < 1
-                && Math.abs(trailing - incoming) <= incoming * INPUT_RATE_TOLERANCE
-                && wall >= trailing * (1 - INPUT_RATE_TOLERANCE);
+                && incoming < trailing / duty
+                && wall >= trailing * (1 - MAX_CURRENT_WALL_DECLINE);
     }
 
     /** Work at the decision origin, in vertex input records and records per second. */
@@ -371,8 +379,37 @@ public class RecoveryThroughput {
         return true;
     }
 
+    public boolean hasAdvancingEpisode() {
+        if (episodeAdvanced != null) {
+            return episodeAdvanced;
+        }
+        // Legacy history marked an origin on its first positive sample and persisted later issues.
+        return startSamples != null && lastObservationMillis != null
+                && lastObservationMillis > startSamples.stream()
+                        .mapToLong(CacheCostSample::getObservedAtMillis).max().orElse(Long.MAX_VALUE);
+    }
+
+    public void beginEpisode(long running, List<CacheCostSample> samples, long timestamp) {
+        recoveryEpisode++;
+        runningGenerationMillis = running;
+        episodeAdvanced = false;
+        startSamples = samples;
+        remember(samples, timestamp);
+    }
+
+    public void discardPendingEpisode() {
+        runningGenerationMillis = null;
+        episodeAdvanced = false;
+        lastObservationMillis = null;
+        clearEpisodeSamples();
+    }
+
     public void close() {
         closed = true;
+        clearEpisodeSamples();
+    }
+
+    private void clearEpisodeSamples() {
         startSamples = null;
         firstMinuteInputCounts = null;
         if (measuredFirstMinute == null) {

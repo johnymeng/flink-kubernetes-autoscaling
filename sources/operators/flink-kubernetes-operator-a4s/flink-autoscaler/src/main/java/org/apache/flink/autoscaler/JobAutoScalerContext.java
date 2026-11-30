@@ -72,6 +72,11 @@ public class JobAutoScalerContext<KEY> {
         return Optional.empty();
     }
 
+    /** Identifier of this deployed application instance, when supplied by the host. */
+    public Optional<String> getResourceInstanceId() {
+        return Optional.empty();
+    }
+
     /** Retrieve the currently configured TaskManager memory. */
     public Optional<MemorySize> getTaskManagerMemory() {
         return Optional.ofNullable(getConfiguration().get(TaskManagerOptions.TOTAL_PROCESS_MEMORY));

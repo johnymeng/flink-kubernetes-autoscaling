@@ -62,6 +62,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.SortedMap;
@@ -211,7 +212,7 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
                                     ? readLatestCheckpoint(context) : Optional.<CompletedCheckpointStatistics>empty();
                     var work = replayWork(evaluatedMetrics, collectedMetrics, checkpoint, restartTime, now);
                     forecastRecovery(conf, context.getJobID(), currentScalingConf, evaluatedMetrics,
-                            scalingSummaries, scalingHistory, work);
+                            scalingSummaries, scalingHistory, work, context.getResourceInstanceId().orElse(null));
                     checkpoint.ifPresent(latest -> recordCheckpointPressure(context, scalingSummaries, latest));
                 }
             } else {
@@ -265,13 +266,14 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
             Configuration conf, JobID jobId, ScalingConfigurations.ScalingConfiguration applied, EvaluatedMetrics evaluated,
             Map<JobVertexID, ScalingSummary> summaries,
             Map<JobVertexID, SortedMap<Instant, ScalingSummary>> history) {
-        forecastRecovery(conf, jobId, applied, evaluated, summaries, history, Map.of());
+        forecastRecovery(conf, jobId, applied, evaluated, summaries, history, Map.of(), null);
     }
 
     static void forecastRecovery(
             Configuration conf, JobID jobId, ScalingConfigurations.ScalingConfiguration applied, EvaluatedMetrics evaluated,
             Map<JobVertexID, ScalingSummary> summaries,
-            Map<JobVertexID, SortedMap<Instant, ScalingSummary>> history, Map<JobVertexID, ReplayWork> work) {
+            Map<JobVertexID, SortedMap<Instant, ScalingSummary>> history, Map<JobVertexID, ReplayWork> work,
+            @Nullable String resourceInstanceId) {
         evaluated.getVertexMetrics().forEach((id, metrics) -> {
             var profile = applied.getScaling().get(id);
             var observed = metrics.get(A4S_OBSERVED_WALL_THROUGHPUT);
@@ -306,13 +308,15 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
             history.getOrDefault(id, Collections.emptySortedMap()).values()
                     .forEach(record -> {
                         var transition = record.getRecoveryThroughput();
-                        if (transition != null && jobId.toString().equals(transition.getJobId())) {
+                        if (transition != null && jobId.toString().equals(transition.getJobId())
+                                && Objects.equals(resourceInstanceId, transition.getResourceInstanceId())) {
                             previous.add(transition);
                         }
                     });
             RecoveryThroughput.predict(oldP, newP, oldBytes, perSlotCache * newP, managedBytes,
                     observed.getCurrent(), wall.getCurrent(), incoming, previous, work.get(id)).ifPresent(forecast -> {
                 forecast.setJobId(jobId.toString());
+                forecast.setResourceInstanceId(resourceInstanceId);
                 long writeBufferBytes = (long) (2 * managedBytes * writeBuffer / 3);
                 long memtableBytes = MemorySize.parse(
                         conf.getString("state.backend.rocksdb.writebuffer.size", "64mb")).getBytes();

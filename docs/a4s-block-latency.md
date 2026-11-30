@@ -223,12 +223,17 @@ restart time supplies the estimate of arrivals during the outage.
 The resulting available input rate spreads pending records, replay and outage
 arrivals over the first minute. A separate productive rate starts at the current
 wall forecast and adds some of the busy service observed on the old allocation.
-The credited spare service is proportional to measured idle fraction and capped
-by the fraction of per-task native cache retained. The existing total cache and
-parallelism factor still applies. This is a transfer prior for a new allocation.
-The smaller of the available and productive rates can raise the original point
-when the old vertex tracked arrival within 5%, its pending input was within five
-seconds of arrivals and its wall estimate did not fall more than 5%. Missing
+First reserve capacity for the larger of measured arrival and old processed
+input. Discount the remaining capacity by the square root of the retained
+per-task native cache fraction and the relative support from sustained idle
+versus busy time. The relative idle support is the squared idle fraction divided
+by the sum of squared idle and busy fractions. This smoothly favors strongly
+idle old profiles while giving high-duty profiles little additional credit.
+Reduce the credit continuously to zero over five seconds of already pending
+arrival. The existing total cache and parallelism factor still applies. This is
+a transfer prior for a new allocation. It requires the old wall forecast to
+stay within 5% of the old measured rate. The smaller of the available and
+productive rates can raise the point when capacity and work support it. Missing
 checkpoint, source backlog or native busy counters leave the original estimate
 in effect. The same estimate remains in effect for saturated input and aggregate
 cache contractions. `A4S_TARGET_REPLAY_WORK` records the issue-time operands,
@@ -261,12 +266,16 @@ the calibration absent. The observed elapsed time and largest interpolation span
 are preserved as `measuredIntervalSeconds` and `maximumInterpolationSeconds`.
 Older history can carry the average over the actual 60–75 second interval and
 leave `maximumInterpolationSeconds` absent. Each target subtask must show the
-expected native cache bytes. The first matching roster with positive input binds
-the forecast to that RUNNING generation. Zero-read attempts can be retried within
-the same job and authorized resize. A changed job or superseding resize closes
-the pending forecast. Once the roster starts processing, a changed RUNNING
-generation or regressing counter also closes it. The authorization is bounded by
-the configured restart-tracking limit.
+expected native cache bytes. A matching positive roster establishes a candidate
+origin. Every task clock must advance and the aggregate input counters must
+advance before the controller issues a forecast from it. An unfinished origin
+can be replaced by a later RUNNING generation of the same job and resize. Once
+an episode has issued a forecast, another episode requires the same deployed
+application identity and a retry within stabilization. Each episode starts with
+fresh counters and an incremented episode number. A changed job or deployment,
+superseding resize, late restart or regressing counter closes pending work. The
+configured restart-tracking limit bounds eligibility. A completed calibration
+stays associated with its original episode.
 Duplicate native observations do not issue another update. The target pressure
 indicator and historical scenario endpoints are also registered vertex gauges.
 The endpoints are absent in a cold-start history. The ordinary one-minute rolling

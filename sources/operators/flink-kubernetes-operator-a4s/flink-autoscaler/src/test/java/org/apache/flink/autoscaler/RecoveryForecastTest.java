@@ -70,7 +70,8 @@ class RecoveryForecastTest {
         var forecast = RecoveryThroughput.predict(1, 2, 1000, 1000, 600,
                 100, 100, 100, List.of(), replay).orElseThrow();
         assertEquals(100 + 3_550 / 60.0, forecast.getAvailableWorkRate());
-        assertEquals(212.5, forecast.getProductiveRate());
+        double productive = 100 + 300 * .9 * .9 * Math.sqrt(.5);
+        assertEquals(productive, forecast.getProductiveRate(), 1e-10);
         assertEquals(forecast.getAvailableWorkRate(), forecast.getExpectedRate());
 
         replay.setReplayRecords(20_000);
@@ -79,13 +80,19 @@ class RecoveryForecastTest {
         oldColdHistory.setMeasuredFirstMinute(212.5);
         forecast = RecoveryThroughput.predict(1, 2, 1000, 1000, 600,
                 100, 100, 100, List.of(oldColdHistory), replay).orElseThrow();
-        assertEquals(212.5, forecast.getExpectedRate());
+        assertEquals(productive, forecast.getExpectedRate(), 1e-10);
         assertEquals(0, forecast.getMatchingTransitions());
 
+        replay.setOldBusyDuty(.9);
         var saturated = RecoveryThroughput.predict(1, 2, 1000, 1000, 600,
                 80, 80, 100, List.of(), replay).orElseThrow();
         assertNull(saturated.getReplayWork());
         assertEquals(80, saturated.getExpectedRate());
+        replay.setOldBusyDuty(.25);
+        replay.setOfferedRate(90);
+        assertTrue(RecoveryThroughput.predict(1, 2, 1000, 1000, 600,
+                100, 100, 90, List.of(), replay).orElseThrow().getExpectedRate() > 200);
+        replay.setOfferedRate(100);
         var shrink = RecoveryThroughput.predict(1, 2, 1000, 500, 300,
                 100, 100, 100, List.of(), replay).orElseThrow();
         assertNull(shrink.getReplayWork());
@@ -198,6 +205,7 @@ class RecoveryForecastTest {
             if (scenario == 1) {
                 recovery.setRunningGenerationMillis(90000L);
                 recovery.setStartSamples(List.of(sample(0, -30, 1)));
+                recovery.setEpisodeAdvanced(true);
             }
             var samples = new TreeMap<>(Map.of(Instant.ofEpochSecond(140), snapshot));
             var collected = new CollectedMetricHistory(null, samples,
@@ -264,6 +272,64 @@ class RecoveryForecastTest {
                 job, Duration.ofMinutes(15), issued));
         assertTrue(forecast.isClosed());
         assertNull(forecast.getMeasuredFirstMinute());
+        assertTrue(issued.isEmpty());
+    }
+
+    @Test
+    void stalledPositiveAndInterruptedAdvancingRostersKeepSeparateRecoveryEpisodes() {
+        var id = new JobVertexID();
+        var job = new JobID();
+        Instant decision = Instant.ofEpochSecond(80);
+        var forecast = RecoveryThroughput.predict(1, 2, 139810133, 139810132, 80L << 20,
+                12000, 12000, 12000, List.of()).orElseThrow();
+        forecast.setJobId(job.toString());
+        forecast.setResourceInstanceId("uid");
+        var summary = new ScalingSummary(1, 2, Map.of());
+        summary.setRecoveryThroughput(forecast);
+        var decisions = Map.<JobVertexID, SortedMap<Instant, ScalingSummary>>of(
+                id, new TreeMap<>(Map.of(decision, summary)));
+        var tracking = new ScalingTracking();
+        tracking.addScalingRecord(decision, new ScalingRecord());
+        var issued = new HashMap<JobVertexID, Double>();
+
+        var history = new TreeMap<Instant, CollectedMetrics>();
+        var first = new CollectedMetricHistory(null, Collections.emptySortedMap(), Instant.ofEpochSecond(130));
+        first.setStabilizationHistory(history);
+        history.put(Instant.ofEpochSecond(135), recoverySnapshot(id, 1, 5, 100));
+        assertTrue(JobAutoScalerImpl.updateRecoveryForecasts(first, decisions, tracking, job,
+                "uid", Duration.ofMinutes(15), Duration.ofSeconds(90), issued));
+        var stalled = recoverySnapshot(id, 1, 20, 100);
+        stalled.getCacheCostSamples().get(id).get(0).setObservedAtMillis(135_000);
+        history.put(Instant.ofEpochSecond(150), stalled);
+        assertFalse(JobAutoScalerImpl.updateRecoveryForecasts(first, decisions, tracking, job,
+                "uid", Duration.ofMinutes(15), Duration.ofSeconds(90), issued));
+        assertFalse(forecast.hasAdvancingEpisode());
+        assertTrue(issued.isEmpty());
+
+        for (int attempt = 2; attempt <= 3; attempt++) {
+            Instant running = Instant.ofEpochSecond(240 + (attempt - 2) * 30);
+            int offset = (int) (running.getEpochSecond() - 130);
+            var episode = new CollectedMetricHistory(null, Collections.emptySortedMap(), running);
+            var observations = new TreeMap<>(Map.of(running.plusSeconds(5), recoverySnapshot(id, attempt, offset + 5, 10)));
+            episode.setStabilizationHistory(observations);
+            assertTrue(JobAutoScalerImpl.updateRecoveryForecasts(episode, decisions, tracking, job,
+                    "uid", Duration.ofMinutes(15), Duration.ofSeconds(90), issued));
+            assertEquals(attempt, forecast.getRecoveryEpisode());
+            assertFalse(forecast.hasAdvancingEpisode());
+            assertNull(forecast.getMeasuredFirstMinute());
+            assertTrue(issued.isEmpty());
+
+            observations.put(running.plusSeconds(20), recoverySnapshot(id, attempt, offset + 20, 60_010));
+            assertTrue(JobAutoScalerImpl.updateRecoveryForecasts(episode, decisions, tracking, job,
+                    "uid", Duration.ofMinutes(15), Duration.ofSeconds(90), issued));
+            assertTrue(forecast.hasAdvancingEpisode());
+            assertEquals(forecast.update(8_000, 15), issued.remove(id));
+        }
+
+        var replaced = new CollectedMetricHistory(null, history, Instant.ofEpochSecond(300));
+        assertTrue(JobAutoScalerImpl.updateRecoveryForecasts(replaced, decisions, tracking, job,
+                "different-uid", Duration.ofMinutes(15), Duration.ofSeconds(90), issued));
+        assertTrue(forecast.isClosed());
         assertTrue(issued.isEmpty());
     }
 
