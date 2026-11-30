@@ -17,8 +17,12 @@ if [[ ! -s "${NEXMARK_JAR}" ]]; then
   exit 1
 fi
 
+# The pinned Kafka fork has an inherited formatting baseline. CI checks the
+# owned build wrapper and still requires the fork's Maven package to succeed.
 mvn -f "${CUSTOM_KAFKA_CONNECTOR_SOURCE}/pom.xml" \
   -pl flink-sql-connector-kafka -am clean package \
   -Dmaven.test.skip=true \
   -DskipTests \
+  -Dspotless.check.skip=true \
+  -Dcheckstyle.skip \
   -Dflink.version="${NEXMARK_FLINK_VERSION}"
