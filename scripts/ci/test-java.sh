@@ -30,6 +30,8 @@ cmp "$jni" "$out/maven-a4s/org/rocksdb/frocksdbjni/6.20.3-custom/frocksdbjni-6.2
 # Install the exact Flink distribution and the parent POMs, dependencies and
 # test JARs needed by the operator and benchmark modules.
 runtime_modules=flink-dist,flink-test-utils-parent/flink-connector-test-utils,flink-table/flink-table-test-utils,flink-a4s,flink-clients,flink-kubernetes,flink-runtime-web,flink-test-utils-parent/flink-test-utils
+runtime_modules+=,flink-architecture-tests/flink-architecture-tests-production
+runtime_modules+=,flink-formats/flink-avro-confluent-registry,tools/ci/flink-ci-tools
 runtime_modules+=,flink-metrics/flink-metrics-datadog,flink-metrics/flink-metrics-graphite,flink-metrics/flink-metrics-influxdb
 runtime_modules+=,flink-metrics/flink-metrics-jmx,flink-metrics/flink-metrics-prometheus,flink-metrics/flink-metrics-slf4j,flink-metrics/flink-metrics-statsd
 "${maven[@]}" -f "$runtime/pom.xml" -pl "$runtime_modules" -am -T 2 \
