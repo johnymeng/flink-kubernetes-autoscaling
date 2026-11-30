@@ -116,6 +116,12 @@ public class A4S {
                                 vertex, (id, requested) -> Math.max(requested, curve.getMinParallelism())));
 
         double maxManagedMemoryMB = MAX_MANAGED_MEMORY_MB - conf.get(AutoScalerOptions.A4S_MEMORY_BASE_MB);
+        if (conf.get(AutoScalerOptions.A4S_ONLINE_CACHE_COSTS_ENABLED)
+                && conf.get(AutoScalerOptions.A4S_MANAGED_MEMORY_OVERRIDE_ENABLED)) {
+            // An explicit override is the whole managed reservation, including the base.
+            maxManagedMemoryMB = Math.max(maxManagedMemoryMB,
+                    conf.get(AutoScalerOptions.A4S_MANAGED_MEMORY_OVERRIDE_MB));
+        }
         int maxAttempts = conf.get(AutoScalerOptions.A4S_MAX_ATTEMPTS);
 
         for (int attempt = 0; attempt < maxAttempts; attempt++) {
@@ -157,7 +163,12 @@ public class A4S {
             }
 
             int parallelism = Math.max(parallelismForVertex.get(operator), mpc.getMinParallelism());
-            double memoryMB = mpc.getMemoryMbForParallelism(parallelism).orElseThrow(() -> new IllegalStateException("No memory for parallelism " + parallelism + " found for operator " + operator));
+            var candidateMemory = mpc.getMemoryMbForParallelism(parallelism);
+            if (candidateMemory.isEmpty()) {
+                LOG.warn("A4S: No modeled cache placement at parallelism {} for vertex {}", parallelism, operator);
+                continue;
+            }
+            double memoryMB = candidateMemory.get();
 
             if (memoryMB > maxManagedMemoryMB) {
                 return Optional.empty();

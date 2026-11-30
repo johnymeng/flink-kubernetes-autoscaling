@@ -227,7 +227,10 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
             int current = (int) metrics.get(PARALLELISM).getCurrent();
             int requested = decision != null ? decision.getParallelism()
                     : summary != null ? summary.getNewParallelism() : current;
-            boolean hasCache = curve != null || metrics.containsKey(ROCKS_DB_BLOCK_CACHE_HIT_RATE);
+            boolean hasCache = curve != null || metrics.containsKey(ROCKS_DB_BLOCK_CACHE_HIT_RATE)
+                    || (evaluated.getMissRateCurves() != null
+                            && evaluated.getMissRateCurves().get(id) != null
+                            && !evaluated.getMissRateCurves().get(id).getPoints().isEmpty());
             if (hasCache && (decision == null || curve == null || !curve.hasSupportedCacheSize(requested))) {
                 candidates.put(id, requested);
             }

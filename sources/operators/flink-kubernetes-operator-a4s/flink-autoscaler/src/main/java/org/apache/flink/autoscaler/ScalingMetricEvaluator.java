@@ -34,6 +34,7 @@ import org.apache.flink.a4s.core.MissRateCurve;
 import org.apache.flink.autoscaler.a4s.CacheCostSample;
 import org.apache.flink.autoscaler.a4s.MemoryParallelismCurve;
 import org.apache.flink.autoscaler.a4s.OnlineCacheCost;
+import org.apache.flink.autoscaler.a4s.OnlineWallThroughput;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -96,7 +97,21 @@ public class ScalingMetricEvaluator {
                             processingBacklog,
                             restartTime));
 
-            // This relies on target data rate first being calculated       
+            var vertexMetrics = scalingOutput.get(vertex);
+            int parallelism = topology.get(vertex).getParallelism();
+            if (onlineCacheCosts) {
+                forecastWallThroughput(metricsHistory, vertex, parallelism).ifPresent(estimate -> {
+                    vertexMetrics.put(A4S_OBSERVED_WALL_THROUGHPUT,
+                            EvaluatedScalingMetric.of(estimate.getObservedRecordsPerSecond()));
+                    vertexMetrics.put(A4S_CURRENT_WALL_THROUGHPUT_FORECAST,
+                            EvaluatedScalingMetric.of(estimate.getForecastRecordsPerSecond()));
+                    LOG.info("A4S wall throughput for {}: parallelism={}, horizonSeconds={}, "
+                                    + "observedRecordsPerSecond={}, forecastRecordsPerSecond={}",
+                            vertex, parallelism, OnlineWallThroughput.FORECAST_SECONDS,
+                            estimate.getObservedRecordsPerSecond(), estimate.getForecastRecordsPerSecond());
+                });
+            }
+
             LOG.debug("A4S: Evaluating metrics for vertex {}", vertex);
             MissRateCurve missRateCurve = collectedMissRateCurves.get(vertex);
             if (missRateCurve == null || missRateCurve.getPoints().isEmpty()) {
@@ -108,22 +123,33 @@ public class ScalingMetricEvaluator {
                     onlineCacheCosts ? null : calibratedCacheCosts.get(vertex.toHexString());
             Optional<OnlineCacheCost> onlineCost =
                     selectedOnlineCacheCost(
-                            conf, metricsHistory, vertex, topology.get(vertex).getParallelism());
+                            conf, metricsHistory, vertex, parallelism);
             if (onlineCost.isPresent()) {
                 var cost = onlineCost.get();
                 LOG.debug("A4S online cache costs for vertex {}: {}", vertex, cost);
-                memoryParallelismCurves.put(
-                        vertex,
-                        requireFeasibleCurve(
-                                vertex,
-                                targetRate,
-                                MemoryParallelismCurve.fromCalibratedMissRateCurve(
-                                        targetRate,
-                                        cost.getZeroMissSecondsPerRecord(),
-                                        cost.getMissPenaltySecondsPerRecord(),
-                                        vertexMinParallelism,
-                                        vertexMaxParallelism,
-                                        missRateCurve)));
+                // The coefficients are seconds of busy service. Size to the same required
+                // full-busy capacity as horizontal scaling, including utilization and catch-up.
+                double requiredCapacity = AutoScalerUtils.getTargetProcessingCapacity(
+                        vertexMetrics, conf, conf.get(TARGET_UTILIZATION), true, restartTime);
+                double fixedCacheMiB = Double.NaN;
+                if (conf.get(AutoScalerOptions.A4S_MANAGED_MEMORY_OVERRIDE_ENABLED)) {
+                    double writeBufferRatio = conf.getDouble("state.backend.rocksdb.memory.write-buffer-ratio", 0.5);
+                    fixedCacheMiB = conf.get(AutoScalerOptions.A4S_MANAGED_MEMORY_OVERRIDE_MB)
+                            * MemoryParallelismCurve.nativeCacheFraction(writeBufferRatio);
+                }
+                var curve = MemoryParallelismCurve.fromCalibratedMissRateCurve(
+                        requiredCapacity,
+                        cost.getZeroMissSecondsPerRecord(),
+                        cost.getMissPenaltySecondsPerRecord(),
+                        vertexMinParallelism,
+                        Math.min(vertexMaxParallelism, topology.get(vertex).getMaxParallelism()),
+                        missRateCurve, fixedCacheMiB);
+                if (curve.getPoints().isEmpty()) {
+                    LOG.warn("A4S: No feasible online cache placement for {} at required capacity {} records/s",
+                            vertex, requiredCapacity);
+                } else {
+                    memoryParallelismCurves.put(vertex, curve);
+                }
             } else if (calibratedCosts == null) {
                 memoryParallelismCurves.put(
                         vertex,
@@ -206,6 +232,45 @@ public class ScalingMetricEvaluator {
             }
         }
         return cost;
+    }
+
+    @VisibleForTesting
+    static Optional<OnlineWallThroughput.Estimate> forecastWallThroughput(
+            SortedMap<Instant, CollectedMetrics> history, JobVertexID vertex, int parallelism) {
+        Instant latest = history.lastKey();
+        var end = cacheCostSamples(history.get(latest), vertex);
+        if (end.isEmpty() || end.size() != parallelism) {
+            return Optional.empty();
+        }
+        // Try the shortest completed window first, using only observations available now.
+        var starts = new ArrayList<>(history.tailMap(latest.minus(MAX_CACHE_COST_WINDOW)).keySet());
+        for (int i = starts.size() - 1; i >= 0; i--) {
+            Instant start = starts.get(i);
+            var span = Duration.between(start, latest);
+            if (span.compareTo(MIN_CACHE_COST_WINDOW) < 0) {
+                continue;
+            }
+            var first = cacheCostSamples(history.get(start), vertex);
+            var step = span.dividedBy(OnlineWallThroughput.INTERVALS);
+            Instant middle1 = nearestObservation(history, start.plus(step));
+            Instant middle2 = nearestObservation(history, latest.minus(step));
+            var samples = List.of(first, end);
+            if (start.isBefore(middle1) && middle1.isBefore(middle2) && middle2.isBefore(latest)) {
+                samples = List.of(first, cacheCostSamples(history.get(middle1), vertex),
+                        cacheCostSamples(history.get(middle2), vertex), end);
+            }
+            var forecast = OnlineWallThroughput.from(samples);
+            if (forecast.isPresent()) {
+                return forecast;
+            }
+        }
+        return Optional.empty();
+    }
+
+    private static Instant nearestObservation(SortedMap<Instant, CollectedMetrics> history, Instant at) {
+        Instant after = history.tailMap(at).firstKey();
+        Instant before = history.headMap(at).lastKey();
+        return Duration.between(before, at).compareTo(Duration.between(at, after)) < 0 ? before : after;
     }
 
     private static List<CacheCostSample> cacheCostSamples(

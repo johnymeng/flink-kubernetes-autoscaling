@@ -47,8 +47,10 @@ public class OnlineCacheCost {
         }
 
         double records = 0;
-        double busySecondsAtZeroMisses = 0;
-        double secondsAtFullMissRate = 0;
+        double busy = 0;
+        double foregroundMissSeconds = 0;
+        double totalMisses = 0;
+        double totalLookups = 0;
         for (int subtask = 0; subtask < end.size(); subtask++) {
             CacheCostSample before = start.get(subtask);
             CacheCostSample after = end.get(subtask);
@@ -101,22 +103,29 @@ public class OnlineCacheCost {
             }
 
             records += recordsIn;
-            busySecondsAtZeroMisses += busySeconds - extraSecondsPerMiss * foregroundMisses;
-
-            // QuickMRC predicts the fraction over all cache lookups. Estimate the cost
-            // of that fraction using the observed foreground share of exact misses.
-            double foregroundShare = foregroundMisses / (double) misses;
-            secondsAtFullMissRate += extraSecondsPerMiss * foregroundShare * lookups;
+            busy += busySeconds;
+            foregroundMissSeconds += extraSecondsPerMiss * foregroundMisses;
+            totalMisses += misses;
+            totalLookups += lookups;
         }
 
-        double intercept = busySecondsAtZeroMisses / records;
-        double slope = secondsAtFullMissRate / records;
+        // QuickMRC uses the pooled lookup miss fraction. Preserve the measured busy
+        // cost at that fraction even when subtasks have different miss costs and mixes.
+        double intercept = (busy - foregroundMissSeconds) / records;
+        double slope = (foregroundMissSeconds / records) / (totalMisses / totalLookups);
         return positiveFinite(intercept) && positiveFinite(slope)
                 ? Optional.of(new OnlineCacheCost(intercept, slope))
                 : Optional.empty();
     }
 
     private static boolean sameCache(CacheCostSample before, CacheCostSample after, int subtask) {
+        return sameAllocation(before, after, subtask)
+                && before.getTimingAbi() == after.getTimingAbi()
+                && validCounters(before)
+                && validCounters(after);
+    }
+
+    static boolean sameAllocation(CacheCostSample before, CacheCostSample after, int subtask) {
         return before != null
                 && after != null
                 && before.getSubtask() == subtask
@@ -128,10 +137,8 @@ public class OnlineCacheCost {
                 && before.getCacheId() == after.getCacheId()
                 && before.getCapacityBytes() > 0
                 && before.getCapacityBytes() == after.getCapacityBytes()
-                && before.getCacheEpoch() == after.getCacheEpoch()
-                && before.getTimingAbi() == after.getTimingAbi()
-                && validCounters(before)
-                && validCounters(after);
+                && before.getCacheEpoch() >= 0
+                && before.getCacheEpoch() == after.getCacheEpoch();
     }
 
     private static boolean measuredWindow(CacheCostSample before, CacheCostSample after) {

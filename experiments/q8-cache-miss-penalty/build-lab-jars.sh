@@ -58,12 +58,13 @@ profiletest="$rt/flink-runtime/src/test/java/org/apache/flink/runtime/jobgraph/J
 cp="$out/branch-autoscaler.jar:$cp"
 javac --release 11 -cp "$cp" -d "$build/tests" \
     "$testdir/ScalingMetricEvaluatorTest.java" \
-    "$testdir/a4s"/{A4STest,MemoryParallelismCurveTest,OnlineCacheCostTest}.java "$profiletest"
+    "$testdir/a4s"/{A4STest,MemoryParallelismCurveTest,OnlineCacheCostTest,OnlineWallThroughputTest}.java "$profiletest"
 java -cp "$build/tests:$cp" org.junit.platform.console.ConsoleLauncher --disable-ansi-colors --details summary \
     --select-class org.apache.flink.autoscaler.ScalingMetricEvaluatorTest \
     --select-class org.apache.flink.autoscaler.a4s.A4STest \
     --select-class org.apache.flink.autoscaler.a4s.MemoryParallelismCurveTest \
     --select-class org.apache.flink.autoscaler.a4s.OnlineCacheCostTest \
+    --select-class org.apache.flink.autoscaler.a4s.OnlineWallThroughputTest \
     --select-class org.apache.flink.runtime.jobgraph.JobVertexResourceProfileOverridesTest
 (cd "$out" && sha256sum Query8.jar rocksdbjni.jar abi3-mrc-telemetry.jar \
     savepoint-profiles.jar branch-autoscaler.jar > sha256sums.txt)

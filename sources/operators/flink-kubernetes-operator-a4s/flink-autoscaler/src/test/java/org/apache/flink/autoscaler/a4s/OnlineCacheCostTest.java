@@ -35,6 +35,26 @@ class OnlineCacheCostTest {
     }
 
     @Test
+    void pooledMissFractionReconstructsBusyCostWithHeterogeneousSubtasks() {
+        var a = start();
+        var b = start();
+        b.setSubtask(1);
+        var endA = end();
+        var endB = end();
+        endB.setSubtask(1);
+        // Keep the lookup count equal, but move 4000 misses to hits on task 1
+        // and double its foreground miss penalty.
+        endB.setMisses(1100);
+        endB.setCoveredHits(9100);
+        endB.setCoveredMisses(1100);
+        endB.setMissNanos(4_200_000);
+        var cost = OnlineCacheCost.from(List.of(a, b), List.of(endA, endB)).orElseThrow();
+        double pooledMissFraction = (5000.0 + 1000.0) / 20_000;
+        assertEquals(1.2 / 10_000, cost.getZeroMissSecondsPerRecord()
+                + pooledMissFraction * cost.getMissPenaltySecondsPerRecord(), 1e-12);
+    }
+
+    @Test
     void accountsForCompactionWithoutChargingItsTimeToTaskRecords() {
         var previous = start();
         previous.setTimingAbi(3);

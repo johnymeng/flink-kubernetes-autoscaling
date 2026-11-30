@@ -118,7 +118,14 @@ public class ScalingMetricEvaluatorTest {
         assertEquals(50.0,
                 online.getMemoryParallelismCurves().get(vertex)
                         .getMemoryMbForParallelism(2).orElseThrow());
-        assertEquals(legacy.getVertexMetrics(), online.getVertexMetrics());
+        var onlineMetrics = online.getVertexMetrics().get(vertex);
+        assertEquals(5000.0 / 60, onlineMetrics.get(ScalingMetric.A4S_CURRENT_WALL_THROUGHPUT_FORECAST)
+                .getCurrent(), 0.01);
+        assertEquals(5000.0 / 60, onlineMetrics.get(ScalingMetric.A4S_OBSERVED_WALL_THROUGHPUT)
+                .getCurrent(), 0.01);
+        assertEquals(1429, online.getMemoryParallelismCurves().get(vertex).getTargetThroughput());
+        assertEquals(legacy.getVertexMetrics().get(vertex).get(ScalingMetric.TRUE_PROCESSING_RATE),
+                onlineMetrics.get(ScalingMetric.TRUE_PROCESSING_RATE));
 
         var commonBaseline =
                 new Configuration(config)
@@ -135,17 +142,29 @@ public class ScalingMetricEvaluatorTest {
                 fitted.getMissPenaltySecondsPerRecord(), slopeOnly.getMissPenaltySecondsPerRecord());
         assertEquals(
                 100.0,
-                evaluator.evaluate(commonBaseline, history, Duration.ZERO)
-                        .getMemoryParallelismCurves()
-                        .get(vertex)
-                        .getMemoryMbForParallelism(2)
-                        .orElseThrow());
+                evaluator.evaluate(new Configuration(commonBaseline).set(AutoScalerOptions.TARGET_UTILIZATION, 1.0),
+                                history, Duration.ZERO)
+                        .getMemoryParallelismCurves().get(vertex).getMemoryMbForParallelism(2).orElseThrow());
+        // At the default 70% target, P2 cannot supply the required full-busy capacity.
+        var headed = evaluator.evaluate(commonBaseline, history, Duration.ZERO);
+        assertEquals(3, headed.getMemoryParallelismCurves().get(vertex).getMinParallelism());
+        var unattainable = new Configuration(commonBaseline).set(AutoScalerOptions.VERTEX_MAX_PARALLELISM, 2);
+        assertTrue(evaluator.evaluate(unattainable, history, Duration.ZERO).getMemoryParallelismCurves().isEmpty());
+
+        latest.setSampledMisses(11);
+        end.setMissRateCurves(Map.of());
+        var wallOnly = evaluator.evaluate(config, history, Duration.ZERO);
+        assertTrue(wallOnly.getMemoryParallelismCurves().isEmpty());
+        assertTrue(wallOnly.getVertexMetrics().get(vertex).containsKey(ScalingMetric.A4S_CURRENT_WALL_THROUGHPUT_FORECAST));
+        end.setMissRateCurves(start.getMissRateCurves());
 
         latest.setAttempt("restarted");
         assertTrue(
                 ScalingMetricEvaluator.selectedOnlineCacheCost(commonBaseline, snapshots, vertex, 1)
                         .isEmpty());
         var fallback = evaluator.evaluate(config, history, Duration.ZERO);
+        assertFalse(fallback.getVertexMetrics().get(vertex)
+                .containsKey(ScalingMetric.A4S_CURRENT_WALL_THROUGHPUT_FORECAST));
         assertEquals(200.0,
                 fallback.getMemoryParallelismCurves().get(vertex)
                         .getMemoryMbForParallelism(2).orElseThrow());

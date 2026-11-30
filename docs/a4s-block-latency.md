@@ -135,14 +135,40 @@ zero_miss_cost = (busy_seconds - extra_seconds_per_foreground_miss × foreground
 busy_seconds_per_record(total_miss_fraction) = zero_miss_cost + slope × total_miss_fraction
 ```
 
-Across subtasks, A4S weights the coefficients by input record count and
-inverts its existing miss-rate curve with this per-record cost. QuickMRC's
-miss fraction includes compaction. The model uses the observed foreground
-share of misses to translate that fraction into task busy time. When
-projecting to a different cache capacity, the estimate assumes a similar
-foreground share and lookup density. Different subtasks can also have
-different access patterns or read costs. A vertex falls back to the fixed
-cost when any subtask is unqualified.
+Across subtasks, A4S sums measured foreground miss work in seconds. The
+intercept is the remaining busy seconds divided by total input records. The
+slope is foreground miss seconds per record divided by the pooled exact miss
+fraction (total misses / total lookups). Evaluating the fitted cost at that
+fraction reconstructs measured busy seconds per record, including when slow
+tasks have a different miss mix. The fixed-baseline option deliberately
+replaces this intercept. Projections to other memory allocations assume a
+similar foreground share, lookup density and miss service time.
+
+Qualified online placement uses the horizontal scaler's required full-busy
+capacity in records/s, including configured target utilization, backlog catch-up
+and expected restart work. A managed-memory override restricts candidate
+parallelisms to those whose measured curve meets that budget at the configured
+cache size per slot. If even the maximum parallelism cannot satisfy the target,
+the controller logs the shortfall and leaves that vertex to the horizontal
+scaler and its existing memory-retention policy. When any subtask lacks a
+qualified miss timing fit, placement uses the configured fixed costs.
+
+The operator also reports two vertex gauges under the online-cache-cost option.
+`A4S_OBSERVED_WALL_THROUGHPUT` measures the sum of per-task input records/s over
+a completed 60–120 second window. `A4S_CURRENT_WALL_THROUGHPUT_FORECAST`
+estimates the next 60 seconds at the same parallelism and native cache allocation.
+A complete set of matching task attempts, cache identities, epochs and capacities
+is required. Both gauges can be reported when cache hit/miss timings or the MRC
+are unavailable. Each subtask must have valid cumulative record counters and
+an advancing TaskManager clock. A new allocation starts a new observation window.
+
+The forecast normally repeats recent measured throughput. With three well-spaced
+intervals it can project increasing wall time per record. A slope fitted to the
+first two intervals must predict the third more accurately than repeating the
+second rate. It then uses the smaller of the two observed slopes and limits the
+projected decline to half the observed rate. The result assumes comparable future
+input, placement and storage conditions. Idle input, downstream backpressure,
+skew or storage queues can all affect realized records/s. Placement across allocations uses the service-cost model.
 
 A QuickMRC bin includes references whose inclusive stack distance fits its
 upper capacity boundary. The merged curve reports total native cache across

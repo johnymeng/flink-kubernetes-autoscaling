@@ -217,6 +217,19 @@ public class MemoryParallelismCurveTest {
     }
 
     @Test
+    void fixedCacheBudgetMustFitAtTheCandidateParallelism() {
+        var mrc = new MissRateCurve(List.of(
+                new MissRateCurve.Point(10L << 20, 0.8),
+                new MissRateCurve.Point(40L << 20, 0.5)));
+        var curve = MemoryParallelismCurve.fromCalibratedMissRateCurve(
+                1000, .001, .002, 1, 4, mrc, 12);
+        // P2 allows 50% misses but its 24 MiB cannot fit the 40 MiB bin.
+        assertThat(curve.getMemoryMbForParallelism(2)).isEmpty();
+        // P3 can meet the target even if everything misses.
+        assertThat(curve.getMemoryMbForParallelism(3)).contains(36.0);
+    }
+
+    @Test
     void testRyanQ8FirstPlacementFlagsBothFourKiBChoicesAsUnsupported() {
         // At the original Q8 decision, the leading bins were flat and even the
         // largest observed cache missed far more often than the fixed costs allowed.

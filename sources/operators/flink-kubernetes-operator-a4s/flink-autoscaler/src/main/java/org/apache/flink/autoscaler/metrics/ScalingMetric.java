@@ -216,6 +216,12 @@ public enum ScalingMetric {
 
     ABSOLUTE_ROCKSDB_BUSY_TIME(true),
 
+    /** Aggregate realized input records/s at the observed parallelism and cache allocation. */
+    A4S_OBSERVED_WALL_THROUGHPUT(false),
+
+    /** Forecast for the next minute at the same allocation. */
+    A4S_CURRENT_WALL_THROUGHPUT_FORECAST(false),
+
     INPUT_RATE(false);
 
     @Getter private final boolean calculateAverage;
@@ -225,6 +231,8 @@ public enum ScalingMetric {
             Set.of(
                     LOAD,
                     TRUE_PROCESSING_RATE,
+                    A4S_OBSERVED_WALL_THROUGHPUT,
+                    A4S_CURRENT_WALL_THROUGHPUT_FORECAST,
                     TARGET_DATA_RATE,
                     CATCH_UP_DATA_RATE,
                     LAG,

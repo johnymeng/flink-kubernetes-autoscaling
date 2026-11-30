@@ -114,16 +114,21 @@ public class MemoryParallelismCurve {
      * of the RocksDB managed budget as native cache capacity.
      */
     MemoryParallelismCurve forManagedMemoryPerSlot(double writeBufferRatio) {
-        if (!(writeBufferRatio > 0 && writeBufferRatio < 1)) {
-            throw new IllegalArgumentException("Invalid RocksDB write-buffer ratio: " + writeBufferRatio);
-        }
+        double nativeFraction = nativeCacheFraction(writeBufferRatio);
         Builder slots = builder().targetThroughput(targetThroughput);
         for (Point point : points) {
             double nativeMiBPerSlot = point.memoryMB / point.parallelism;
-            double managedMiBPerSlot = nativeMiBPerSlot * 3.0 / (3.0 - writeBufferRatio);
+            double managedMiBPerSlot = nativeMiBPerSlot / nativeFraction;
             slots.addPoint(point.parallelism, managedMiBPerSlot, point.supportedCacheSize);
         }
         return slots.build();
+    }
+
+    public static double nativeCacheFraction(double writeBufferRatio) {
+        if (!(writeBufferRatio > 0 && writeBufferRatio < 1)) {
+            throw new IllegalArgumentException("Invalid RocksDB write-buffer ratio: " + writeBufferRatio);
+        }
+        return (3.0 - writeBufferRatio) / 3.0;
     }
 
     /** A target below 100% that a point on the measured miss-rate curve can meet. */
@@ -209,7 +214,7 @@ public class MemoryParallelismCurve {
                 minParallelism,
                 maxParallelism,
                 mrc,
-                false);
+                false, Double.NaN);
     }
 
     /** Invert the measured per-record cost, omitting parallelisms below the zero-miss budget. */
@@ -220,6 +225,19 @@ public class MemoryParallelismCurve {
             int minParallelism,
             int maxParallelism,
             MissRateCurve mrc) {
+        return fromCalibratedMissRateCurve(targetThroughputPerSec, zeroMissSecPerRecord,
+                missPenaltySecPerRecord, minParallelism, maxParallelism, mrc, Double.NaN);
+    }
+
+    /** A finite cache budget restricts candidates to the native cache MiB available per slot. */
+    public static MemoryParallelismCurve fromCalibratedMissRateCurve(
+            double targetThroughputPerSec,
+            double zeroMissSecPerRecord,
+            double missPenaltySecPerRecord,
+            int minParallelism,
+            int maxParallelism,
+            MissRateCurve mrc,
+            double fixedCacheMiBPerSlot) {
         if (!Double.isFinite(zeroMissSecPerRecord)
                 || zeroMissSecPerRecord <= 0
                 || !Double.isFinite(missPenaltySecPerRecord)
@@ -238,7 +256,7 @@ public class MemoryParallelismCurve {
                 minParallelism,
                 maxParallelism,
                 mrc,
-                true);
+                true, fixedCacheMiBPerSlot);
     }
 
     private static MemoryParallelismCurve buildFromMissRateCurve(
@@ -248,7 +266,8 @@ public class MemoryParallelismCurve {
             int minParallelism,
             int maxParallelism,
             MissRateCurve mrc,
-            boolean calibrated) {
+            boolean calibrated,
+            double fixedCacheMiBPerSlot) {
         Builder builder = builder().targetThroughput(targetThroughputPerSec);
         double minimumMissRate =
                 mrc.getPoints().stream()
@@ -280,6 +299,14 @@ public class MemoryParallelismCurve {
             }
 
             double memoryMB = mrc.leastMemoryBytesForMissRate(maximumMissRate) / (1024.0 * 1024.0);
+            if (Double.isFinite(fixedCacheMiBPerSlot)) {
+                if (maximumMissRate < 1 && (maximumMissRate < minimumMissRate
+                        || memoryMB > fixedCacheMiBPerSlot * parallelism)) {
+                    continue;
+                }
+                // The executor applies this fixed reservation after placement.
+                memoryMB = fixedCacheMiBPerSlot * parallelism;
+            }
             // A plateau fallback or an unconstrained budget supplies no evidence for downsizing.
             builder.addPoint(
                     parallelism, memoryMB, maximumMissRate < 1 && maximumMissRate >= minimumMissRate);
