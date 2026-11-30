@@ -13,7 +13,7 @@ for tree in sources/flink/flink-runtime-1-18-a4s sources/operators/flink-kuberne
   spotless_files=()
   checkstyle_files=()
   for path in "${java_files[@]}"; do
-    spotless_files+=("**/${path#"$tree/"}")
+    spotless_files+=(".*\\Q/${path#"$tree/"}\\E")
     checkstyle_files+=("**/${path##*/}")
   done
   (

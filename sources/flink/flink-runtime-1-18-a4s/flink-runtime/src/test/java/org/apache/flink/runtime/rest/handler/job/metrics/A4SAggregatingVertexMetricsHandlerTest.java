@@ -150,8 +150,22 @@ public class A4SAggregatingVertexMetricsHandlerTest extends TestLogger {
 
         String histogram =
                 StackDistanceHistogram.fromShardsMrcArray(
-                                new long[] {Double.doubleToRawLongBits(1.0), 7, 3, 8,
-                                    4, 4, 0, 0, 0, 0, 1, 0, 1, 2})
+                                new long[] {
+                                    Double.doubleToRawLongBits(1.0),
+                                    7,
+                                    3,
+                                    8,
+                                    4,
+                                    4,
+                                    0,
+                                    0,
+                                    0,
+                                    0,
+                                    1,
+                                    0,
+                                    1,
+                                    2
+                                })
                         .toMetricString();
         putShardsHistogram(0, histogram);
         HandlerRequest<EmptyRequestBody> request =
@@ -301,7 +315,7 @@ public class A4SAggregatingVertexMetricsHandlerTest extends TestLogger {
                         "stack-distance-histogram",
                         "{\"bucketCounts\": [1, \"bad\", 3]}"));
 
-        var response =
+        A4SAggregatedMetricsResponseBody response =
                 handler.handleRequest(
                                 createRequest(jobId.toString(), jobVertexId.toString()),
                                 restfulGateway)

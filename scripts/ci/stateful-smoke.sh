@@ -132,7 +132,7 @@ spec:
     jobmanager.scheduler: adaptive
     jobmanager.adaptive-scheduler.resource-stabilization-timeout: "2s"
     taskmanager.numberOfTaskSlots: "4"
-    taskmanager.cpu.cores: "4"
+    taskmanager.cpu.cores: "1"
     kubernetes.taskmanager.cpu.amount: "1"
     taskmanager.memory.managed.size: "640m"
     taskmanager.memory.network.min: "192m"
@@ -190,16 +190,17 @@ MANIFEST
   await '32 committed output records' output_matches 32
   await 'checkpoint of prefix' checkpoint_after 0
   first_checkpoint="$checkpoint"
-  rest "$url/jobs/$job/justin" > "$report/$estimator-baseline.json"
+  rest "$url/jobs/$job/justin?include-applied-profile=true" > "$report/$estimator-baseline.json"
 
   jq --arg vertex "$vertex" '
     del(.[].appliedResourceProfile)
+    | .[].resourceProfile.cpuCores.value = 0.25
     | .[$vertex].parallelism = {lowerBound: 4, upperBound: 4}
   ' "$report/$estimator-baseline.json" > "$report/$estimator-scale-out-request.json"
   rest -X PUT -H 'Content-Type: application/json' \
     --data-binary "@$report/$estimator-scale-out-request.json" "$url/jobs/$job/justin"
   await 'native P1 to P4 restore' restored_after 4 "$first_checkpoint"
-  rest "$url/jobs/$job/justin" > "$report/$estimator-scale-out-applied.json"
+  rest "$url/jobs/$job/justin?include-applied-profile=true" > "$report/$estimator-scale-out-applied.json"
   jq -en --arg vertex "$vertex" \
     --slurpfile request "$report/$estimator-scale-out-request.json" \
     --slurpfile observed "$report/$estimator-scale-out-applied.json" '
@@ -221,7 +222,7 @@ MANIFEST
   rest -X PUT -H 'Content-Type: application/json' \
     --data-binary "@$report/$estimator-memory-request.json" "$url/jobs/$job/justin"
   await 'same-parallelism memory restore' restored_after 4 "$second_checkpoint"
-  rest "$url/jobs/$job/justin" > "$report/$estimator-memory-applied.json"
+  rest "$url/jobs/$job/justin?include-applied-profile=true" > "$report/$estimator-memory-applied.json"
   jq -en --arg vertex "$vertex" \
     --slurpfile request "$report/$estimator-memory-request.json" \
     --slurpfile observed "$report/$estimator-memory-applied.json" '
