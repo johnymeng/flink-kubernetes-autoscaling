@@ -46,7 +46,8 @@ nodes:
       - hostPath: $work/shared
         containerPath: /ci/shared
 CONFIG
-kind create cluster --name "$cluster" --image kindest/node:v1.32.2 --config "$work/kind.yaml" --wait 120s
+node_image=kindest/node:v1.32.2@sha256:f226345927d7e348497136874b6d207e0b32cc52154ad8323129352923a3142f
+kind create cluster --name "$cluster" --image "$node_image" --config "$work/kind.yaml" --wait 120s
 # The registry digest used for a published image remains recorded in its release
 # manifest. Load the same local image IDs into kind using run-specific names.
 benchmark_local="a4s-ci-benchmark:$cluster"
@@ -132,6 +133,7 @@ spec:
     jobmanager.adaptive-scheduler.resource-stabilization-timeout: "2s"
     taskmanager.numberOfTaskSlots: "4"
     taskmanager.cpu.cores: "4"
+    kubernetes.taskmanager.cpu.amount: "1"
     taskmanager.memory.managed.size: "640m"
     taskmanager.memory.network.min: "192m"
     taskmanager.memory.network.max: "192m"

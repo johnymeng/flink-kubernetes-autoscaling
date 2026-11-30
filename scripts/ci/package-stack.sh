@@ -5,16 +5,16 @@ out="$(realpath "${1:?Usage: package-stack.sh OUTPUT_DIR}")"
 sha="$(git rev-parse HEAD)"
 runtime=sources/flink/flink-runtime-1-18-a4s
 operator=sources/operators/flink-kubernetes-operator-a4s
-dist="$runtime/flink-dist/target/flink-1.18-SNAPSHOT-bin/flink-1.18-SNAPSHOT"
+distribution=flink-dist/target/flink-1.18-SNAPSHOT-bin
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
 # Copy only files produced by the verified build into the Docker build contexts.
 runtime_context="$tmp/runtime"
 operator_context="$tmp/operator"
-mkdir -p "$runtime_context/$(dirname "$dist" | sed "s|^$runtime/||")" \
+mkdir -p "$runtime_context/$distribution" \
   "$operator_context/app/tools/license" "$tmp/licenses/jars"
-cp -a "$dist" "$runtime_context/$(dirname "$dist" | sed "s|^$runtime/||")/"
+cp -a "$runtime/$distribution/flink-1.18-SNAPSHOT" "$runtime_context/$distribution/"
 
 for module in flink-kubernetes-operator flink-kubernetes-webhook flink-kubernetes-standalone; do
   mkdir -p "$operator_context/app/$module/target"
@@ -49,22 +49,28 @@ export MAVEN_OPTS="${MAVEN_OPTS:-} -Dmaven.repo.local=$out/maven-a4s -Xmx3g"
 bash images/flink-benchmark-runtime/build.sh --force-datastream-build \
   --runtime-image "a4s-runtime:$sha" --local-image "a4s-benchmark:$sha"
 
-# Match the bytes of the native library embedded by the distribution shade step.
+# Compare the library embedded in both images with the freshly tested JNI.
 for component in runtime benchmark; do
   container="$(docker create "a4s-$component:$sha")"
-  docker cp "$container:/opt/flink/lib/flink-dist-1.18-SNAPSHOT.jar" "$tmp/$component.jar" || {
+  mkdir -p "$tmp/$component/lib"
+  if ! docker cp "$container:/opt/flink/lib/." "$tmp/$component/lib" ||
+     ! docker cp "$container:/opt/flink/examples/." "$tmp/$component/examples"; then
     docker rm "$container"
     exit 1
-  }
+  fi
   docker rm "$container"
-  unzip -p "$tmp/$component.jar" librocksdbjni-linux64.so > "$tmp/$component.so"
+  unzip -p "$tmp/$component/lib/flink-dist-1.18-SNAPSHOT.jar" librocksdbjni-linux64.so > "$tmp/$component.so"
   cmp "$out/librocksdbjni-linux64.so" "$tmp/$component.so"
+  docker run --rm --entrypoint bash "a4s-$component:$sha" -ec 'java -version && /opt/flink/bin/flink --version'
 done
 
 {
   printf 'revision %s\n' "$sha"
   git submodule status --recursive
   cat "$out"/{maven,compiler-default,jdk-native-default,native-flags-default}.txt "$out/native.sha256"
-  sha256sum "$tmp/runtime.jar" "$tmp/benchmark.jar"
-  find "$operator_context/app" -name '*.jar' -exec sha256sum {} +
+  (
+    cd "$tmp"
+    find runtime/lib benchmark/lib benchmark/examples/justin operator/app -name '*.jar' -print0 |
+      sort -z | xargs -0 sha256sum
+  )
 } > "$out/build-provenance.txt"
