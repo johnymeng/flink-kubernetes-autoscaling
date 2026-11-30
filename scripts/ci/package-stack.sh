@@ -12,9 +12,9 @@ trap 'rm -rf "$tmp"' EXIT
 # Copy only files produced by the verified build into the Docker build contexts.
 runtime_context="$tmp/runtime"
 operator_context="$tmp/operator"
-mkdir -p "$runtime_context/$distribution" \
+mkdir -p "$runtime_context/app/$distribution" \
   "$operator_context/app/tools/license" "$tmp/licenses/jars"
-cp -a "$runtime/$distribution/flink-1.18-SNAPSHOT" "$runtime_context/$distribution/"
+cp -a "$runtime/$distribution/flink-1.18-SNAPSHOT" "$runtime_context/app/$distribution/"
 
 for module in flink-kubernetes-operator flink-kubernetes-webhook flink-kubernetes-standalone; do
   mkdir -p "$operator_context/app/$module/target"
