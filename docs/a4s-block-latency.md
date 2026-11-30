@@ -190,3 +190,5 @@ sample so the REST response can still carry cache timing counters.
 Fixed-allocation replay can test timing prediction and processing-cost error.
 A run with scaling actuation enabled measures effects on memory and slot
 decisions.
+
+The validation report records the Q8 placement replays and Azure Q20 forecast measurements. [Online throughput validation](a4s-online-throughput-validation.md)
