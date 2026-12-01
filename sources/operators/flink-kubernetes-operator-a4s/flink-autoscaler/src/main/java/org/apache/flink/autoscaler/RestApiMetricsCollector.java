@@ -21,6 +21,7 @@ import org.apache.flink.api.common.JobID;
 import org.apache.flink.a4s.core.MissRateCurve;
 import org.apache.flink.autoscaler.a4s.CacheCostSample;
 import org.apache.flink.autoscaler.a4s.SourceSupply;
+import org.apache.flink.autoscaler.a4s.CompactionPressure;
 import org.apache.flink.autoscaler.topology.JobTopology;
 import org.apache.flink.autoscaler.utils.a4s.A4SAggregatedMetricsResponseBody;
 import org.apache.flink.autoscaler.utils.a4s.A4SAggregatedVertexMetricsHeaders;
@@ -95,6 +96,12 @@ public class RestApiMetricsCollector<KEY, Context extends JobAutoScalerContext<K
             Context ctx, JobTopology topology, Map<JobVertexID, Map<String, FlinkMetric>> metricNames,
             Map<JobVertexID, List<CacheCostSample>> cacheSamples, Instant running, Clock clock) {
         return RestSourceSupplyMetrics.query(ctx, topology, metricNames, cacheSamples, running, clock);
+    }
+
+    @Override
+    protected Map<JobVertexID, CompactionPressure.Snapshot> queryCompactionPressure(Context context,
+            Map<JobVertexID, List<CacheCostSample>> cacheSamples, Instant running, Clock clock) {
+        return RestCompactionMetrics.query(context, cacheSamples, running, clock);
     }
 
     @Override

@@ -143,7 +143,7 @@ final class RestSourceSupplyMetrics {
         return inputs;
     }
 
-    private static CompletableFuture<JobVertexDetailsInfo> readDetails(RestClusterClient<?> client, JobID job,
+    static CompletableFuture<JobVertexDetailsInfo> readDetails(RestClusterClient<?> client, JobID job,
             JobVertexID vertex) {
         var headers = JobVertexDetailsHeaders.getInstance();
         var parameters = headers.getUnresolvedMessageParameters();
@@ -230,7 +230,7 @@ final class RestSourceSupplyMetrics {
                 responded, roster, sourceCounters, emitted, received, totalPending);
     }
 
-    private static List<SubtaskExecutionAttemptDetailsInfo> taskRoster(JobVertexDetailsInfo details, int parallelism,
+    static List<SubtaskExecutionAttemptDetailsInfo> taskRoster(JobVertexDetailsInfo details, int parallelism,
             long started) {
         var tasks = new ArrayList<>(details.getSubtasks());
         if (parallelism <= 0 || tasks.size() != parallelism) {
@@ -247,7 +247,7 @@ final class RestSourceSupplyMetrics {
         return tasks;
     }
 
-    private static String identity(JobVertexID vertex, SubtaskExecutionAttemptDetailsInfo task) {
+    static String identity(JobVertexID vertex, SubtaskExecutionAttemptDetailsInfo task) {
         return vertex.toHexString() + ":" + task.getSubtaskIndex() + ":" + task.getAttempt()
                 + ":" + task.getStartTime() + ":" + task.getTaskmanagerId();
     }

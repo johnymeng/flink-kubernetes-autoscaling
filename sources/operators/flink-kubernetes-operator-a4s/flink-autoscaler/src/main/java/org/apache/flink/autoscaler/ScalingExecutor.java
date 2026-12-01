@@ -20,6 +20,7 @@ package org.apache.flink.autoscaler;
 import org.apache.flink.annotation.VisibleForTesting;
 import org.apache.flink.api.common.JobID;
 import org.apache.flink.autoscaler.a4s.CacheCostSample;
+import org.apache.flink.autoscaler.a4s.CompactionPressure;
 import org.apache.flink.autoscaler.config.AutoScalerOptions;
 import org.apache.flink.autoscaler.event.AutoScalerEventHandler;
 import org.apache.flink.autoscaler.metrics.EvaluatedMetrics;
@@ -33,6 +34,7 @@ import org.apache.flink.autoscaler.a4s.A4S;
 import org.apache.flink.autoscaler.a4s.A4S.Decision;
 import org.apache.flink.autoscaler.a4s.RecoveryThroughput;
 import org.apache.flink.autoscaler.a4s.RecoveryThroughput.ReplayWork;
+import org.apache.flink.autoscaler.a4s.SourceSupply;
 import org.apache.flink.runtime.rest.messages.checkpoints.CheckpointStatistics.CompletedCheckpointStatistics;
 import org.apache.flink.runtime.rest.messages.checkpoints.CheckpointingStatisticsHeaders;
 import org.apache.flink.runtime.rest.messages.checkpoints.CheckpointStatisticDetailsHeaders;
@@ -216,9 +218,18 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
                     var work = replayWork(evaluatedMetrics, collectedMetrics, checkpoint, restartTime, now);
                     prepareRecoveryForecasts(conf, context.getJobID(), currentScalingConf, evaluatedMetrics,
                             scalingSummaries, scalingHistory, work, context.getResourceInstanceId().orElse(null));
+                    if (collectedMetrics != null && conf.get(A4S_RECOVERY_EARLY_SOURCE_BRIDGE)) {
+                        scalingSummaries.forEach((id, summary) -> {
+                            var forecast = summary.getRecoveryThroughput();
+                            if (forecast != null) {
+                                SourceSupply.arrivalAnchor(collectedMetrics.getMetricHistory(), id, now)
+                                        .ifPresent(forecast::setOldSourceArrival);
+                            }
+                        });
+                    }
                     checkpoint.filter(latest -> decisionCheckpoint(latest, collectedMetrics, now))
                             .ifPresent(latest -> recordCheckpointPressure(context, scalingSummaries,
-                                    scalingHistory, evaluatedMetrics, work, latest, now));
+                                    scalingHistory, evaluatedMetrics, work, latest, now, collectedMetrics));
                     publishRecoveryForecasts(conf, evaluatedMetrics, scalingSummaries);
                 }
             } else {
@@ -415,6 +426,20 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
                         forecast.getUncalibratedRate(), forecast.getExpectedRate(),
                         forecast.getHistoricalLowRate(), forecast.getHistoricalHighRate());
             }
+            if (conf.get(A4S_RECOVERY_COMPACTION_TRANSFER) && forecast.getPressureCalibrationScope() != null) {
+                var pressure = forecast.getOldCompactionPressure();
+                LOG.info("A4S_TARGET_COMPACTION_TRANSFER vertex={} availableMillis={} startMillis={} endMillis={} "
+                                + "oldLogicalWriteBytes={} oldCompactionBytes={} oldProcessedRecords={} oldAmplification={} "
+                                + "donorDecisionMillis={} donorAmplification={} unadjustedDonorPoint={} "
+                                + "adjustedPoint={} coldPoint={} support={}",
+                        id, pressure == null ? null : pressure.getAvailableMillis(),
+                        pressure == null ? null : pressure.getStartMillis(), pressure == null ? null : pressure.getEndMillis(),
+                        pressure == null ? null : pressure.getLogicalWriteBytes(),
+                        pressure == null ? null : pressure.getCompactBytes(), pressure == null ? null : pressure.getRecords(),
+                        pressure == null ? null : pressure.amplification(), forecast.getCompactionDonorDecisionMillis(),
+                        forecast.getCompactionDonorAmplification(), forecast.getCompactionDonorUnadjustedRate(),
+                        forecast.getCompactionAdjustedRate(), forecast.getUncalibratedRate(), forecast.getSupportStatus());
+            }
             if (forecast.getReplayWork() != null) {
                 var inputs = forecast.getReplayWork();
                 LOG.info("A4S_TARGET_REPLAY_WORK vertex={} checkpoint={} checkpointTriggerMillis={} "
@@ -513,7 +538,8 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
 
     private void recordCheckpointPressure(Context context, Map<JobVertexID, ScalingSummary> summaries,
             Map<JobVertexID, SortedMap<Instant, ScalingSummary>> history, EvaluatedMetrics evaluated,
-            Map<JobVertexID, ReplayWork> work, CompletedCheckpointStatistics latest, Instant decision) {
+            Map<JobVertexID, ReplayWork> work, CompletedCheckpointStatistics latest, Instant decision,
+            @Nullable CollectedMetricHistory collected) {
         var exposed = new HashMap<JobVertexID, RecoveryThroughput>();
         summaries.forEach((id, summary) -> {
             var forecast = summary.getRecoveryThroughput();
@@ -565,9 +591,16 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
                     forecast.applyContractionPressure(latest.getId(), latest.getLatestAckTimestamp(),
                             task.getStateSize(), perSlot, duty, pending, previous);
                     if (scopedCalibration) {
-                        forecast.applyPressureRecoveryHistory(pressureRecoveryHistory(
+                        var compatibleHistory = pressureRecoveryHistory(
                                 history.getOrDefault(id, Collections.emptySortedMap()), decision,
-                                context.getConfiguration().get(VERTEX_SCALING_HISTORY_AGE)));
+                                context.getConfiguration().get(VERTEX_SCALING_HISTORY_AGE));
+                        forecast.applyPressureRecoveryHistory(compatibleHistory);
+                        if (collected != null && context.getConfiguration().get(A4S_RECOVERY_COMPACTION_TRANSFER)) {
+                            CompactionPressure.observe(collected.getMetricHistory(), id, context.getJobID().toString(),
+                                            collected.getJobRunningTs().toEpochMilli(), decision)
+                                    .ifPresent(forecast::setOldCompactionPressure);
+                            forecast.applyCompactionRecoveryHistory(compatibleHistory);
+                        }
                     }
                     LOG.info("A4S_TARGET_STATE_PRESSURE vertex={} checkpoint={} checkpointTriggerMillis={} "
                                     + "completedMillis={} checkpointAgeMillis={} "

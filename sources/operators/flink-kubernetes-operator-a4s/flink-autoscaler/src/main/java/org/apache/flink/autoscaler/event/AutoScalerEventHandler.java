@@ -108,7 +108,15 @@ public interface AutoScalerEventHandler<KEY, Context extends JobAutoScalerContex
     default void handleTargetForecastEvent(
             Context context, JobVertexID vertex, Instant decision, RecoveryThroughput forecast) {
         String support;
-        if (forecast.getLearnedRecoveryRatio() != null) {
+        if (forecast.getCompactionAdjustedRate() != null) {
+            support = String.format(Locale.ROOT,
+                    "Experimental compaction adjustment from one observed same-deployment recovery at %s. "
+                            + "The unadjusted transfer was %.0f records/s and the cold point was %.0f records/s. "
+                            + "Old engine compaction bytes per logical write byte changed from %.2f to %.2f.",
+                    Instant.ofEpochMilli(forecast.getCompactionDonorDecisionMillis()),
+                    forecast.getCompactionDonorUnadjustedRate(), forecast.getUncalibratedRate(),
+                    forecast.getCompactionDonorAmplification(), forecast.getOldCompactionPressure().amplification());
+        } else if (forecast.getLearnedRecoveryRatio() != null) {
             support = String.format(Locale.ROOT,
                     "Learned from %d verified same-deployment recoveries. The median ratio of restored to old "
                             + "throughput was %.3f. The cold point was %.0f records/s.",

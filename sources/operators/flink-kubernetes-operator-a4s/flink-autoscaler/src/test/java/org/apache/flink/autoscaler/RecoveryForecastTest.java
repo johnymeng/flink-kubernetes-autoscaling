@@ -333,6 +333,53 @@ class RecoveryForecastTest {
         assertEquals(22.0, current.getExpectedRate(), 1e-9);
     }
 
+    @Test
+    void adjustsAQualifiedSameJobDonorForHigherMeasuredCompactionPressure() {
+        var donor = pressuredEpisode(22, 10_000);
+        donor.setOldPressurePendingRecords(600.0);
+        donor.setTargetBackloggedMillis(40_000);
+        donor.setOldCompactionPressure(new org.apache.flink.autoscaler.a4s.CompactionPressure.Observation(
+                140_000, 190_000, 190_100, 10_000, 1_000_000, 4_000_000, 80, 120));
+        Instant previous = Instant.ofEpochSecond(200);
+        var history = new TreeMap<>(Map.of(previous, donor));
+        var current = compactionReturn();
+        current.applyPressureRecoveryHistory(history);
+        assertEquals(0, current.getMatchingTransitions());
+        current.applyCompactionRecoveryHistory(history);
+        assertEquals(11.0, current.getExpectedRate(), 1e-9);
+        assertEquals(22.0, current.getCompactionDonorUnadjustedRate(), 1e-9);
+        assertEquals(RecoveryThroughput.SupportStatus.AMPLIFICATION_ADJUSTED_CACHE_PRESSURE_RECOVERY,
+                current.getSupportStatus());
+        assertEquals(previous.toEpochMilli(), current.getCompactionDonorDecisionMillis());
+        assertNull(current.getHistoricalLowRate());
+
+        donor.setTargetBackloggedMillis(29_999);
+        var insufficientTargetQueue = compactionReturn();
+        insufficientTargetQueue.applyCompactionRecoveryHistory(history);
+        assertNull(insufficientTargetQueue.getCompactionAdjustedRate());
+        assertEquals(insufficientTargetQueue.getUncalibratedRate(), insufficientTargetQueue.getExpectedRate());
+
+        donor.setTargetBackloggedMillis(40_000);
+        donor.setJobId("unrelated");
+        var separate = compactionReturn();
+        separate.applyCompactionRecoveryHistory(history);
+        assertNull(separate.getCompactionAdjustedRate());
+        donor.setJobId("job");
+
+        var incompatibleWrites = compactionReturn();
+        incompatibleWrites.getOldCompactionPressure().setMaxWriteBytesPerRecord(45);
+        incompatibleWrites.applyCompactionRecoveryHistory(history);
+        assertNull(incompatibleWrites.getCompactionAdjustedRate());
+    }
+
+    private static RecoveryThroughput compactionReturn() {
+        var forecast = pressuredEpisode(0, 20_000);
+        forecast.setOldPressurePendingRecords(1_500.0);
+        forecast.setOldCompactionPressure(new org.apache.flink.autoscaler.a4s.CompactionPressure.Observation(
+                8_100_000, 8_150_000, 8_150_100, 10_000, 1_000_000, 8_000_000, 85, 115));
+        return forecast;
+    }
+
     private static RecoveryThroughput pressuredEpisode(long measuredRate) {
         return pressuredEpisode(measuredRate, 1_000);
     }

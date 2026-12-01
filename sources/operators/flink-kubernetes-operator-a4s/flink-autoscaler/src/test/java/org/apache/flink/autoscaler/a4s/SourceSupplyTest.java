@@ -127,6 +127,50 @@ class SourceSupplyTest {
                 SourceSupply.assess(observations, 123_000L).getStatus());
     }
 
+    @Test
+    void carriesOnlyTheOldArrivalRateOntoAConservedReplacementInterval() {
+        var before = trajectoryAt(0, 12_000, 22_000);
+        before.forEach(s -> s.getRoster()[0] = "source:0:old-attempt");
+        var anchor = SourceSupply.arrivalAnchor(before, 123_000).orElseThrow();
+
+        var later = trajectoryAt(0, 10_000);
+        for (var sample : later) {
+            sample.setSampledMillis(sample.getSampledMillis() + 40_000);
+            sample.setAvailableMillis(sample.getAvailableMillis() + 40_000);
+            sample.setRunningGenerationMillis(139_000);
+            sample.getRoster()[0] = "source:0:new-attempt";
+        }
+        var first = later.get(0);
+        var latest = later.get(1);
+        first.setSourceRecords(new long[]{1_100});
+        first.setEmittedRecords(new long[]{1_000});
+        first.setReceivedRecords(new long[]{500});
+        first.setPendingRecords(0);
+        latest.setSourceRecords(new long[]{16_100});
+        latest.setEmittedRecords(new long[]{16_000});
+        latest.setReceivedRecords(new long[]{15_500});
+        latest.setPendingRecords(100);
+        var status = SourceSupply.assessRecovery(later, 151_000, anchor);
+        assertEquals(SourceSupply.Status.ELIGIBLE_WITH_OLD_ARRIVAL, status.getStatus());
+        var estimate = status.getEstimate().orElseThrow();
+        assertEquals(12_000, estimate.getArrivalRate());
+        assertEquals(600, estimate.getInFlightRecords());
+        assertEquals(12_000 + 12_700.0 / 60, estimate.getAvailableRate(), 1e-6);
+
+        latest.setPendingRecords(180_000);
+        assertEquals(19_500, SourceSupply.assessRecovery(later, 151_000, anchor)
+                .getEstimate().orElseThrow().getArrivalRate());
+
+        latest.getRoster()[0] = "anotherSource:0:new-attempt";
+        assertEquals(SourceSupply.Status.ROSTER_CHANGED,
+                SourceSupply.assessRecovery(later, 151_000, anchor).getStatus());
+        latest.getRoster()[0] = "source:0:new-attempt";
+
+        anchor.setSampledMillis(80_000);
+        assertEquals(SourceSupply.Status.INSUFFICIENT_ACCOUNTING_WINDOWS,
+                SourceSupply.assessRecovery(later, 151_000, anchor).getStatus());
+    }
+
     private static List<SourceSupply.Snapshot> trajectoryAt(long... offsets) {
         var observations = new ArrayList<SourceSupply.Snapshot>();
         for (long offset : offsets) {

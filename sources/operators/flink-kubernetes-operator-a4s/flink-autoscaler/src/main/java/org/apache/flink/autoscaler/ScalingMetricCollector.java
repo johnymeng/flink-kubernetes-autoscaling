@@ -18,6 +18,7 @@
 package org.apache.flink.autoscaler;
 
 import org.apache.flink.autoscaler.a4s.SourceSupply;
+import org.apache.flink.autoscaler.a4s.CompactionPressure;
 
 import org.apache.flink.annotation.VisibleForTesting;
 import org.apache.flink.api.common.JobID;
@@ -175,6 +176,14 @@ public abstract class ScalingMetricCollector<KEY, Context extends JobAutoScalerC
             if (!supply.isEmpty()) {
                 scalingMetrics.setSourceSupply(supply);
             }
+            if (!isStabilizing && conf.get(AutoScalerOptions.A4S_RECOVERY_COMPACTION_TRANSFER)
+                    && conf.getOptional(AutoScalerOptions.A4S_RECOVERY_CALIBRATION_SCOPE)
+                            .filter(scope -> !scope.isBlank()).isPresent()) {
+                var compaction = queryCompactionPressure(ctx, cacheCostSamples, jobRunningTs, clock);
+                if (!compaction.isEmpty()) {
+                    scalingMetrics.setCompactionPressure(compaction);
+                }
+            }
         }
 
         // Add scaling metrics to history if they were computed successfully
@@ -198,6 +207,11 @@ public abstract class ScalingMetricCollector<KEY, Context extends JobAutoScalerC
         }
         stateStore.storeCollectedMetrics(ctx, metricHistory);
         return collectedMetrics;
+    }
+
+    protected Map<JobVertexID, CompactionPressure.Snapshot> queryCompactionPressure(Context context,
+            Map<JobVertexID, List<CacheCostSample>> cacheSamples, Instant running, Clock clock) {
+        return Map.of();
     }
 
     protected abstract Map<FlinkMetric, Metric> queryJmMetrics(Context ctx) throws Exception;

@@ -31,6 +31,7 @@ import org.apache.flink.autoscaler.metrics.ScalingMetric;
 import org.apache.flink.autoscaler.metrics.EvaluatedScalingMetric;
 import org.apache.flink.autoscaler.a4s.RecoveryThroughput;
 import org.apache.flink.autoscaler.a4s.CacheCostSample;
+import org.apache.flink.autoscaler.a4s.OnlineWallThroughput;
 import org.apache.flink.autoscaler.realizer.ScalingRealizer;
 import org.apache.flink.autoscaler.state.AutoScalerStateStore;
 import org.apache.flink.autoscaler.tuning.ConfigChanges;
@@ -354,7 +355,8 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
             forecast.remember(samples, lastObserved);
             changed = true;
             double uncapped = forecast.update(measured.get(), elapsed);
-            var assessment = SourceSupply.assess(history, item.getKey(), issueTime);
+            var arrivalAnchor = forecast.getOldSourceArrival();
+            var assessment = SourceSupply.assessRecovery(history, item.getKey(), issueTime, arrivalAnchor);
             var supply = assessment.getEstimate();
             double updated = Math.min(uncapped, supply.map(SourceSupply.Estimate::getAvailableRate)
                     .orElse(Double.POSITIVE_INFINITY));
@@ -374,13 +376,27 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
                 var evidence = supply.orElseThrow();
                 LOG.info("A4S_RECOVERY_INPUT_CAP vertex={} decision={} recoveryEpisode={} arrivalRate={} "
                                 + "pendingRecords={} inFlightRecords={} sampledMillis={} dataAgeMillis={} "
-                                + "previousWindowMillis={} recentWindowMillis={} sourceChainInventoryRecords={}",
+                                + "previousWindowMillis={} recentWindowMillis={} sourceChainInventoryRecords={} "
+                                + "preResizeArrivalRate={} preResizeObservationMillis={}",
                         item.getKey(), decision, forecast.getRecoveryEpisode(), evidence.getArrivalRate(),
                         evidence.getPendingRecords(), evidence.getInFlightRecords(), evidence.getSampledMillis(),
                         evidence.getDataAgeMillis(), evidence.getPreviousWindowMillis(), evidence.getRecentWindowMillis(),
-                        evidence.getSourceChainInventoryRecords());
+                        evidence.getSourceChainInventoryRecords(),
+                        assessment.getStatus() == SourceSupply.Status.ELIGIBLE_WITH_OLD_ARRIVAL
+                                ? arrivalAnchor.getArrivalRate() : null,
+                        assessment.getStatus() == SourceSupply.Status.ELIGIBLE_WITH_OLD_ARRIVAL
+                                ? arrivalAnchor.getSampledMillis() : null);
             }
             if (finished) {
+                if (issueTime != null && forecast.getOldCompactionPressure() != null
+                        && forecast.getMeasuredFirstMinute() != null) {
+                    long startMillis = start.stream().mapToLong(CacheCostSample::getObservedAtMillis).max().orElseThrow();
+                    long endMillis = startMillis + 1_000L * OnlineWallThroughput.FORECAST_SECONDS;
+                    forecast.setTargetBackloggedMillis(SourceSupply.observedBacklogMillis(history, item.getKey(),
+                            jobId.toString(), running.toEpochMilli(), startMillis, endMillis, issueTime));
+                    LOG.info("A4S_RECOVERY_TARGET_BACKLOG vertex={} decision={} recoveryEpisode={} observedBacklogMillis={}",
+                            item.getKey(), decision, forecast.getRecoveryEpisode(), forecast.getTargetBackloggedMillis());
+                }
                 forecast.close();
             }
         }

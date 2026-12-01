@@ -57,6 +57,18 @@ public final class SourceSupply {
         private double pendingRecords;
     }
 
+    /** Causal old arrival-rate witness. Cumulative counts never cross an attempt reset. */
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class ArrivalAnchor {
+        private String jobId;
+        private long runningGenerationMillis;
+        private String[] sourceRanks;
+        private long sampledMillis;
+        private double arrivalRate;
+    }
+
     @Value
     public static class Estimate {
         double availableRate;
@@ -72,6 +84,7 @@ public final class SourceSupply {
 
     public enum Status {
         ELIGIBLE,
+        ELIGIBLE_WITH_OLD_ARRIVAL,
         MISSING_SAMPLE,
         SAMPLE_AFTER_ISSUE,
         INVALID_SAMPLE,
@@ -187,10 +200,129 @@ public final class SourceSupply {
         if (issue == null) {
             return unavailable(Status.MISSING_SAMPLE);
         }
-        var observations = history.tailMap(issue.minusMillis(2 * MAX_INTERVAL_MILLIS + MAX_SAMPLE_AGE_MILLIS))
+        return assess(recentObservations(history, vertex, issue), issue.toEpochMilli());
+    }
+
+    public static Optional<ArrivalAnchor> arrivalAnchor(SortedMap<Instant, CollectedMetrics> history,
+            JobVertexID vertex, Instant issue) {
+        return arrivalAnchor(recentObservations(history, vertex, issue), issue.toEpochMilli());
+    }
+
+    static Optional<ArrivalAnchor> arrivalAnchor(List<Snapshot> observations, long issueMillis) {
+        return assess(observations, issueMillis).getEstimate().flatMap(estimate -> {
+            var sample = observations.get(observations.size() - 1);
+            var sources = sourceRanks(sample);
+            return sources.length == 0 ? Optional.empty() : Optional.of(new ArrivalAnchor(
+                    sample.jobId, sample.runningGenerationMillis, sources, sample.sampledMillis, estimate.arrivalRate));
+        });
+    }
+
+    /** Use an old rate only with a fresh, internally conserved interval on the replacement. */
+    public static Assessment assessRecovery(SortedMap<Instant, CollectedMetrics> history,
+            JobVertexID vertex, Instant issue, ArrivalAnchor anchor) {
+        if (issue == null) {
+            return unavailable(Status.MISSING_SAMPLE);
+        }
+        return assessRecovery(recentObservations(history, vertex, issue), issue.toEpochMilli(), anchor);
+    }
+
+    static Assessment assessRecovery(List<Snapshot> observations, long issueMillis, ArrivalAnchor anchor) {
+        var ordinary = assess(observations, issueMillis);
+        if (anchor == null || ordinary.getEstimate().isPresent()
+                || (ordinary.status != Status.INSUFFICIENT_ACCOUNTING_WINDOWS && ordinary.status != Status.ROSTER_CHANGED
+                    && ordinary.status != Status.MISSING_SAMPLE)
+                || issueMillis - anchor.sampledMillis > 1_000L * OnlineWallThroughput.FORECAST_SECONDS
+                || !Double.isFinite(anchor.arrivalRate) || anchor.arrivalRate < 0) {
+            return ordinary;
+        }
+        if (observations.isEmpty()) {
+            return ordinary;
+        }
+        var latest = observations.get(observations.size() - 1);
+        if (validity(latest, issueMillis) != Status.ELIGIBLE || !conservesSourceOutput(latest)
+                || issueMillis - latest.sampledMillis > MAX_SAMPLE_AGE_MILLIS
+                || !latest.jobId.equals(anchor.jobId) || latest.runningGenerationMillis <= anchor.runningGenerationMillis
+                || latest.runningGenerationMillis <= anchor.sampledMillis
+                || anchor.sourceRanks == null || anchor.sourceRanks.length == 0
+                || !Arrays.equals(anchor.sourceRanks, sourceRanks(latest))) {
+            return ordinary;
+        }
+        double arrival = anchor.arrivalRate;
+        double inFlight = inFlight(latest);
+        long matchedDuration = 0;
+        var after = latest;
+        for (int i = observations.size() - 2; i >= 0; i--) {
+            var before = observations.get(i);
+            if (continuity(before, after, issueMillis) != Status.ELIGIBLE
+                    || !conservesSourceOutput(before)
+                    || latest.sampledMillis - before.sampledMillis > MAX_INTERVAL_MILLIS) {
+                break;
+            }
+            after = before;
+            if (accounting(before, latest) == Status.ELIGIBLE) {
+                arrival = Math.max(arrival, arrivalRate(before, latest));
+                inFlight = Math.max(inFlight, inFlight(before));
+                matchedDuration = latest.sampledMillis - before.sampledMillis;
+            }
+        }
+        if (matchedDuration == 0) {
+            return ordinary;
+        }
+        long age = issueMillis - latest.sampledMillis;
+        double available = arrival + (latest.pendingRecords + inFlight + arrival * age / 1000)
+                / OnlineWallThroughput.FORECAST_SECONDS;
+        return Double.isFinite(available)
+                ? new Assessment(Status.ELIGIBLE_WITH_OLD_ARRIVAL, Optional.of(new Estimate(available, arrival,
+                        latest.pendingRecords, inFlight, sourceChainInventory(latest), latest.sampledMillis,
+                        age, 0, matchedDuration)))
+                : ordinary;
+    }
+
+    private static List<Snapshot> recentObservations(SortedMap<Instant, CollectedMetrics> history,
+            JobVertexID vertex, Instant issue) {
+        return history.tailMap(issue.minusMillis(2 * MAX_INTERVAL_MILLIS + MAX_SAMPLE_AGE_MILLIS))
                 .values().stream().map(CollectedMetrics::getSourceSupply)
                 .map(supply -> supply == null ? null : supply.get(vertex)).collect(Collectors.toList());
-        return assess(observations, issue.toEpochMilli());
+    }
+
+    /** Longest directly observed interval with a positive conservative external queue bound. */
+    public static long observedBacklogMillis(SortedMap<Instant, CollectedMetrics> history,
+            JobVertexID vertex, String job, long generation, long from, long to, Instant issue) {
+        var frames = history.tailMap(Instant.ofEpochMilli(from - MAX_SAMPLE_AGE_MILLIS));
+        long longest = 0;
+        long covered = 0;
+        Snapshot previous = null;
+        for (var frame : frames.values()) {
+            var map = frame.getSourceSupply();
+            var current = map == null ? null : map.get(vertex);
+            if (validity(current, issue.toEpochMilli()) != Status.ELIGIBLE || !job.equals(current.jobId)
+                    || generation != current.runningGenerationMillis || !conservesSourceOutput(current)) {
+                previous = null;
+                covered = 0;
+                continue;
+            }
+            if (previous != null && continuity(previous, current, issue.toEpochMilli()) == Status.ELIGIBLE
+                    && previous.pendingRecords > producedRecords(previous, current)) {
+                covered += Math.max(0, Math.min(to, current.sampledMillis) - Math.max(from, previous.sampledMillis));
+                longest = Math.max(longest, covered);
+            } else {
+                covered = 0;
+            }
+            previous = current;
+        }
+        return longest;
+    }
+
+    private static String[] sourceRanks(Snapshot sample) {
+        var ranks = new String[sample.sourceRecords.length];
+        for (int i = 0; i < ranks.length; i++) {
+            String[] attempt = sample.roster[i].split(":", 3);
+            if (attempt.length != 3 || attempt[0].isEmpty() || attempt[1].isEmpty()) {
+                return new String[0];
+            }
+            ranks[i] = attempt[0] + ":" + attempt[1];
+        }
+        return ranks;
     }
 
     private static Assessment unavailable(Status status) {
@@ -287,13 +419,21 @@ public final class SourceSupply {
         return inventory;
     }
 
+    private static double inFlight(Snapshot sample) {
+        return sourceChainInventory(sample) + Math.max(0, sum(sample.emittedRecords) - sum(sample.receivedRecords));
+    }
+
     private static double arrivalRate(Snapshot before, Snapshot after) {
+        return (producedRecords(before, after) + after.pendingRecords - before.pendingRecords)
+                * 1000 / (after.sampledMillis - before.sampledMillis);
+    }
+
+    private static double producedRecords(Snapshot before, Snapshot after) {
         double produced = 0;
         for (int i = 0; i < before.sourceRecords.length; i++) {
             produced += after.sourceRecords[i] - before.sourceRecords[i];
         }
-        return (produced + after.pendingRecords - before.pendingRecords)
-                * 1000 / (after.sampledMillis - before.sampledMillis);
+        return produced;
     }
 
     private static double sum(long[] values) {

@@ -39,6 +39,7 @@ public class RecoveryThroughput {
     private static final double MAX_CURRENT_WALL_DECLINE = 0.05;
     private static final double EMPTY_QUEUE_SECONDS = 5;
     private static final double PRESSURE_COMPARABILITY_SECONDS = 5;
+    private static final long MIN_TARGET_BACKLOG_MILLIS = 1_000L * OnlineWallThroughput.FORECAST_SECONDS / 2;
 
     private String jobId;
     private String resourceInstanceId;
@@ -66,6 +67,13 @@ public class RecoveryThroughput {
     private Double productiveRateBeforeBufferAdjustment;
     private Double targetWriteBufferToMemtableRatio;
     private Double productiveParallelismScale;
+    private SourceSupply.ArrivalAnchor oldSourceArrival;
+    private CompactionPressure.Observation oldCompactionPressure;
+    private long targetBackloggedMillis;
+    private Double compactionAdjustedRate;
+    private Double compactionDonorUnadjustedRate;
+    private Double compactionDonorAmplification;
+    private Long compactionDonorDecisionMillis;
     private int matchingTransitions;
     private Double historicalLowRate;
     private Double historicalHighRate;
@@ -250,6 +258,12 @@ public class RecoveryThroughput {
     }
 
     private boolean matchesPressureRecovery(RecoveryThroughput other) {
+        return isComparablePressureRecovery(other)
+                && Math.abs(oldPressurePendingRecords / trailingRate - other.oldPressurePendingRecords / other.trailingRate)
+                        <= PRESSURE_COMPARABILITY_SECONDS;
+    }
+
+    private boolean isComparablePressureRecovery(RecoveryThroughput other) {
         if (other == null || !other.hasPressureCalibrationEvidence() || !other.closed || !other.hasAdvancingEpisode()
                 || other.measuredFirstMinute == null || !Double.isFinite(other.measuredFirstMinute)
                 || other.measuredFirstMinute <= 0 || other.maximumInterpolationSeconds == null
@@ -260,7 +274,7 @@ public class RecoveryThroughput {
         }
         // Compare the uncovered share so more logical state in an already out-of-cache
         // regime need not invalidate a donor. Allow at most one short observation's worth
-        // of difference over the first minute in state exposure, busy time, or queued work.
+        // of difference over the first minute in state exposure and old busy time.
         return pressureCalibrationScope.equals(other.pressureCalibrationScope)
                 && Objects.equals(resourceInstanceId, other.resourceInstanceId)
                 && Objects.equals(jobId, other.jobId)
@@ -272,9 +286,49 @@ public class RecoveryThroughput {
                 && Math.abs(uncoveredStateShare() - other.uncoveredStateShare())
                         * OnlineWallThroughput.FORECAST_SECONDS <= PRESSURE_COMPARABILITY_SECONDS
                 && Math.abs(oldPressureDuty - other.oldPressureDuty) * OnlineWallThroughput.FORECAST_SECONDS
-                        <= PRESSURE_COMPARABILITY_SECONDS
-                && Math.abs(oldPressurePendingRecords / trailingRate - other.oldPressurePendingRecords / other.trailingRate)
                         <= PRESSURE_COMPARABILITY_SECONDS;
+    }
+
+    /** Downward compaction-work adjustment for a verified in-job donor rejected by queue growth. */
+    public void applyCompactionRecoveryHistory(SortedMap<Instant, RecoveryThroughput> history) {
+        if (learnedRecoveryRatio != null || matchingTransitions > 0 || !hasPressureCalibrationEvidence()
+                || oldCompactionPressure == null || oldPressurePendingRecords < 0) {
+            return;
+        }
+        for (var entry : history.entrySet()) {
+            var other = entry.getValue();
+            if (!isComparablePressureRecovery(other) || other.oldCompactionPressure == null
+                    || completedCheckpointStateBytes < other.completedCheckpointStateBytes
+                    || other.targetBackloggedMillis < MIN_TARGET_BACKLOG_MILLIS
+                    || oldPressurePendingRecords / trailingRate - other.oldPressurePendingRecords / other.trailingRate
+                        <= PRESSURE_COMPARABILITY_SECONDS
+                    || other.oldPressurePendingRecords / other.trailingRate < EMPTY_QUEUE_SECONDS
+                    || Math.min(oldPressureDuty, other.oldPressureDuty) < 0.75
+                    || !oldCompactionPressure.hasComparableWrites(other.oldCompactionPressure, pressureMemtableBytes)) {
+                continue;
+            }
+            double donorAmplification = other.oldCompactionPressure.amplification();
+            double currentAmplification = oldCompactionPressure.amplification();
+            if (!Double.isFinite(donorAmplification) || !Double.isFinite(currentAmplification)
+                    || donorAmplification <= 0 || currentAmplification <= donorAmplification) {
+                continue;
+            }
+            double donorRate = other.measuredFirstMinute / other.trailingRate * trailingRate;
+            double adjusted = donorRate * donorAmplification / currentAmplification;
+            double work = availableWorkRate == null ? demandBound : availableWorkRate;
+            double point = Math.min(work, Math.min(demandBound, adjusted));
+            if (!Double.isFinite(point) || point <= 0 || point >= uncalibratedRate
+                    || oldPressurePendingRecords < point * OnlineWallThroughput.FORECAST_SECONDS) {
+                continue;
+            }
+            compactionAdjustedRate = point;
+            compactionDonorUnadjustedRate = donorRate;
+            compactionDonorAmplification = donorAmplification;
+            compactionDonorDecisionMillis = entry.getKey().toEpochMilli();
+        }
+        if (compactionAdjustedRate != null) {
+            expectedRate = compactionAdjustedRate;
+        }
     }
 
     private double uncoveredStateShare() {
@@ -419,12 +473,16 @@ public class RecoveryThroughput {
         PROVISIONAL_UNSEEN_TRANSITION_WITH_CACHE_PRESSURE,
         MATCHING_RECOVERY_HISTORY,
         SINGLE_MATCHING_CACHE_PRESSURE_RECOVERY,
-        MATCHING_CACHE_PRESSURE_RECOVERY
+        MATCHING_CACHE_PRESSURE_RECOVERY,
+        AMPLIFICATION_ADJUSTED_CACHE_PRESSURE_RECOVERY
     }
 
     /** The support for the pre-resize point, including in serialized scaling history. */
     @JsonProperty(access = JsonProperty.Access.READ_ONLY)
     public SupportStatus getSupportStatus() {
+        if (compactionAdjustedRate != null) {
+            return SupportStatus.AMPLIFICATION_ADJUSTED_CACHE_PRESSURE_RECOVERY;
+        }
         if (learnedRecoveryRatio != null) {
             return matchingTransitions == 1 ? SupportStatus.SINGLE_MATCHING_CACHE_PRESSURE_RECOVERY
                     : SupportStatus.MATCHING_CACHE_PRESSURE_RECOVERY;
@@ -574,6 +632,7 @@ public class RecoveryThroughput {
         recoveryEpisode++;
         runningGenerationMillis = running;
         episodeAdvanced = false;
+        targetBackloggedMillis = 0;
         startSamples = samples;
         remember(samples, timestamp);
     }
@@ -581,6 +640,7 @@ public class RecoveryThroughput {
     public void discardPendingEpisode() {
         runningGenerationMillis = null;
         episodeAdvanced = false;
+        targetBackloggedMillis = 0;
         lastObservationMillis = null;
         clearEpisodeSamples();
     }

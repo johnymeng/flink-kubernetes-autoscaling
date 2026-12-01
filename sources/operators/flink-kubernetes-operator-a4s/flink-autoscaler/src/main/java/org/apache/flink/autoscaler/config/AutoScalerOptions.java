@@ -457,6 +457,23 @@ public class AutoScalerOptions {
                                     + "marker for the workload, immutable runtime and storage environment. "
                                     + "Change the marker when any of those inputs changes.");
 
+    public static final ConfigOption<Boolean> A4S_RECOVERY_EARLY_SOURCE_BRIDGE =
+            autoScalerConfig("a4s.recovery.early-source-bridge.enabled")
+                    .booleanType()
+                    .defaultValue(false)
+                    .withDescription(
+                            "Allow an early recovery source bound from a recent old arrival estimate "
+                                    + "and a complete interval on the replacement roster.");
+
+    public static final ConfigOption<Boolean> A4S_RECOVERY_COMPACTION_TRANSFER =
+            autoScalerConfig("a4s.recovery.compaction-transfer.enabled")
+                    .booleanType()
+                    .defaultValue(false)
+                    .withDescription(
+                            "Enable experimental within-job compaction-pressure adjustment for a "
+                                    + "matching cache contraction. Requires a recovery calibration scope "
+                                    + "and per-rank RocksDB engine write and compaction counters.");
+
     public static final ConfigOption<Boolean> A4S_ONLINE_CACHE_COSTS_USE_FIXED_BASELINE =
             autoScalerConfig("a4s.online-cache-costs.use-fixed-baseline")
                     .booleanType()
