@@ -103,6 +103,39 @@ class RecoveryForecastTest {
     }
 
     @Test
+    void givesPartialParallelismCreditWhenAbsoluteBufferSupportsInputLimitedWork() {
+        var work = new RecoveryThroughput.ReplayWork(100, 20, 25_000, 15, 0.36, 9, 120_000, true);
+        var original = RecoveryThroughput.predict(1, 2, 1000, 1000, 600,
+                100, 100, 100, List.of(), work).orElseThrow();
+        var narrow = RecoveryThroughput.predict(1, 2, 1000, 1000, 600,
+                100, 100, 100, List.of(), work, 40, 100).orElseThrow();
+        var wider = RecoveryThroughput.predict(1, 2, 1000, 1000, 600,
+                100, 100, 100, List.of(), work, 67, 100).orElseThrow();
+
+        assertEquals(original.getProductiveRate(), wider.getProductiveRateBeforeBufferAdjustment());
+        assertTrue(wider.getProductiveRate() > narrow.getProductiveRate());
+        assertTrue(narrow.getProductiveRate() > original.getProductiveRate());
+        assertTrue(wider.getProductiveParallelismScale() > 1);
+        assertTrue(wider.getProductiveParallelismScale() < Math.sqrt(2));
+    }
+
+    @Test
+    void inputAvailabilityBoundsPersistenceAndEvenMatchedHistoricalProductivity() {
+        var abundant = new RecoveryThroughput.ReplayWork(100, 0, 25_000, 15, 0.36, 9, 120_000, true);
+        var previous = RecoveryThroughput.predict(1, 2, 1000, 1000, 600,
+                100, 100, 100, List.of(), abundant, 67, 100).orElseThrow();
+        previous.setMeasuredFirstMinute(400.0);
+
+        var scarce = new RecoveryThroughput.ReplayWork(90, 0, 0, 0, 0.36, 10, 220_000, true);
+        var forecast = RecoveryThroughput.predict(1, 2, 1000, 1000, 600,
+                100, 100, 90, List.of(previous), scarce, 67, 100).orElseThrow();
+        assertEquals(1, forecast.getMatchingTransitions());
+        assertEquals(90, forecast.getAvailableWorkRate());
+        assertEquals(90, forecast.getExpectedRate());
+        assertEquals(90, forecast.getHistoricalHighRate());
+    }
+
+    @Test
     void replayUsesCheckpointCounterBracketsAndBoundsMissingHistoryByAttemptCount() {
         var snapshots = new java.util.ArrayList<List<CacheCostSample>>();
         for (int seconds = 0; seconds <= 75; seconds += 15) {

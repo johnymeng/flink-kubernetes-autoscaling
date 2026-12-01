@@ -39,7 +39,6 @@ public final class SourceSupply {
     private static final long MIN_OBSERVED_SPAN_MILLIS = 20_000;
     private static final long MIN_INTERVAL_MILLIS = 5_000;
     private static final long MAX_INTERVAL_MILLIS = 20_000;
-    private static final long MAX_METER_SKEW_RECORDS = 1;
 
     private SourceSupply() {}
 
@@ -64,6 +63,7 @@ public final class SourceSupply {
         double arrivalRate;
         double pendingRecords;
         double inFlightRecords;
+        double sourceChainInventoryRecords;
         long sampledMillis;
         long dataAgeMillis;
         long previousWindowMillis;
@@ -107,6 +107,9 @@ public final class SourceSupply {
         if (issueMillis - newest.sampledMillis > MAX_SAMPLE_AGE_MILLIS) {
             return unavailable(Status.STALE_SAMPLE);
         }
+        if (!conservesSourceOutput(newest)) {
+            return unavailable(Status.EDGE_RECORD_EXPANSION);
+        }
         var stable = new ArrayList<Snapshot>();
         stable.add(newest);
         var boundary = Status.INSUFFICIENT_ACCOUNTING_WINDOWS;
@@ -119,6 +122,9 @@ public final class SourceSupply {
             }
             if (newest.sampledMillis - sample.sampledMillis > 2 * MAX_INTERVAL_MILLIS) {
                 break;
+            }
+            if (!conservesSourceOutput(sample)) {
+                return unavailable(Status.EDGE_RECORD_EXPANSION);
             }
             stable.add(sample);
         }
@@ -144,7 +150,8 @@ public final class SourceSupply {
                 double inFlight = 0;
                 for (int i = 0; i <= m; i++) {
                     var sample = stable.get(i);
-                    inFlight = Math.max(inFlight, sum(sample.emittedRecords) - sum(sample.receivedRecords));
+                    double taskEdgeInventory = Math.max(0, sum(sample.emittedRecords) - sum(sample.receivedRecords));
+                    inFlight = Math.max(inFlight, sourceChainInventory(sample) + taskEdgeInventory);
                 }
                 long age = issueMillis - newest.sampledMillis;
                 double limit = arrival + (newest.pendingRecords + inFlight + arrival * age / 1000)
@@ -153,7 +160,7 @@ public final class SourceSupply {
                     long previousWindow = middle.sampledMillis - oldest.sampledMillis;
                     long recentWindow = newest.sampledMillis - middle.sampledMillis;
                     var estimate = new Estimate(limit, arrival, newest.pendingRecords, inFlight,
-                            newest.sampledMillis, age, previousWindow, recentWindow);
+                            sourceChainInventory(newest), newest.sampledMillis, age, previousWindow, recentWindow);
                     // Prefer two independently supported half-spans. Keep an uneven pair when
                     // it covers the full span and both legs can observe a fresh counter change.
                     if (Math.min(previousWindow, recentWindow) >= MIN_OBSERVED_SPAN_MILLIS / 2) {
@@ -257,24 +264,33 @@ public final class SourceSupply {
         if (arrivalRate(before, after) < 0) {
             return Status.NEGATIVE_ARRIVALS;
         }
-        // The source counter and task-edge counter are read independently. Allow one
-        // record crossing that observation boundary, and include it in the work bound.
-        // Larger excess is insufficient evidence for a non-expanding chain.
-        for (int i = 0; i < before.emittedRecords.length; i++) {
-            long emitted = after.emittedRecords[i] - before.emittedRecords[i];
-            long source = after.sourceRecords[i] - before.sourceRecords[i];
-            if (emitted - source > MAX_METER_SKEW_RECORDS) {
-                return Status.EDGE_RECORD_EXPANSION;
+        return Status.ELIGIBLE;
+    }
+
+    // Both counters start at zero on the same verified source attempt. An interval can
+    // deliver previously produced records, but cumulative edge output cannot exceed
+    // production without expansion or an unverified observation order.
+    private static boolean conservesSourceOutput(Snapshot sample) {
+        for (int i = 0; i < sample.sourceRecords.length; i++) {
+            if (sample.emittedRecords[i] > sample.sourceRecords[i]) {
+                return false;
             }
         }
-        return Status.ELIGIBLE;
+        return true;
+    }
+
+    private static double sourceChainInventory(Snapshot sample) {
+        double inventory = 0;
+        for (int i = 0; i < sample.sourceRecords.length; i++) {
+            inventory += sample.sourceRecords[i] - sample.emittedRecords[i];
+        }
+        return inventory;
     }
 
     private static double arrivalRate(Snapshot before, Snapshot after) {
         double produced = 0;
-        for (int i = 0; i < before.emittedRecords.length; i++) {
-            produced += Math.max(after.sourceRecords[i] - before.sourceRecords[i],
-                    after.emittedRecords[i] - before.emittedRecords[i]);
+        for (int i = 0; i < before.sourceRecords.length; i++) {
+            produced += after.sourceRecords[i] - before.sourceRecords[i];
         }
         return (produced + after.pendingRecords - before.pendingRecords)
                 * 1000 / (after.sampledMillis - before.sampledMillis);

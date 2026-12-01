@@ -374,10 +374,11 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
                 var evidence = supply.orElseThrow();
                 LOG.info("A4S_RECOVERY_INPUT_CAP vertex={} decision={} recoveryEpisode={} arrivalRate={} "
                                 + "pendingRecords={} inFlightRecords={} sampledMillis={} dataAgeMillis={} "
-                                + "previousWindowMillis={} recentWindowMillis={}",
+                                + "previousWindowMillis={} recentWindowMillis={} sourceChainInventoryRecords={}",
                         item.getKey(), decision, forecast.getRecoveryEpisode(), evidence.getArrivalRate(),
                         evidence.getPendingRecords(), evidence.getInFlightRecords(), evidence.getSampledMillis(),
-                        evidence.getDataAgeMillis(), evidence.getPreviousWindowMillis(), evidence.getRecentWindowMillis());
+                        evidence.getDataAgeMillis(), evidence.getPreviousWindowMillis(), evidence.getRecentWindowMillis(),
+                        evidence.getSourceChainInventoryRecords());
             }
             if (finished) {
                 forecast.close();

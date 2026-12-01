@@ -88,7 +88,7 @@ class SourceSupplyTest {
         }
         var estimate = SourceSupply.estimate(slow, 125_000L).orElseThrow();
         assertEquals(12_000, estimate.getArrivalRate());
-        assertEquals(12_000 + 22_000.0 / 60, estimate.getAvailableRate(), 0.001);
+        assertEquals(12_000 + 22_001.0 / 60, estimate.getAvailableRate(), 0.001);
     }
 
     @Test
@@ -108,6 +108,23 @@ class SourceSupplyTest {
                 .orElseThrow();
         assertEquals(13_000, balanced.getPreviousWindowMillis());
         assertEquals(11_000, balanced.getRecentWindowMillis());
+    }
+
+    @Test
+    void accountsForSourceChainInventoryWhenTheEdgeDeliversEarlierProduction() {
+        var observations = trajectoryAt(0, 12_000, 22_000);
+        observations.get(0).getSourceRecords()[0] += 5;
+        observations.get(1).getSourceRecords()[0] += 3;
+        observations.get(2).getSourceRecords()[0] += 1;
+
+        var estimate = SourceSupply.estimate(observations, 123_000L).orElseThrow();
+        assertEquals(1, estimate.getSourceChainInventoryRecords());
+        assertEquals(12_005, estimate.getInFlightRecords());
+        assertEquals(11_999.83333333, estimate.getArrivalRate(), 1e-6);
+
+        observations.get(1).getEmittedRecords()[0] += 4;
+        assertEquals(SourceSupply.Status.EDGE_RECORD_EXPANSION,
+                SourceSupply.assess(observations, 123_000L).getStatus());
     }
 
     private static List<SourceSupply.Snapshot> trajectoryAt(long... offsets) {

@@ -63,6 +63,9 @@ public class RecoveryThroughput {
     private ReplayWork replayWork;
     private Double availableWorkRate;
     private Double productiveRate;
+    private Double productiveRateBeforeBufferAdjustment;
+    private Double targetWriteBufferToMemtableRatio;
+    private Double productiveParallelismScale;
     private int matchingTransitions;
     private Double historicalLowRate;
     private Double historicalHighRate;
@@ -96,6 +99,14 @@ public class RecoveryThroughput {
     public static Optional<RecoveryThroughput> predict(
             int oldP, int newP, long oldBytes, long targetBytes, long managedBytes,
             double trailing, double wall, double demand, List<RecoveryThroughput> history, ReplayWork work) {
+        return predict(oldP, newP, oldBytes, targetBytes, managedBytes, trailing, wall, demand,
+                history, work, 0, 0);
+    }
+
+    public static Optional<RecoveryThroughput> predict(
+            int oldP, int newP, long oldBytes, long targetBytes, long managedBytes,
+            double trailing, double wall, double demand, List<RecoveryThroughput> history, ReplayWork work,
+            long targetWriteBufferBytesPerSlot, long memtableBytes) {
         if (oldP <= 0 || newP <= 0 || oldBytes <= 0 || targetBytes <= 0 || managedBytes <= 0
                 || !Double.isFinite(wall) || wall < 0 || !Double.isFinite(trailing) || trailing < 0) {
             return Optional.empty();
@@ -123,20 +134,37 @@ public class RecoveryThroughput {
             double idle = 1 - work.oldBusyDuty;
             double busyCapacity = trailing / work.oldBusyDuty;
             double spare = Math.max(0, busyCapacity - Math.max(trailing, work.offeredRate));
-            // The relative weight of two idle observations versus two busy ones increases
-            // smoothly when the former workload was clearly idle. A geometric cache discount
-            // gives partial credit for per-task space retained after repartitioning.
+            // Relative cache per task discounts old idle headroom after partitioning.
+            // A sufficiently sized absolute write buffer can support that headroom
+            // even when each new task holds a smaller share of the total native cache.
             double idleSupport = idle * idle / (idle * idle + work.oldBusyDuty * work.oldBusyDuty);
             double queueSupport = Math.max(0, 1 - work.pendingRecords / (work.offeredRate * EMPTY_QUEUE_SECONDS));
-            double productive = (wall + spare * idleSupport * queueSupport * Math.sqrt(perTaskRetention))
-                    * Math.sqrt(resources);
+            double cacheSupport = Math.sqrt(perTaskRetention);
+            double bufferSupport = memtableBytes > 0 && targetWriteBufferBytesPerSlot > 0
+                    ? Math.min(1, (double) targetWriteBufferBytesPerSlot / memtableBytes) : 0;
+            double supportedHeadroom = spare * idleSupport * queueSupport;
+            double retainedResourceScale = Math.sqrt(resources);
+            // Extra task slots can contribute despite a flat aggregate cache. Give partial
+            // credit within the original geometric parallelism prior where old activity and
+            // its idle headroom were observed and the target write buffer supports the split.
+            double parallelismReserve = Math.sqrt((double) newP / oldP) - retainedResourceScale;
+            double supportedScale = retainedResourceScale
+                    + parallelismReserve * bufferSupport * idleSupport * work.oldBusyDuty;
+            double productive = (wall + supportedHeadroom * (cacheSupport + bufferSupport * (1 - cacheSupport)))
+                    * supportedScale;
+            if (bufferSupport > 0) {
+                out.productiveRateBeforeBufferAdjustment = (wall + supportedHeadroom * cacheSupport)
+                        * retainedResourceScale;
+                out.targetWriteBufferToMemtableRatio = (double) targetWriteBufferBytesPerSlot / memtableBytes;
+                out.productiveParallelismScale = supportedScale;
+            }
             double available = work.offeredRate + (work.pendingRecords + work.replayRecords
                     + work.offeredRate * work.restartSeconds) / OnlineWallThroughput.FORECAST_SECONDS;
             if (Double.isFinite(productive) && Double.isFinite(available)) {
                 out.replayWork = work;
                 out.productiveRate = productive;
                 out.availableWorkRate = available;
-                out.uncalibratedRate = Math.max(out.uncalibratedRate, Math.min(productive, available));
+                out.uncalibratedRate = Math.min(available, Math.max(out.uncalibratedRate, productive));
             }
         }
         out.calibrate(history);
@@ -277,8 +305,16 @@ public class RecoveryThroughput {
         Collections.sort(ratios);
         int middle = ratios.size() / 2;
         double ratio = (ratios.get(middle) + ratios.get((ratios.size() - 1) / 2)) / 2;
-        // Repeated recoveries can process checkpoint replay in addition to newly offered work.
+        // The productive estimate can use historical evidence. The current decision's
+        // checkpoint replay, pending input and new arrivals still bound total work.
         expectedRate = uncalibratedRate * ratio;
+        if (availableWorkRate != null) {
+            expectedRate = Math.min(expectedRate, availableWorkRate);
+            if (historicalLowRate != null) {
+                historicalLowRate = Math.min(historicalLowRate, availableWorkRate);
+                historicalHighRate = Math.min(historicalHighRate, availableWorkRate);
+            }
+        }
     }
 
     public static boolean observesInputLimitedWork(

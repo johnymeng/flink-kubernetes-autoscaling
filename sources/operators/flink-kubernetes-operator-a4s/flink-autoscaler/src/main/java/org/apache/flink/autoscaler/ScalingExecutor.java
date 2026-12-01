@@ -327,7 +327,8 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
             var previous = scope == null ? previousRecoveries(history, id, jobId, resourceInstanceId)
                     : List.<RecoveryThroughput>of();
             RecoveryThroughput.predict(oldP, newP, oldBytes, targetNativeBytes, managedBytes,
-                    observed.getCurrent(), wall.getCurrent(), incoming, previous, work.get(id)).ifPresent(forecast -> {
+                    observed.getCurrent(), wall.getCurrent(), incoming, previous, work.get(id),
+                    writeBufferBytes, memtableBytes).ifPresent(forecast -> {
                 forecast.setJobId(jobId.toString());
                 forecast.setResourceInstanceId(resourceInstanceId);
                 forecast.setShrinkingCacheBelowWriteBuffer(pressure);
@@ -418,11 +419,15 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
                 var inputs = forecast.getReplayWork();
                 LOG.info("A4S_TARGET_REPLAY_WORK vertex={} checkpoint={} checkpointTriggerMillis={} "
                                 + "checkpointCounterBracketed={} offeredRate={} pendingRecords={} replayRecords={} "
-                                + "oldBusyDuty={} restartSeconds={} availableWorkRate={} productiveRate={}",
+                                + "oldBusyDuty={} restartSeconds={} availableWorkRate={} productiveRate={} "
+                                + "productivityBeforeBufferAdjustment={} targetWriteBufferToMemtableRatio={} "
+                                + "productiveParallelismScale={}",
                         id, inputs.getCheckpointId(), inputs.getCheckpointTriggerMillis(),
                         inputs.isCheckpointCounterBracketed(), inputs.getOfferedRate(), inputs.getPendingRecords(),
                         inputs.getReplayRecords(), inputs.getOldBusyDuty(), inputs.getRestartSeconds(),
-                        forecast.getAvailableWorkRate(), forecast.getProductiveRate());
+                        forecast.getAvailableWorkRate(), forecast.getProductiveRate(),
+                        forecast.getProductiveRateBeforeBufferAdjustment(), forecast.getTargetWriteBufferToMemtableRatio(),
+                        forecast.getProductiveParallelismScale());
             }
         });
     }
