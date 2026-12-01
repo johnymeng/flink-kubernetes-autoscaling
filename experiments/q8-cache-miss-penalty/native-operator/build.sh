@@ -24,16 +24,26 @@ operator="$module/flink-kubernetes-operator/src/main/java"
 wiring="$operator/org/apache/flink/kubernetes/operator"
 # This recipe overlays the scaling code on a compatible packaged operator. Decline
 # a base with other operator changes that would be missing from this classpath.
-operator_paths=("$module/flink-kubernetes-operator" "$module/flink-kubernetes-operator-api")
-instance_context="$wiring/autoscaler/KubernetesJobAutoScalerContext.java"
-# The application-instance binding is compiled into the wiring overlay. An old packaged
-# context is compatible only if that class still exists in both trees.
-if git -C "$repo" cat-file -e "$base_revision:$instance_context" \
-        && git -C "$repo" cat-file -e "$revision:$instance_context"; then
-    operator_paths+=(":(exclude)$instance_context")
-fi
+operator_paths=(
+    "$module/flink-kubernetes-operator"
+    "$module/flink-kubernetes-operator-api"
+    ":(exclude)$module/flink-kubernetes-operator/src/test"
+    ":(exclude)$module/flink-kubernetes-operator-api/src/test"
+)
+# The wiring overlay compiles the deployment identity and state-store classes below.
+# An old packaged version is compatible when both trees still contain the class.
+overlaid_operator_sources=(
+    "$wiring/autoscaler/KubernetesJobAutoScalerContext.java"
+    "$wiring/autoscaler/state/KubernetesAutoScalerStateStore.java"
+)
+for overlaid in "${overlaid_operator_sources[@]}"; do
+    if git -C "$repo" cat-file -e "$base_revision:$overlaid" &&
+            git -C "$repo" cat-file -e "$revision:$overlaid"; then
+        operator_paths+=(":(exclude)$overlaid")
+    fi
+done
 git -C "$repo" diff --quiet "$base_revision" "$revision" -- "${operator_paths[@]}" || {
-    echo "Operator sources differ outside the supported context overlay. Supply a base built from $revision." >&2
+    echo "Operator sources differ outside the supported wiring overlay. Supply a base built from $revision." >&2
     exit 1
 }
 git -C "$repo" archive "$revision" "$autoscaler" "$wiring/autoscaler" \

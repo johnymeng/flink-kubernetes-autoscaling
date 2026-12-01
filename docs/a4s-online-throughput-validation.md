@@ -107,6 +107,12 @@ On the original 33 MiB diagnostic, the frozen formula with the exact old stored 
 
 The two sealed controller overlays for ordinary and severe validation produced identical ordinary decision estimates for seven input histories. The current and early source-supply estimator and the recovery admission logic were byte-identical before the separate cadence correction. With the original cold prior held fixed, the episode logic issued eleven updates in replay over the original shrink's achieved roster, while the original controller issued none. For the native sixty-second calibration, this replay obtained 11,218/s from independently timed counters in the controller history.
 
+### Retaining source history through an operator restart
+
+The medium run logged 28 failures when the Kubernetes state store tried to deserialize the compressed metric history during a flush. The compressed payload could fit in a ConfigMap while its YAML exceeded the parser's 20,971,520 code-point limit. The running collector retained its in-memory history, which is visible in the operator evaluation log. A fresh operator process could lose the previously written source, cache and attempt observations.
+
+The state-store repair trims the oldest metric observations before persisting an oversized YAML document and reads a serialized history during flush only when the compressed ConfigMap budget requires trimming. The regression test uses a new mock Kubernetes store instance to recover the latest source sample and miss-rate curve from a large, highly compressible history. The Azure forecast overlays were frozen separately and the repair leaves the forecast calculations intact.
+
 ### Running a comparable validation
 
 Use the [native operator build and installation steps](../experiments/q8-cache-miss-penalty/native-operator/README.md) to render an operator from an exact source commit and compatible base operator image. Set the revision, operator bundle SHA, immutable runtime image and operator namespace before enabling input. Use a fresh job and checkpoint path for each arm. The runtime must report the cumulative idle and backpressure times, same-attempt native cache samples and actual task capacities. Keep state checkpoints enabled for the state-backed pressure estimate. Record the controller's resource-instance binding, class origins and per-namespace pod JAR checksums.

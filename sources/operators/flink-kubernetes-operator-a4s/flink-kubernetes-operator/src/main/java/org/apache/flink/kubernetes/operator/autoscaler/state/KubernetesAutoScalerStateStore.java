@@ -55,6 +55,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.SortedMap;
@@ -83,6 +84,7 @@ public class KubernetesAutoScalerStateStore
     @VisibleForTesting protected static final String DELAYED_SCALE_DOWN = "delayedScaleDown";
 
     @VisibleForTesting protected static final int MAX_CM_BYTES = 1000000;
+    private static final int MAX_YAML_CODE_POINTS = 20 * 1024 * 1024;
 
     protected static final ObjectMapper YAML_MAPPER =
             new ObjectMapper(yamlFactory())
@@ -322,7 +324,29 @@ public class KubernetesAutoScalerStateStore
     @SneakyThrows
     protected static String serializeEvaluatedMetrics(
             SortedMap<Instant, CollectedMetrics> evaluatedMetrics) {
-        return compress(YAML_MAPPER.writeValueAsString(evaluatedMetrics));
+        var yaml = YAML_MAPPER.writeValueAsString(evaluatedMetrics);
+        if (yaml.length() > MAX_YAML_CODE_POINTS) {
+            // A highly compressible history can fit in a ConfigMap and still exceed the
+            // YAML reader's code-point limit. Choose the newest readable suffix while
+            // leaving the collector's in-memory history intact.
+            var timestamps = List.copyOf(evaluatedMetrics.keySet());
+            int first = 1;
+            int end = timestamps.size();
+            yaml = YAML_MAPPER.writeValueAsString(Map.of());
+            while (first < end) {
+                int candidateStart = first + (end - first) / 2;
+                var candidate = YAML_MAPPER.writeValueAsString(
+                        evaluatedMetrics.tailMap(timestamps.get(candidateStart)));
+                if (candidate.length() <= MAX_YAML_CODE_POINTS) {
+                    yaml = candidate;
+                    end = candidateStart;
+                } else {
+                    first = candidateStart + 1;
+                }
+            }
+            LOG.info("Trimmed {} oldest metric observations to keep state readable", first);
+        }
+        return compress(yaml);
     }
 
     private static SortedMap<Instant, CollectedMetrics> deserializeEvaluatedMetrics(
@@ -388,6 +412,9 @@ public class KubernetesAutoScalerStateStore
                         .map(String::length)
                         .orElse(0);
 
+        if (scalingHistorySize + metricHistorySize + scalingTrackingSize <= MAX_CM_BYTES) {
+            return;
+        }
         SortedMap<Instant, CollectedMetrics> metricHistory = getCollectedMetrics(context);
         while (scalingHistorySize + metricHistorySize + scalingTrackingSize > MAX_CM_BYTES) {
             if (metricHistory.isEmpty()) {
@@ -429,9 +456,8 @@ public class KubernetesAutoScalerStateStore
     }
 
     private static YAMLFactory yamlFactory() {
-        // Set yaml size limit to 10mb
         var loaderOptions = new LoaderOptions();
-        loaderOptions.setCodePointLimit(20 * 1024 * 1024);
+        loaderOptions.setCodePointLimit(MAX_YAML_CODE_POINTS);
         return YAMLFactory.builder().loaderOptions(loaderOptions).build();
     }
 }

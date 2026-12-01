@@ -17,7 +17,9 @@
 
 package org.apache.flink.kubernetes.operator.autoscaler.state;
 
+import org.apache.flink.a4s.core.MissRateCurve;
 import org.apache.flink.autoscaler.ScalingSummary;
+import org.apache.flink.autoscaler.a4s.SourceSupply;
 import org.apache.flink.autoscaler.metrics.CollectedMetrics;
 import org.apache.flink.autoscaler.metrics.EvaluatedScalingMetric;
 import org.apache.flink.autoscaler.metrics.ScalingMetric;
@@ -194,6 +196,33 @@ public class KubernetesAutoScalerStateStoreTest
                                         .get()
                                         .length()
                         < KubernetesAutoScalerStateStore.MAX_CM_BYTES);
+    }
+
+    @Test
+    void testRoundTripsRecentHistoryWhenCompressibleYamlExceedsReaderLimit() throws Exception {
+        var vertex = new JobVertexID();
+        var history = new TreeMap<Instant, CollectedMetrics>();
+        var curve = new MissRateCurve(Collections.nCopies(110_000,
+                new MissRateCurve.Point(65_536, 0.375)));
+        var supply = new SourceSupply.Snapshot("job", 1, 6, 7,
+                new String[]{"source", "target"}, new long[]{10}, new long[]{10}, new long[]{9}, 20);
+        for (int i = 0; i < 7; i++) {
+            var metrics = new CollectedMetrics(Map.of(), Map.of(), Map.of(vertex, curve));
+            metrics.setSourceSupply(Map.of(vertex, supply));
+            history.put(Instant.ofEpochSecond(i + 1), metrics);
+        }
+
+        stateStore.storeCollectedMetrics(ctx, history);
+        stateStore.flush(ctx);
+        var restarted = createPhysicalAutoScalerStateStore().getCollectedMetrics(ctx);
+
+        assertThat(history).hasSize(7);
+        assertThat(restarted).isNotEmpty();
+        assertThat(restarted.firstKey()).isAfter(history.firstKey());
+        assertThat(restarted.lastKey()).isEqualTo(history.lastKey());
+        var latest = restarted.get(restarted.lastKey());
+        assertThat(latest.getSourceSupply()).containsEntry(vertex, supply);
+        assertThat(latest.getMissRateCurves().get(vertex).getPoints()).hasSize(110_000);
     }
 
     @Test
