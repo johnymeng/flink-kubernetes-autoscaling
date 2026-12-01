@@ -233,10 +233,11 @@ public class ScalingMetricEvaluator {
         double bounded = Math.min(point, evidence.getAvailableRate());
         if (bounded < point) {
             LOG.info("A4S_CURRENT_WALL_INPUT_CAP vertex={} forecast={} uncappedForecast={} availableInputRate={} "
-                            + "arrivalRate={} pendingRecords={} inFlightRecords={} sampledMillis={} dataAgeMillis={}",
+                            + "arrivalRate={} pendingRecords={} inFlightRecords={} sampledMillis={} dataAgeMillis={} "
+                            + "previousWindowMillis={} recentWindowMillis={}",
                     vertex, bounded, point, evidence.getAvailableRate(), evidence.getArrivalRate(),
                     evidence.getPendingRecords(), evidence.getInFlightRecords(), evidence.getSampledMillis(),
-                    evidence.getDataAgeMillis());
+                    evidence.getDataAgeMillis(), evidence.getPreviousWindowMillis(), evidence.getRecentWindowMillis());
         }
         return bounded;
     }

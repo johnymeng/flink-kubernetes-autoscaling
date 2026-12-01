@@ -91,6 +91,37 @@ class SourceSupplyTest {
         assertEquals(12_000 + 22_000.0 / 60, estimate.getAvailableRate(), 0.001);
     }
 
+    @Test
+    void usesUnevenIntervalsOnlyWithSufficientOverallAndPerIntervalSupport() {
+        var enough = trajectoryAt(0, 14_000, 23_000);
+        var estimate = SourceSupply.estimate(enough, 124_000L).orElseThrow();
+        assertEquals(14_000, estimate.getPreviousWindowMillis());
+        assertEquals(9_000, estimate.getRecentWindowMillis());
+        assertEquals(12_000, estimate.getArrivalRate());
+
+        assertEquals(SourceSupply.Status.INSUFFICIENT_ACCOUNTING_WINDOWS,
+                SourceSupply.assess(trajectoryAt(0, 11_000, 19_000), 120_000L).getStatus());
+        assertEquals(SourceSupply.Status.INSUFFICIENT_ACCOUNTING_WINDOWS,
+                SourceSupply.assess(trajectoryAt(0, 18_000, 22_000), 123_000L).getStatus());
+
+        var balanced = SourceSupply.estimate(trajectoryAt(0, 8_000, 13_000, 20_000, 24_000), 125_000L)
+                .orElseThrow();
+        assertEquals(13_000, balanced.getPreviousWindowMillis());
+        assertEquals(11_000, balanced.getRecentWindowMillis());
+    }
+
+    private static List<SourceSupply.Snapshot> trajectoryAt(long... offsets) {
+        var observations = new ArrayList<SourceSupply.Snapshot>();
+        for (long offset : offsets) {
+            long sampled = 100_000 + offset;
+            long emitted = 15_000 + offset * 12;
+            observations.add(new SourceSupply.Snapshot("job", 95_000, sampled, sampled + 30,
+                    new String[]{"source-attempt", "receiver-attempt"}, new long[]{emitted},
+                    new long[]{emitted}, new long[]{emitted - 12_000}, 0));
+        }
+        return observations;
+    }
+
     private static List<SourceSupply.Snapshot> trajectory() {
         var observations = new ArrayList<SourceSupply.Snapshot>();
         for (long elapsed = 0; elapsed <= 20; elapsed += 5) {

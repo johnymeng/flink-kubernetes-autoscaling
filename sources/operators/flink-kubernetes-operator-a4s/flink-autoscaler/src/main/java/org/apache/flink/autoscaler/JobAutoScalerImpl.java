@@ -372,10 +372,11 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
             if (updated < uncapped) {
                 var evidence = supply.orElseThrow();
                 LOG.info("A4S_RECOVERY_INPUT_CAP vertex={} decision={} recoveryEpisode={} arrivalRate={} "
-                                + "pendingRecords={} inFlightRecords={} sampledMillis={} dataAgeMillis={}",
+                                + "pendingRecords={} inFlightRecords={} sampledMillis={} dataAgeMillis={} "
+                                + "previousWindowMillis={} recentWindowMillis={}",
                         item.getKey(), decision, forecast.getRecoveryEpisode(), evidence.getArrivalRate(),
                         evidence.getPendingRecords(), evidence.getInFlightRecords(), evidence.getSampledMillis(),
-                        evidence.getDataAgeMillis());
+                        evidence.getDataAgeMillis(), evidence.getPreviousWindowMillis(), evidence.getRecentWindowMillis());
             }
             if (finished) {
                 forecast.close();

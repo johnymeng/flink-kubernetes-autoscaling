@@ -36,7 +36,8 @@ import java.util.stream.Collectors;
 /** Estimates how many records can reach a vertex from directly connected sources. */
 public final class SourceSupply {
     private static final long MAX_SAMPLE_AGE_MILLIS = 8_000;
-    private static final long MIN_INTERVAL_MILLIS = 10_000;
+    private static final long MIN_OBSERVED_SPAN_MILLIS = 20_000;
+    private static final long MIN_INTERVAL_MILLIS = 5_000;
     private static final long MAX_INTERVAL_MILLIS = 20_000;
     private static final long MAX_METER_SKEW_RECORDS = 1;
 
@@ -65,6 +66,8 @@ public final class SourceSupply {
         double inFlightRecords;
         long sampledMillis;
         long dataAgeMillis;
+        long previousWindowMillis;
+        long recentWindowMillis;
     }
 
     public enum Status {
@@ -119,6 +122,7 @@ public final class SourceSupply {
             }
             stable.add(sample);
         }
+        Estimate unevenCadence = null;
         for (int n = 1; n < stable.size(); n++) {
             var middle = stable.get(n);
             var recent = accounting(middle, newest);
@@ -128,6 +132,9 @@ public final class SourceSupply {
             }
             for (int m = n + 1; m < stable.size(); m++) {
                 var oldest = stable.get(m);
+                if (newest.sampledMillis - oldest.sampledMillis < MIN_OBSERVED_SPAN_MILLIS) {
+                    continue;
+                }
                 var earlier = accounting(oldest, middle);
                 if (earlier != Status.ELIGIBLE) {
                     boundary = accountingFailure(boundary, earlier);
@@ -143,12 +150,24 @@ public final class SourceSupply {
                 double limit = arrival + (newest.pendingRecords + inFlight + arrival * age / 1000)
                         / OnlineWallThroughput.FORECAST_SECONDS;
                 if (Double.isFinite(limit)) {
-                    return new Assessment(Status.ELIGIBLE, Optional.of(new Estimate(
-                            limit, arrival, newest.pendingRecords, inFlight, newest.sampledMillis, age)));
+                    long previousWindow = middle.sampledMillis - oldest.sampledMillis;
+                    long recentWindow = newest.sampledMillis - middle.sampledMillis;
+                    var estimate = new Estimate(limit, arrival, newest.pendingRecords, inFlight,
+                            newest.sampledMillis, age, previousWindow, recentWindow);
+                    // Prefer two independently supported half-spans. Keep an uneven pair when
+                    // it covers the full span and both legs can observe a fresh counter change.
+                    if (Math.min(previousWindow, recentWindow) >= MIN_OBSERVED_SPAN_MILLIS / 2) {
+                        return new Assessment(Status.ELIGIBLE, Optional.of(estimate));
+                    }
+                    if (unevenCadence == null || Math.min(previousWindow, recentWindow)
+                            > Math.min(unevenCadence.previousWindowMillis, unevenCadence.recentWindowMillis)) {
+                        unevenCadence = estimate;
+                    }
                 }
             }
         }
-        return unavailable(boundary);
+        return unevenCadence == null ? unavailable(boundary)
+                : new Assessment(Status.ELIGIBLE, Optional.of(unevenCadence));
     }
 
     public static Optional<Estimate> estimate(SortedMap<Instant, CollectedMetrics> history,
