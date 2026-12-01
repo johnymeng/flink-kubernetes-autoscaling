@@ -23,6 +23,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SourceSupplyTest {
     @Test
@@ -153,6 +154,7 @@ class SourceSupplyTest {
         var status = SourceSupply.assessRecovery(later, 151_000, anchor);
         assertEquals(SourceSupply.Status.ELIGIBLE_WITH_OLD_ARRIVAL, status.getStatus());
         var estimate = status.getEstimate().orElseThrow();
+        assertEquals(estimate.getAvailableRate(), status.getExpectedWork().orElseThrow().getAvailableRate(), 1e-6);
         assertEquals(12_000, estimate.getArrivalRate());
         assertEquals(600, estimate.getInFlightRecords());
         assertEquals(12_000 + 12_700.0 / 60, estimate.getAvailableRate(), 1e-6);
@@ -169,6 +171,55 @@ class SourceSupplyTest {
         anchor.setSampledMillis(80_000);
         assertEquals(SourceSupply.Status.INSUFFICIENT_ACCOUNTING_WINDOWS,
                 SourceSupply.assessRecovery(later, 151_000, anchor).getStatus());
+    }
+
+    @Test
+    void usesFreshArrivalsAndCurrentInventoryForThePointAndRetainsTheUpperWitness() {
+        var old = trajectoryAt(0, 12_000, 22_000);
+        old.forEach(s -> s.getRoster()[0] = "source:0:old-attempt");
+        var anchor = SourceSupply.arrivalAnchor(old, 123_000).orElseThrow();
+        var first = bridgeSnapshot(140_000, 100_000, 99_700, 60_000);
+        var previous = bridgeSnapshot(149_000, 298_000, 297_900, 288_500);
+        var newest = bridgeSnapshot(155_000, 328_000, 327_900, 325_000);
+        var samples = List.of(first, previous, newest);
+        var fall = SourceSupply.assessRecovery(samples, 156_000, anchor);
+        var upper = fall.getEstimate().orElseThrow();
+        var point = fall.getExpectedWork().orElseThrow();
+        assertEquals(SourceSupply.Status.ELIGIBLE_WITH_OLD_ARRIVAL, fall.getStatus());
+        assertEquals(15_200, upper.getArrivalRate());
+        assertEquals(40_000, upper.getInFlightRecords());
+        assertEquals(12_000, point.getArrivalRate());
+        assertEquals(3_000, point.getLatestInFlightRecords());
+        assertEquals(6_000, point.getObservationIntervalMillis());
+        assertEquals(12_250, point.getAvailableRate(), 1e-9);
+        assertTrue(upper.getAvailableRate() > point.getAvailableRate());
+
+        var newIngress = bridgeSnapshot(155_000, 418_000, 417_900, 325_000);
+        var rising = SourceSupply.assessRecovery(List.of(first, previous, newIngress), 156_000, anchor);
+        assertEquals(20_000, rising.getExpectedWork().orElseThrow().getArrivalRate());
+        assertTrue(rising.getExpectedWork().orElseThrow().getAvailableRate() > point.getAvailableRate());
+
+        var normal = trajectoryAt(0, 12_000, 23_000);
+        assertTrue(SourceSupply.assessRecovery(normal, 124_000, anchor).getExpectedWork().isEmpty());
+        var missing = new ArrayList<>(samples);
+        missing.set(1, null);
+        assertTrue(SourceSupply.assessRecovery(missing, 156_000, anchor).getExpectedWork().isEmpty());
+        var restarted = bridgeSnapshot(155_000, 328_000, 327_900, 325_000);
+        restarted.setRunningGenerationMillis(151_000);
+        assertTrue(SourceSupply.assessRecovery(List.of(first, previous, restarted), 156_000, anchor)
+                .getExpectedWork().isEmpty());
+        var regressed = bridgeSnapshot(155_000, 50, 50, 5);
+        assertTrue(SourceSupply.assessRecovery(List.of(first, previous, regressed), 156_000, anchor)
+                .getExpectedWork().isEmpty());
+        var expansion = bridgeSnapshot(155_000, 328_000, 328_001, 325_000);
+        assertEquals(SourceSupply.Status.EDGE_RECORD_EXPANSION,
+                SourceSupply.assessRecovery(List.of(first, previous, expansion), 156_000, anchor).getStatus());
+    }
+
+    private static SourceSupply.Snapshot bridgeSnapshot(long at, long source, long edge, long received) {
+        return new SourceSupply.Snapshot("job", 139_000, at, at + 50,
+                new String[]{"source:0:new-attempt", "receiver:new-attempt"},
+                new long[]{source}, new long[]{edge}, new long[]{received}, 0);
     }
 
     private static List<SourceSupply.Snapshot> trajectoryAt(long... offsets) {

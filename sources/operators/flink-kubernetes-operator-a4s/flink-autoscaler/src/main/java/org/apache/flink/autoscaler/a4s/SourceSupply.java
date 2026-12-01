@@ -98,9 +98,23 @@ public final class SourceSupply {
     }
 
     @Value
+    public static class ExpectedWork {
+        double availableRate;
+        double arrivalRate;
+        double latestInFlightRecords;
+        long observationIntervalMillis;
+    }
+
+    @Value
+    @AllArgsConstructor
     public static class Assessment {
         Status status;
         Optional<Estimate> estimate;
+        Optional<ExpectedWork> expectedWork;
+
+        public Assessment(Status status, Optional<Estimate> estimate) {
+            this(status, estimate, Optional.empty());
+        }
     }
 
     public static Optional<Estimate> estimate(List<Snapshot> observations, long issueMillis) {
@@ -250,6 +264,8 @@ public final class SourceSupply {
         double arrival = anchor.arrivalRate;
         double inFlight = inFlight(latest);
         long matchedDuration = 0;
+        double expectedArrival = Double.NaN;
+        long expectedInterval = 0;
         var after = latest;
         for (int i = observations.size() - 2; i >= 0; i--) {
             var before = observations.get(i);
@@ -260,7 +276,14 @@ public final class SourceSupply {
             }
             after = before;
             if (accounting(before, latest) == Status.ELIGIBLE) {
-                arrival = Math.max(arrival, arrivalRate(before, latest));
+                double observedArrival = arrivalRate(before, latest);
+                if (matchedDuration == 0) {
+                    // The freshest complete interval supplies the expected arrival rate.
+                    // Earlier peaks still contribute to the separately reported ceiling.
+                    expectedArrival = Math.max(anchor.arrivalRate, observedArrival);
+                    expectedInterval = latest.sampledMillis - before.sampledMillis;
+                }
+                arrival = Math.max(arrival, observedArrival);
                 inFlight = Math.max(inFlight, inFlight(before));
                 matchedDuration = latest.sampledMillis - before.sampledMillis;
             }
@@ -271,10 +294,14 @@ public final class SourceSupply {
         long age = issueMillis - latest.sampledMillis;
         double available = arrival + (latest.pendingRecords + inFlight + arrival * age / 1000)
                 / OnlineWallThroughput.FORECAST_SECONDS;
+        double latestInFlight = inFlight(latest);
+        double expected = expectedArrival + (latest.pendingRecords + latestInFlight + expectedArrival * age / 1000)
+                / OnlineWallThroughput.FORECAST_SECONDS;
         return Double.isFinite(available)
                 ? new Assessment(Status.ELIGIBLE_WITH_OLD_ARRIVAL, Optional.of(new Estimate(available, arrival,
                         latest.pendingRecords, inFlight, sourceChainInventory(latest), latest.sampledMillis,
-                        age, 0, matchedDuration)))
+                        age, 0, matchedDuration)), Optional.of(new ExpectedWork(Math.min(available, expected),
+                        expectedArrival, latestInFlight, expectedInterval)))
                 : ordinary;
     }
 

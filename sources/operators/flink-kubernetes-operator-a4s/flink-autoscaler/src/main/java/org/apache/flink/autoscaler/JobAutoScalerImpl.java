@@ -358,26 +358,30 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
             var arrivalAnchor = forecast.getOldSourceArrival();
             var assessment = SourceSupply.assessRecovery(history, item.getKey(), issueTime, arrivalAnchor);
             var supply = assessment.getEstimate();
-            double updated = Math.min(uncapped, supply.map(SourceSupply.Estimate::getAvailableRate)
-                    .orElse(Double.POSITIVE_INFINITY));
+            var expectedWork = assessment.getExpectedWork();
+            double ceiling = supply.map(SourceSupply.Estimate::getAvailableRate).orElse(Double.POSITIVE_INFINITY);
+            double available = expectedWork.map(SourceSupply.ExpectedWork::getAvailableRate).orElse(ceiling);
+            double updated = Math.min(uncapped, Math.min(ceiling, available));
             issued.put(item.getKey(), updated);
             LOG.info("A4S_RECOVERY_WALL vertex={} decision={} newP={} managedBytesPerSlot={} "
                             + "nativeBytes={} observedMillis={} elapsedSeconds={} horizonSeconds=60 "
                             + "prior={} observed={} forecast={} targetSupportStatus={} "
                             + "basis={} recoveryEpisode={} runningGenerationMillis={} "
-                            + "uncappedForecast={} availableInputRate={} inputSupplyStatus={}",
+                            + "uncappedForecast={} availableInputRate={} inputSupplyStatus={} expectedAvailableInputRate={}",
                     item.getKey(), decision, forecast.getNewParallelism(), forecast.getTargetManagedBytesPerSlot(),
                     forecast.getTargetNativeBytes(), lastObserved, elapsed,
                     forecast.getExpectedRate(), measured.get(), updated, forecast.getSupportStatus(),
                     forecast.usesObservedRecoveryRate(measured.get()) ? "observedTargetCounters" : "observedTargetCountersAndPrior",
                     forecast.getRecoveryEpisode(), forecast.getRunningGenerationMillis(), uncapped,
-                    supply.map(SourceSupply.Estimate::getAvailableRate).orElse(null), assessment.getStatus());
+                    supply.map(SourceSupply.Estimate::getAvailableRate).orElse(null), assessment.getStatus(),
+                    expectedWork.map(SourceSupply.ExpectedWork::getAvailableRate).orElse(null));
             if (updated < uncapped) {
                 var evidence = supply.orElseThrow();
                 LOG.info("A4S_RECOVERY_INPUT_CAP vertex={} decision={} recoveryEpisode={} arrivalRate={} "
                                 + "pendingRecords={} inFlightRecords={} sampledMillis={} dataAgeMillis={} "
                                 + "previousWindowMillis={} recentWindowMillis={} sourceChainInventoryRecords={} "
-                                + "preResizeArrivalRate={} preResizeObservationMillis={}",
+                                + "preResizeArrivalRate={} preResizeObservationMillis={} "
+                                + "expectedArrivalRate={} expectedLatestInFlightRecords={} expectedObservationIntervalMillis={}",
                         item.getKey(), decision, forecast.getRecoveryEpisode(), evidence.getArrivalRate(),
                         evidence.getPendingRecords(), evidence.getInFlightRecords(), evidence.getSampledMillis(),
                         evidence.getDataAgeMillis(), evidence.getPreviousWindowMillis(), evidence.getRecentWindowMillis(),
@@ -385,7 +389,10 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
                         assessment.getStatus() == SourceSupply.Status.ELIGIBLE_WITH_OLD_ARRIVAL
                                 ? arrivalAnchor.getArrivalRate() : null,
                         assessment.getStatus() == SourceSupply.Status.ELIGIBLE_WITH_OLD_ARRIVAL
-                                ? arrivalAnchor.getSampledMillis() : null);
+                                ? arrivalAnchor.getSampledMillis() : null,
+                        expectedWork.map(SourceSupply.ExpectedWork::getArrivalRate).orElse(null),
+                        expectedWork.map(SourceSupply.ExpectedWork::getLatestInFlightRecords).orElse(null),
+                        expectedWork.map(SourceSupply.ExpectedWork::getObservationIntervalMillis).orElse(null));
             }
             if (finished) {
                 if (issueTime != null && forecast.getOldCompactionPressure() != null
