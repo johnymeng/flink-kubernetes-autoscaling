@@ -57,8 +57,6 @@ import static org.apache.flink.autoscaler.topology.ShipStrategy.HASH;
 import static org.apache.flink.autoscaler.topology.ShipStrategy.REBALANCE;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
 /** Tests for {@link ScalingMetricCollector}. */
 public class ScalingMetricCollectorTest {
@@ -342,9 +340,29 @@ public class ScalingMetricCollectorTest {
                         new VertexInfo(source, Map.of(), 1, 1),
                         new VertexInfo(sink, Map.of(source, REBALANCE), 1, 1));
 
-        testRequiredMetrics(
-                metricList, getSourceRequiredMetrics(), testCollector, source, topology);
-        testRequiredMetrics(metricList, getRequiredMetrics(), testCollector, sink, topology);
+        assertRequiredMetrics(
+                metricList,
+                Map.of(
+                        "busyTimeMsPerSecond", FlinkMetric.BUSY_TIME_PER_SEC,
+                        "backPressuredTimeMsPerSecond", FlinkMetric.BACKPRESSURE_TIME_PER_SEC,
+                        "Source__XXX.numRecordsIn", FlinkMetric.SOURCE_TASK_NUM_RECORDS_IN,
+                        "Source__XXX.numRecordsInPerSecond",
+                                FlinkMetric.SOURCE_TASK_NUM_RECORDS_IN_PER_SEC),
+                Map.of(
+                        "Source__XXX.pendingRecords", FlinkMetric.PENDING_RECORDS,
+                        "Source__XXX.numRecordsOut", FlinkMetric.SOURCE_TASK_NUM_RECORDS_OUT),
+                testCollector,
+                source,
+                topology);
+        assertRequiredMetrics(
+                metricList,
+                Map.of("busyTimeMsPerSecond", FlinkMetric.BUSY_TIME_PER_SEC),
+                Map.of(
+                        "state.rocksdb_block_cache_hit", FlinkMetric.ROCKS_DB_BLOCK_CACHE_HIT,
+                        "state.valueStateGetLatency_p90", FlinkMetric.VALUE_STATE_GET_MEAN_LATENCY),
+                testCollector,
+                sink,
+                topology);
     }
 
     @Test
@@ -380,34 +398,40 @@ public class ScalingMetricCollectorTest {
                 testCollector.queryAggregatedMetricNames(client, new JobID(), new JobVertexID()));
     }
 
-    private void testRequiredMetrics(
+    private void assertRequiredMetrics(
             List<String> metricList,
-            List<String> requiredMetrics,
+            Map<String, FlinkMetric> required,
+            Map<String, FlinkMetric> optional,
             RestApiMetricsCollector<JobID, JobAutoScalerContext<JobID>> testCollector,
             JobVertexID vertex,
             JobTopology topology) {
-        for (var m : requiredMetrics) {
-            metricList.clear();
-            metricList.addAll(requiredMetrics);
-            metricList.remove(m);
-            try {
-                testCollector.getFilteredVertexMetricNames(null, new JobID(), vertex, topology);
-                fail(m);
-            } catch (Exception e) {
-                assertTrue(e.getMessage().startsWith("Could not find required metric "));
-            }
+        var jobId = new JobID();
+        metricList.clear();
+        metricList.addAll(required.keySet());
+        assertEquals(
+                required,
+                testCollector.getFilteredVertexMetricNames(null, jobId, vertex, topology));
+
+        metricList.addAll(optional.keySet());
+        var expected = new HashMap<>(required);
+        expected.putAll(optional);
+        assertEquals(
+                expected,
+                testCollector.getFilteredVertexMetricNames(null, jobId, vertex, topology));
+
+        for (var entry : required.entrySet()) {
+            metricList.remove(entry.getKey());
+            var error =
+                    assertThrows(
+                            MetricNotFoundException.class,
+                            () ->
+                                    testCollector.getFilteredVertexMetricNames(
+                                            null, jobId, vertex, topology));
+            assertEquals(
+                    new MetricNotFoundException(entry.getValue(), vertex).getMessage(),
+                    error.getMessage());
+            metricList.add(entry.getKey());
         }
-    }
-
-    private List<String> getSourceRequiredMetrics() {
-        return List.of(
-                "busyTimeMsPerSecond",
-                "numRecordsOutPerSecond",
-                "Source__XXX.numRecordsInPerSecond");
-    }
-
-    private List<String> getRequiredMetrics() {
-        return List.of("busyTimeMsPerSecond");
     }
 
     @Test

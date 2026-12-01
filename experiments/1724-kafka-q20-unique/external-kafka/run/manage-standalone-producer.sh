@@ -38,6 +38,14 @@ JOB_NAME="${JOB_NAME:-insert_kafka-unique-sql-ssd-${HOST_TAG}-rocksdb-options}"
 GREEN='\033[0;32m'; RED='\033[0;31m'; NC='\033[0m'
 
 ACTION="${1:-status}"
+RUN_TOKEN="${NEXMARK_RUN_TOKEN:-}"
+
+if [[ "${ACTION}" == start-new || "${ACTION}" == stop-owned ]]; then
+    if [[ ! "${RUN_TOKEN}" =~ ^[a-f0-9]{32}$ || ! "${CONTAINER_NAME}" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]]; then
+        echo "A valid NEXMARK_RUN_TOKEN and container name are required for ${ACTION}" >&2
+        exit 2
+    fi
+fi
 
 resolve_target_ip() {
     if [[ -n "${TARGET_IP:-}" ]]; then
@@ -112,17 +120,27 @@ verify_remote_image() {
 }
 
 case "${ACTION}" in
-    start)
+    start|start-new)
         echo "── Starting Standalone insert_kafka On ${TARGET_HOST} ────────────────"
         echo "  query=${QUERY_NAME} parallelism=${PARALLELISM} slots=${SLOTS} tps=${TPS} events=${EVENTS} max_emit_speed=${MAX_EMIT_SPEED}"
         echo "  bootstrap_servers=${BOOTSTRAP_SERVERS} first_event_id=${FIRST_EVENT_ID}"
         echo "  tm_cores=${TM_CORES} tm_memory=${TM_PROCESS_MEMORY} jm_memory=${JM_PROCESS_MEMORY} rest_port=${FLINK_REST_PORT}"
         ensure_remote_image
         verify_remote_image
-        ssh_remote "sudo -n docker rm -f ${CONTAINER_NAME} >/dev/null 2>&1 || true"
+        ownership_label=""
+        if [[ "${ACTION}" == start-new ]]; then
+            ownership_label="--label benchmark.flink.runner-token=${RUN_TOKEN}"
+        else
+            ssh_remote "sudo -n docker rm -f ${CONTAINER_NAME} >/dev/null 2>&1 || true"
+        fi
+        broker_host_mapping=""
+        if [[ "${CLOUD_PROVIDER:-lab}" == lab ]]; then
+            broker_host_mapping="--add-host ${BOOTSTRAP_HOST}:${TARGET_IP}"
+        fi
         ssh_remote "sudo -n docker run -d --name ${CONTAINER_NAME} --network host \
+            ${ownership_label} \
             --cpus ${DOCKER_CPUS} \
-            --add-host ${BOOTSTRAP_HOST}:${TARGET_IP} \
+            ${broker_host_mapping} \
             ${IMAGE} bash -lc '
                 /opt/flink/bin/flink run \
                     -Dexecution.target=local \
@@ -169,6 +187,17 @@ case "${ACTION}" in
         echo "── Stopping Standalone insert_kafka On ${TARGET_HOST} ────────────────"
         ssh_remote "sudo -n docker rm -f ${CONTAINER_NAME} >/dev/null 2>&1 || true"
         echo -e "${GREEN}✓${NC} Standalone producer stopped"
+        ;;
+
+    stop-owned)
+        owned_id="$(ssh_remote "sudo -n docker ps -aq --filter 'name=^/${CONTAINER_NAME}$' --filter 'label=benchmark.flink.runner-token=${RUN_TOKEN}'")"
+        if [[ -n "${owned_id}" ]]; then
+            if [[ ! "${owned_id}" =~ ^[a-f0-9]{12,64}$ ]]; then
+                echo "Expected one owned producer container ID" >&2
+                exit 1
+            fi
+            ssh_remote "sudo -n docker rm -f ${owned_id} >/dev/null"
+        fi
         ;;
 
     pause)

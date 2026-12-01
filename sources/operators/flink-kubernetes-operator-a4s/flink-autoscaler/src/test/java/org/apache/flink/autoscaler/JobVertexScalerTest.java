@@ -629,6 +629,7 @@ public class JobVertexScalerTest {
 
     @Test
     public void testImmediateScaleUpWithinScaleDownInterval() {
+        conf.set(AutoScalerOptions.VERTEX_MAX_PARALLELISM, 200);
         conf.set(AutoScalerOptions.TARGET_UTILIZATION, 1.);
         conf.set(AutoScalerOptions.SCALE_DOWN_INTERVAL, Duration.ofMinutes(1));
         var instant = Instant.now();
@@ -700,6 +701,7 @@ public class JobVertexScalerTest {
     @Test
     public void testIneffectiveScalingDetection() {
         var op = new JobVertexID();
+        conf.set(AutoScalerOptions.VERTEX_MAX_PARALLELISM, 200);
         conf.set(AutoScalerOptions.SCALING_EFFECTIVENESS_DETECTION_ENABLED, true);
         conf.set(AutoScalerOptions.TARGET_UTILIZATION, 1.);
         conf.set(AutoScalerOptions.SCALE_DOWN_INTERVAL, Duration.ZERO);
@@ -825,6 +827,7 @@ public class JobVertexScalerTest {
     @MethodSource("adjustmentInputsProvider")
     public void testSendingIneffectiveScalingEvents(Collection<ShipStrategy> inputShipStrategies) {
         var jobVertexID = new JobVertexID();
+        conf.set(AutoScalerOptions.VERTEX_MAX_PARALLELISM, 200);
         conf.set(AutoScalerOptions.SCALING_EFFECTIVENESS_DETECTION_ENABLED, true);
         conf.set(AutoScalerOptions.TARGET_UTILIZATION, 1.0);
         conf.set(AutoScalerOptions.SCALE_DOWN_INTERVAL, Duration.ZERO);
@@ -1082,6 +1085,7 @@ public class JobVertexScalerTest {
     @Test
     public void testSendingScalingLimitedEvents() {
         var jobVertexID = new JobVertexID();
+        conf.set(AutoScalerOptions.VERTEX_MAX_PARALLELISM, 200);
         conf.set(AutoScalerOptions.TARGET_UTILIZATION, 1.0);
         conf.set(AutoScalerOptions.SCALE_DOWN_INTERVAL, Duration.ZERO);
         conf.set(AutoScalerOptions.SCALING_EVENT_INTERVAL, Duration.ZERO);

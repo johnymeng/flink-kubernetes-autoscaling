@@ -55,12 +55,12 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.Set;
 import java.util.SortedMap;
 import java.util.concurrent.ConcurrentHashMap;
@@ -452,9 +452,7 @@ public abstract class ScalingMetricCollector<KEY, Context extends JobAutoScalerC
 
         var allMetricNames = queryAggregatedMetricNames(restClient, jobID, jobVertexID);
         var filteredMetrics = new HashMap<String, FlinkMetric>();
-        var requiredMetrics = new HashSet<FlinkMetric>();
-
-        requiredMetrics.add(FlinkMetric.BUSY_TIME_PER_SEC);
+        var requiredMetrics = EnumSet.of(FlinkMetric.BUSY_TIME_PER_SEC);
 
         if (topology.isSource(jobVertexID)) {
             requiredMetrics.add(FlinkMetric.BACKPRESSURE_TIME_PER_SEC);
@@ -477,19 +475,16 @@ public abstract class ScalingMetricCollector<KEY, Context extends JobAutoScalerC
                     .ifPresent(
                             m -> filteredMetrics.put(m, FlinkMetric.SOURCE_TASK_NUM_RECORDS_OUT));
         } else {
-            requiredMetrics.addAll(FlinkMetric.JUSTIN_METRICS);
+            for (FlinkMetric metric : FlinkMetric.JUSTIN_METRICS) {
+                metric.findAny(allMetricNames).ifPresent(name -> filteredMetrics.put(name, metric));
+            }
         }
 
-        for (FlinkMetric flinkMetric : requiredMetrics) {
-            Optional<String> flinkMetricName = flinkMetric.findAny(allMetricNames);
-            if (flinkMetricName.isPresent()) {
-                // Add actual Flink metric name to list
-                filteredMetrics.put(flinkMetricName.get(), flinkMetric);
-            } else {
-                if (!requiredMetrics.toString().contains("ROCKS_DB") || !requiredMetrics.toString().contains("MEAN_LATENCY")) {
-                    throw new MetricNotFoundException(flinkMetric, jobVertexID);
-                }
-            }
+        for (FlinkMetric metric : requiredMetrics) {
+            String name =
+                    metric.findAny(allMetricNames)
+                            .orElseThrow(() -> new MetricNotFoundException(metric, jobVertexID));
+            filteredMetrics.put(name, metric);
         }
 
         return filteredMetrics;

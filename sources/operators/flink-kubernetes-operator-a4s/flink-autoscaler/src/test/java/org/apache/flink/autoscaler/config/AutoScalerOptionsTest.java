@@ -18,6 +18,7 @@
 package org.apache.flink.autoscaler.config;
 
 import org.apache.flink.configuration.ConfigOption;
+import org.apache.flink.configuration.Configuration;
 
 import org.junit.jupiter.api.Test;
 
@@ -51,6 +52,16 @@ public class AutoScalerOptionsTest {
                                                                                             .length()))
                                                             .isEqualTo(configOption.key());
                                                 }));
+    }
+
+    @Test
+    void testLegacyA4sKeyAndCurrentKeyPrecedence() {
+        var conf = new Configuration();
+        conf.setString("kubernetes.operator.job.autoscaler.a4s.enabled", "true");
+        assertThat(conf.get(AutoScalerOptions.A4S_ENABLED)).isTrue();
+
+        conf.set(AutoScalerOptions.A4S_ENABLED, false);
+        assertThat(conf.get(AutoScalerOptions.A4S_ENABLED)).isFalse();
     }
 
     private static List<ConfigOption<?>> retrieveAutoscalerConfigOptions() {
