@@ -23,11 +23,14 @@ import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.SortedMap;
 
 /** Decision-time estimate of the first minute of processing on a restored allocation. */
 @Data
@@ -35,6 +38,7 @@ import java.util.Optional;
 public class RecoveryThroughput {
     private static final double MAX_CURRENT_WALL_DECLINE = 0.05;
     private static final double EMPTY_QUEUE_SECONDS = 5;
+    private static final double PRESSURE_COMPARABILITY_SECONDS = 5;
 
     private String jobId;
     private String resourceInstanceId;
@@ -72,6 +76,12 @@ public class RecoveryThroughput {
     private Double oldPressurePendingRecords;
     private Double coldContractionBaseline;
     private Double coldContractionMultiplier;
+    private String pressureCalibrationScope;
+    private Long pressureWriteBufferBytesPerSlot;
+    private Long pressureMemtableBytes;
+    private Double learnedRecoveryRatio;
+    private Long oldestLearnedDecisionMillis;
+    private Long newestLearnedDecisionMillis;
     private Double measuredFirstMinute;
     private boolean closed;
     private boolean targetMismatchReported;
@@ -167,11 +177,80 @@ public class RecoveryThroughput {
         // The geometric midpoint of aggregate and per-task retention is a cold prior, blended
         // with the original aggregate-only point by the measured state shortfall and load.
         double perTaskRetention = ((double) targetNativeBytes / newParallelism) / ((double) oldNativeBytes / oldParallelism);
-        double uncoveredState = 1 - (double) targetNativeBytes / stateBytes;
+        double uncoveredState = uncoveredStateShare();
         coldContractionBaseline = uncalibratedRate;
         coldContractionMultiplier = 1 - uncoveredState * pressure * (1 - Math.sqrt(perTaskRetention));
         uncalibratedRate *= coldContractionMultiplier;
         calibrate(history);
+    }
+
+    /** Learn from completed first-minute observations of this job and deployment. */
+    public void applyPressureRecoveryHistory(SortedMap<Instant, RecoveryThroughput> history) {
+        if (learnedRecoveryRatio != null || !hasPressureCalibrationEvidence()) {
+            return;
+        }
+        var ratios = new ArrayList<Double>();
+        for (var entry : history.entrySet()) {
+            var previous = entry.getValue();
+            if (matchesPressureRecovery(previous)) {
+                ratios.add(previous.measuredFirstMinute / previous.trailingRate);
+                if (oldestLearnedDecisionMillis == null) {
+                    oldestLearnedDecisionMillis = entry.getKey().toEpochMilli();
+                }
+                newestLearnedDecisionMillis = entry.getKey().toEpochMilli();
+            }
+        }
+        if (ratios.isEmpty()) {
+            return;
+        }
+        Collections.sort(ratios);
+        matchingTransitions = ratios.size();
+        int middle = ratios.size() / 2;
+        learnedRecoveryRatio = (ratios.get((matchingTransitions - 1) / 2) + ratios.get(middle)) / 2;
+        expectedRate = trailingRate * learnedRecoveryRatio;
+        if (matchingTransitions >= 2) {
+            historicalLowRate = trailingRate * ratios.get(0);
+            historicalHighRate = trailingRate * ratios.get(matchingTransitions - 1);
+        }
+    }
+
+    private boolean hasPressureCalibrationEvidence() {
+        return shrinkingCacheBelowWriteBuffer && pressureCalibrationScope != null && resourceInstanceId != null
+                && jobId != null && coldContractionMultiplier != null && completedCheckpointStateBytes != null
+                && pressureWriteBufferBytesPerSlot != null && pressureMemtableBytes != null
+                && oldPressureDuty != null && oldPressurePendingRecords != null && trailingRate > 0;
+    }
+
+    private boolean matchesPressureRecovery(RecoveryThroughput other) {
+        if (other == null || !other.hasPressureCalibrationEvidence() || !other.closed || !other.hasAdvancingEpisode()
+                || other.measuredFirstMinute == null || !Double.isFinite(other.measuredFirstMinute)
+                || other.measuredFirstMinute <= 0 || other.maximumInterpolationSeconds == null
+                || !Double.isFinite(other.maximumInterpolationSeconds) || other.maximumInterpolationSeconds > 15 || other.maximumInterpolationSeconds < 0
+                || other.measuredIntervalSeconds == null || !Double.isFinite(other.measuredIntervalSeconds)
+                || other.measuredIntervalSeconds < OnlineWallThroughput.FORECAST_SECONDS) {
+            return false;
+        }
+        // Compare the uncovered share so more logical state in an already out-of-cache
+        // regime need not invalidate a donor. Allow at most one short observation's worth
+        // of difference over the first minute in state exposure, busy time, or queued work.
+        return pressureCalibrationScope.equals(other.pressureCalibrationScope)
+                && Objects.equals(resourceInstanceId, other.resourceInstanceId)
+                && Objects.equals(jobId, other.jobId)
+                && oldParallelism == other.oldParallelism && newParallelism == other.newParallelism
+                && oldNativeBytes == other.oldNativeBytes && targetNativeBytes == other.targetNativeBytes
+                && targetManagedBytesPerSlot == other.targetManagedBytesPerSlot
+                && pressureWriteBufferBytesPerSlot.equals(other.pressureWriteBufferBytesPerSlot)
+                && pressureMemtableBytes.equals(other.pressureMemtableBytes)
+                && Math.abs(uncoveredStateShare() - other.uncoveredStateShare())
+                        * OnlineWallThroughput.FORECAST_SECONDS <= PRESSURE_COMPARABILITY_SECONDS
+                && Math.abs(oldPressureDuty - other.oldPressureDuty) * OnlineWallThroughput.FORECAST_SECONDS
+                        <= PRESSURE_COMPARABILITY_SECONDS
+                && Math.abs(oldPressurePendingRecords / trailingRate - other.oldPressurePendingRecords / other.trailingRate)
+                        <= PRESSURE_COMPARABILITY_SECONDS;
+    }
+
+    private double uncoveredStateShare() {
+        return 1 - (double) targetNativeBytes / completedCheckpointStateBytes;
     }
 
     private void calibrate(List<RecoveryThroughput> history) {
@@ -302,12 +381,18 @@ public class RecoveryThroughput {
     public enum SupportStatus {
         PROVISIONAL_UNSEEN_TRANSITION,
         PROVISIONAL_UNSEEN_TRANSITION_WITH_CACHE_PRESSURE,
-        MATCHING_RECOVERY_HISTORY
+        MATCHING_RECOVERY_HISTORY,
+        SINGLE_MATCHING_CACHE_PRESSURE_RECOVERY,
+        MATCHING_CACHE_PRESSURE_RECOVERY
     }
 
     /** The support for the pre-resize point, including in serialized scaling history. */
     @JsonProperty(access = JsonProperty.Access.READ_ONLY)
     public SupportStatus getSupportStatus() {
+        if (learnedRecoveryRatio != null) {
+            return matchingTransitions == 1 ? SupportStatus.SINGLE_MATCHING_CACHE_PRESSURE_RECOVERY
+                    : SupportStatus.MATCHING_CACHE_PRESSURE_RECOVERY;
+        }
         if (matchingTransitions > 0) {
             return SupportStatus.MATCHING_RECOVERY_HISTORY;
         }
@@ -355,14 +440,14 @@ public class RecoveryThroughput {
         return Optional.of(rate);
     }
 
-    /** A cold geometry point for an unobserved pressured contraction carries no measured support. */
-    public boolean usesObservedRecoveryRate() {
-        return shrinkingCacheBelowWriteBuffer && matchingTransitions == 0;
+    /** Allow verified slower counters to supersede an uncalibrated cache-pressure prior. */
+    public boolean usesObservedRecoveryRate(double measuredRate) {
+        return shrinkingCacheBelowWriteBuffer && matchingTransitions == 0 && measuredRate < expectedRate;
     }
 
     /** Update from the qualified replacement roster, discounting the prior on disagreement. */
     public double update(double measuredRate, double elapsedSeconds) {
-        if (usesObservedRecoveryRate() || expectedRate <= 0 || measuredRate <= 0) {
+        if (usesObservedRecoveryRate(measuredRate) || expectedRate <= 0 || measuredRate <= 0) {
             return measuredRate;
         }
         double agreement = Math.min(expectedRate, measuredRate) / Math.max(expectedRate, measuredRate);

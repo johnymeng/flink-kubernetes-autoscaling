@@ -367,7 +367,7 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
                     item.getKey(), decision, forecast.getNewParallelism(), forecast.getTargetManagedBytesPerSlot(),
                     forecast.getTargetNativeBytes(), lastObserved, elapsed,
                     forecast.getExpectedRate(), measured.get(), updated, forecast.getSupportStatus(),
-                    forecast.usesObservedRecoveryRate() ? "observedTargetCounters" : "observedTargetCountersAndPrior",
+                    forecast.usesObservedRecoveryRate(measured.get()) ? "observedTargetCounters" : "observedTargetCountersAndPrior",
                     forecast.getRecoveryEpisode(), forecast.getRunningGenerationMillis(), uncapped,
                     supply.map(SourceSupply.Estimate::getAvailableRate).orElse(null), assessment.getStatus());
             if (updated < uncapped) {

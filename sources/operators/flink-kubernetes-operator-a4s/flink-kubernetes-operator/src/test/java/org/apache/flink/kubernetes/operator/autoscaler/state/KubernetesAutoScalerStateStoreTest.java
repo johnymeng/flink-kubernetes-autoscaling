@@ -19,6 +19,7 @@ package org.apache.flink.kubernetes.operator.autoscaler.state;
 
 import org.apache.flink.a4s.core.MissRateCurve;
 import org.apache.flink.autoscaler.ScalingSummary;
+import org.apache.flink.autoscaler.a4s.RecoveryThroughput;
 import org.apache.flink.autoscaler.a4s.SourceSupply;
 import org.apache.flink.autoscaler.metrics.CollectedMetrics;
 import org.apache.flink.autoscaler.metrics.EvaluatedScalingMetric;
@@ -223,6 +224,50 @@ public class KubernetesAutoScalerStateStoreTest
         var latest = restarted.get(restarted.lastKey());
         assertThat(latest.getSourceSupply()).containsEntry(vertex, supply);
         assertThat(latest.getMissRateCurves().get(vertex).getPoints()).hasSize(110_000);
+    }
+
+    @Test
+    void testScopedPressureObservationSurvivesRestartAndSupportsTheNextDecision() throws Exception {
+        var vertex = new JobVertexID();
+        var firstDecision = Instant.ofEpochSecond(50);
+        var first = new ScalingSummary(1, 2, Map.of());
+        var completed = pressureDecision();
+        completed.setEpisodeAdvanced(true);
+        completed.setClosed(true);
+        completed.setMeasuredFirstMinute(25.0);
+        completed.setMeasuredIntervalSeconds(62.0);
+        completed.setMaximumInterpolationSeconds(6.0);
+        completed.setLastObservationMillis(firstDecision.plusSeconds(82).toEpochMilli());
+        first.setRecoveryThroughput(completed);
+        var history = new TreeMap<>(Map.of(firstDecision, first));
+        stateStore.storeScalingHistory(ctx, Map.of(vertex, history));
+        stateStore.flush(ctx);
+
+        var reloaded = createPhysicalAutoScalerStateStore().getScalingHistory(ctx);
+        var observed = reloaded.get(vertex).get(firstDecision).getRecoveryThroughput();
+        assertThat(observed.getPressureCalibrationScope()).isEqualTo(completed.getPressureCalibrationScope());
+        assertThat(observed.getMeasuredFirstMinute()).isEqualTo(25);
+
+        var next = pressureDecision();
+        next.applyPressureRecoveryHistory(new TreeMap<>(Map.of(firstDecision, observed)));
+        assertThat(next.getLearnedRecoveryRatio()).isEqualTo(0.25);
+        assertThat(next.getExpectedRate()).isEqualTo(25);
+        assertThat(next.getSupportStatus()).isEqualTo(
+                RecoveryThroughput.SupportStatus.SINGLE_MATCHING_CACHE_PRESSURE_RECOVERY);
+        assertThat(next.getHistoricalLowRate()).isNull();
+    }
+
+    private static RecoveryThroughput pressureDecision() {
+        var recovery = RecoveryThroughput.predict(1, 2, 1_000, 400, 240,
+                100, 100, 100, Collections.emptyList()).orElseThrow();
+        recovery.setJobId("job");
+        recovery.setResourceInstanceId("deployment");
+        recovery.setPressureCalibrationScope("workload-runtime-storage-v1");
+        recovery.setPressureWriteBufferBytesPerSlot(50L);
+        recovery.setPressureMemtableBytes(100L);
+        recovery.setShrinkingCacheBelowWriteBuffer(true);
+        recovery.applyContractionPressure(4, 1, 1_000, 50, 0.8, 10, Collections.emptyList());
+        return recovery;
     }
 
     @Test

@@ -197,23 +197,136 @@ class RecoveryForecastTest {
     }
 
     @Test
-    void unseenPressureUpdateUsesOnlyVerifiedTargetThroughput() {
+    void unseenPressureUpdateUsesVerifiedLowerThroughputAndDampensUpwardBursts() {
         var forecast = coldContraction();
         forecast.applyContractionPressure(4, 2000, 1000, 50, 0.8, 0, List.of());
         double observed = forecast.getExpectedRate() / 3;
-        assertTrue(forecast.usesObservedRecoveryRate());
+        assertTrue(forecast.usesObservedRecoveryRate(observed));
         assertEquals(observed, forecast.update(observed, 5));
         assertEquals(observed, forecast.update(observed, 15));
         assertEquals(0, forecast.update(0, 15));
 
+        double burst = forecast.getExpectedRate() * 3;
+        assertFalse(forecast.usesObservedRecoveryRate(burst));
+        assertTrue(forecast.update(burst, 5) < burst);
+
         forecast.setMatchingTransitions(1);
-        assertFalse(forecast.usesObservedRecoveryRate());
+        assertFalse(forecast.usesObservedRecoveryRate(observed));
         assertTrue(forecast.update(observed, 15) > observed);
 
         forecast.setMatchingTransitions(0);
         forecast.setShrinkingCacheBelowWriteBuffer(false);
-        assertFalse(forecast.usesObservedRecoveryRate());
+        assertFalse(forecast.usesObservedRecoveryRate(observed));
         assertTrue(forecast.update(observed, 15) > observed);
+    }
+
+    @Test
+    void learnsPressureRecoveryFromClosedExactGeometryWithinTheSameDeclaredScope() {
+        var observed = new TreeMap<Instant, RecoveryThroughput>();
+        var first = Instant.ofEpochSecond(200);
+        var second = first.plusSeconds(100);
+        observed.put(first, pressuredEpisode(22));
+        var one = pressuredEpisode(0);
+        double cold = one.getUncalibratedRate();
+        one.applyPressureRecoveryHistory(observed);
+        assertEquals(22.0, one.getExpectedRate(), 1e-9);
+        assertEquals(cold, one.getUncalibratedRate());
+        assertNull(one.getHistoricalLowRate());
+        assertEquals(RecoveryThroughput.SupportStatus.SINGLE_MATCHING_CACHE_PRESSURE_RECOVERY, one.getSupportStatus());
+
+        observed.put(second, pressuredEpisode(34));
+        var changedScope = pressuredEpisode(1);
+        changedScope.setPressureCalibrationScope("new-storage-generation");
+        observed.put(second.plusSeconds(1), changedScope);
+        var changedPressure = pressuredEpisode(1);
+        changedPressure.setOldPressureDuty(0.5);
+        observed.put(second.plusSeconds(2), changedPressure);
+        var changedDeployment = pressuredEpisode(1);
+        changedDeployment.setResourceInstanceId("another-deployment");
+        observed.put(second.plusSeconds(3), changedDeployment);
+        var changedJob = pressuredEpisode(1);
+        changedJob.setJobId("other-job");
+        observed.put(second.plusSeconds(4), changedJob);
+        var changedGeometry = pressuredEpisode(1);
+        changedGeometry.setTargetManagedBytesPerSlot(241);
+        observed.put(second.plusSeconds(5), changedGeometry);
+        observed.put(second.plusSeconds(6), pressuredEpisode(0));
+
+        var repeated = pressuredEpisode(0);
+        repeated.applyPressureRecoveryHistory(observed);
+        assertEquals(2, repeated.getMatchingTransitions());
+        assertEquals(0.28, repeated.getLearnedRecoveryRatio(), 1e-9);
+        assertEquals(28.0, repeated.getExpectedRate(), 1e-9);
+        assertEquals(22.0, repeated.getHistoricalLowRate(), 1e-9);
+        assertEquals(34.0, repeated.getHistoricalHighRate(), 1e-9);
+        assertEquals(first.toEpochMilli(), repeated.getOldestLearnedDecisionMillis());
+        assertEquals(second.toEpochMilli(), repeated.getNewestLearnedDecisionMillis());
+
+        var coldWithoutScope = pressuredEpisode(0);
+        coldWithoutScope.setPressureCalibrationScope(null);
+        coldWithoutScope.applyPressureRecoveryHistory(observed);
+        assertEquals(cold, coldWithoutScope.getExpectedRate());
+    }
+
+    @Test
+    void pressureHistoryExcludesExpiredAndNotYetIssuedDecisions() {
+        var now = Instant.ofEpochSecond(600);
+        var summary = new ScalingSummary(1, 2, Map.of());
+        var observed = pressuredEpisode(22);
+        observed.setLastObservationMillis(now.minusSeconds(30).toEpochMilli());
+        summary.setRecoveryThroughput(observed);
+
+        var futureObservation = new ScalingSummary(1, 2, Map.of());
+        var notYetObserved = pressuredEpisode(22);
+        notYetObserved.setLastObservationMillis(now.plusSeconds(1).toEpochMilli());
+        futureObservation.setRecoveryThroughput(notYetObserved);
+        var previous = new TreeMap<>(Map.of(now.minusSeconds(121), summary, now.minusSeconds(120), summary,
+                now.minusSeconds(91), summary, now.minusSeconds(90), futureObservation, now, summary,
+                now.plusSeconds(1), summary));
+        var eligible = ScalingExecutor.pressureRecoveryHistory(previous, now, Duration.ofSeconds(120));
+        assertEquals(List.of(now.minusSeconds(120), now.minusSeconds(91)), List.copyOf(eligible.keySet()));
+        assertTrue(ScalingExecutor.pressureRecoveryHistory(previous, now, Duration.ZERO).isEmpty());
+    }
+
+    @Test
+    void matchesNormalizedCacheExposureAcrossLargeLogicalStateGrowth() {
+        var oldPressure = pressuredEpisode(22, 10_000);
+        var lowerExposure = pressuredEpisode(60, 700);
+        var current = pressuredEpisode(0, 50_000);
+        var histories = new TreeMap<>(Map.of(Instant.ofEpochSecond(200), oldPressure,
+                Instant.ofEpochSecond(300), lowerExposure));
+        current.applyPressureRecoveryHistory(histories);
+        assertEquals(1, current.getMatchingTransitions());
+        assertEquals(22.0, current.getExpectedRate(), 1e-9);
+    }
+
+    private static RecoveryThroughput pressuredEpisode(long measuredRate) {
+        return pressuredEpisode(measuredRate, 1_000);
+    }
+
+    private static RecoveryThroughput pressuredEpisode(long measuredRate, long stateBytes) {
+        var forecast = coldContraction();
+        forecast.setJobId("job");
+        forecast.setResourceInstanceId("deployment");
+        forecast.setPressureCalibrationScope("workload/runtime/volume generation");
+        forecast.setPressureWriteBufferBytesPerSlot(50L);
+        forecast.setPressureMemtableBytes(100L);
+        forecast.applyContractionPressure(4, 2_000, stateBytes, 50, 0.8, 20, List.of());
+        if (measuredRate > 0) {
+            var start = List.of(sample(0, 0, 100), sample(1, 0, 100));
+            var end = List.of(sample(0, 60, 100 + measuredRate * 30),
+                    sample(1, 60, 100 + measuredRate * 30));
+            start.forEach(task -> task.setCapacityBytes(200));
+            end.forEach(task -> task.setCapacityBytes(200));
+            assertTrue(forecast.matchesTarget(start));
+            assertTrue(forecast.matchesTarget(end));
+            forecast.beginEpisode(129_000, start, 130_000);
+            forecast.setEpisodeAdvanced(true);
+            assertTrue(forecast.captureFirstMinute(end, 60));
+            forecast.remember(end, 190_000);
+            forecast.close();
+        }
+        return forecast;
     }
 
     private static RecoveryThroughput coldContraction() {

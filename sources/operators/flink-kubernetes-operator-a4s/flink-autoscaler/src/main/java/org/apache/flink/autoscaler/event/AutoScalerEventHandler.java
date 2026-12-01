@@ -107,17 +107,31 @@ public interface AutoScalerEventHandler<KEY, Context extends JobAutoScalerContex
     /** Publish the first-minute point and its support together on the requested allocation. */
     default void handleTargetForecastEvent(
             Context context, JobVertexID vertex, Instant decision, RecoveryThroughput forecast) {
-        String support = forecast.getMatchingTransitions() == 0
-                ? "Provisional estimate. No completed local recovery matches this transition."
-                : String.format(Locale.ROOT,
-                        "Calibrated from %d matching local recoveries. Applying their historical ratios gives %.0f to %.0f records/s.",
-                        forecast.getMatchingTransitions(), forecast.getHistoricalLowRate(), forecast.getHistoricalHighRate());
+        String support;
+        if (forecast.getLearnedRecoveryRatio() != null) {
+            support = String.format(Locale.ROOT,
+                    "Learned from %d verified same-deployment recoveries. The median ratio of restored to old "
+                            + "throughput was %.3f. The cold point was %.0f records/s.",
+                    forecast.getMatchingTransitions(), forecast.getLearnedRecoveryRatio(), forecast.getUncalibratedRate());
+            if (forecast.getHistoricalLowRate() != null) {
+                support += String.format(Locale.ROOT, " The matching observations span %.0f to %.0f records/s.",
+                        forecast.getHistoricalLowRate(), forecast.getHistoricalHighRate());
+            } else {
+                support += " One observation supports the point. More matching recoveries are needed for a range.";
+            }
+        } else if (forecast.getMatchingTransitions() == 0) {
+            support = "Provisional estimate. No completed local recovery matches this transition.";
+        } else {
+            support = String.format(Locale.ROOT,
+                    "Calibrated from %d matching local recoveries. Applying their historical ratios gives %.0f to %.0f records/s.",
+                    forecast.getMatchingTransitions(), forecast.getHistoricalLowRate(), forecast.getHistoricalHighRate());
+        }
         if (forecast.isShrinkingCacheBelowWriteBuffer()) {
             support += " Aggregate native cache shrinks and the slot write-buffer budget falls below one RocksDB memtable."
                     + " Achieved throughput can be much lower.";
-            if (forecast.usesObservedRecoveryRate()) {
+            if (forecast.getMatchingTransitions() == 0) {
                 support += " A recovery range requires a measured matching transition. "
-                        + "The first verified target counters determine the recovery update.";
+                        + "Verified target counters supersede this point when they show slower recovery.";
             }
             if (forecast.getCompletedCheckpointId() == null) {
                 support += " Insufficient recent logical vertex state for a contraction adjustment."

@@ -68,6 +68,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.SortedMap;
+import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
 
 import static org.apache.flink.autoscaler.config.AutoScalerOptions.*;
@@ -312,18 +313,29 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
             if (catchUp != null && Double.isFinite(catchUp.getCurrent())) {
                 incoming += Math.max(0, catchUp.getCurrent());
             }
-            var previous = previousRecoveries(history, id, jobId, resourceInstanceId);
-            RecoveryThroughput.predict(oldP, newP, oldBytes, perSlotCache * newP, managedBytes,
+            long targetNativeBytes = perSlotCache * newP;
+            long writeBufferBytes = (long) (2 * managedBytes * writeBuffer / 3);
+            long memtableBytes = MemorySize.parse(
+                    conf.getString("state.backend.rocksdb.writebuffer.size", "64mb")).getBytes();
+            // Integer rounding of each native reservation can lose less than one byte/slot.
+            boolean pressure = managedCache && newP > oldP && oldBytes - targetNativeBytes >= newP
+                    && writeBufferBytes < memtableBytes;
+            String scope = pressure && resourceInstanceId != null
+                    ? conf.getOptional(A4S_RECOVERY_CALIBRATION_SCOPE).map(String::trim)
+                            .filter(marker -> !marker.isEmpty()).orElse(null)
+                    : null;
+            var previous = scope == null ? previousRecoveries(history, id, jobId, resourceInstanceId)
+                    : List.<RecoveryThroughput>of();
+            RecoveryThroughput.predict(oldP, newP, oldBytes, targetNativeBytes, managedBytes,
                     observed.getCurrent(), wall.getCurrent(), incoming, previous, work.get(id)).ifPresent(forecast -> {
                 forecast.setJobId(jobId.toString());
                 forecast.setResourceInstanceId(resourceInstanceId);
-                long writeBufferBytes = (long) (2 * managedBytes * writeBuffer / 3);
-                long memtableBytes = MemorySize.parse(
-                        conf.getString("state.backend.rocksdb.writebuffer.size", "64mb")).getBytes();
-                // Integer rounding of each native reservation can lose less than one byte/slot.
-                forecast.setShrinkingCacheBelowWriteBuffer(managedCache && newP > oldP
-                        && oldBytes - forecast.getTargetNativeBytes() >= newP
-                        && writeBufferBytes < memtableBytes);
+                forecast.setShrinkingCacheBelowWriteBuffer(pressure);
+                if (scope != null) {
+                    forecast.setPressureCalibrationScope(scope);
+                    forecast.setPressureWriteBufferBytesPerSlot(writeBufferBytes);
+                    forecast.setPressureMemtableBytes(memtableBytes);
+                }
                 summaries.computeIfAbsent(id, key -> new ScalingSummary(oldP, newP, metrics))
                         .setRecoveryThroughput(forecast);
             });
@@ -342,6 +354,24 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
             }
         });
         return previous;
+    }
+
+    @VisibleForTesting
+    static SortedMap<Instant, RecoveryThroughput> pressureRecoveryHistory(
+            SortedMap<Instant, ScalingSummary> summaries, Instant decision, Duration maximumAge) {
+        var observed = new TreeMap<Instant, RecoveryThroughput>();
+        if (maximumAge.isNegative() || maximumAge.isZero()) {
+            return observed;
+        }
+        summaries.subMap(decision.minus(maximumAge), decision).forEach((at, summary) -> {
+            var recovery = summary.getRecoveryThroughput();
+            if (recovery != null && recovery.getLastObservationMillis() != null
+                    && recovery.getLastObservationMillis() >= at.toEpochMilli()
+                    && recovery.getLastObservationMillis() <= decision.toEpochMilli()) {
+                observed.put(at, recovery);
+            }
+        });
+        return observed;
     }
 
     private static void publishRecoveryForecasts(Configuration conf, EvaluatedMetrics evaluated,
@@ -375,6 +405,15 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
                     forecast.getHistoricalLowRate(), forecast.getHistoricalHighRate(), forecast.getSupportStatus(),
                     forecast.getAvailableWorkRate(), forecast.getProductiveRate(),
                     forecast.getColdContractionBaseline(), forecast.getColdContractionMultiplier());
+            if (forecast.getPressureCalibrationScope() != null) {
+                LOG.info("A4S_TARGET_PRESSURE_CALIBRATION vertex={} matchingTransitions={} "
+                                + "learnedRecoveryRatio={} oldestDecisionMillis={} newestDecisionMillis={} "
+                                + "coldPoint={} empiricalPoint={} observedLow={} observedHigh={}",
+                        id, forecast.getMatchingTransitions(), forecast.getLearnedRecoveryRatio(),
+                        forecast.getOldestLearnedDecisionMillis(), forecast.getNewestLearnedDecisionMillis(),
+                        forecast.getUncalibratedRate(), forecast.getExpectedRate(),
+                        forecast.getHistoricalLowRate(), forecast.getHistoricalHighRate());
+            }
             if (forecast.getReplayWork() != null) {
                 var inputs = forecast.getReplayWork();
                 LOG.info("A4S_TARGET_REPLAY_WORK vertex={} checkpoint={} checkpointTriggerMillis={} "
@@ -515,9 +554,16 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
                             : nativeWork.getOldBusyDuty();
                     double pending = metrics.getOrDefault(A4S_RECOVERY_PENDING_INPUT,
                             EvaluatedScalingMetric.of(Double.NaN)).getCurrent();
+                    boolean scopedCalibration = forecast.getPressureCalibrationScope() != null;
+                    var previous = scopedCalibration ? List.<RecoveryThroughput>of()
+                            : previousRecoveries(history, id, context.getJobID(), forecast.getResourceInstanceId());
                     forecast.applyContractionPressure(latest.getId(), latest.getLatestAckTimestamp(),
-                            task.getStateSize(), perSlot, duty, pending,
-                            previousRecoveries(history, id, context.getJobID(), forecast.getResourceInstanceId()));
+                            task.getStateSize(), perSlot, duty, pending, previous);
+                    if (scopedCalibration) {
+                        forecast.applyPressureRecoveryHistory(pressureRecoveryHistory(
+                                history.getOrDefault(id, Collections.emptySortedMap()), decision,
+                                context.getConfiguration().get(VERTEX_SCALING_HISTORY_AGE)));
+                    }
                     LOG.info("A4S_TARGET_STATE_PRESSURE vertex={} checkpoint={} checkpointTriggerMillis={} "
                                     + "completedMillis={} checkpointAgeMillis={} "
                                     + "vertexStateBytes={} vertexCheckpointMillis={} targetWriteBufferBytesPerSlot={} "

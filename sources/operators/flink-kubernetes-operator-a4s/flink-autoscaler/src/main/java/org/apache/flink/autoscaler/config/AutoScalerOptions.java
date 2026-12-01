@@ -447,6 +447,16 @@ public class AutoScalerOptions {
                                     + "RocksDB lookup timings. Use configured legacy latencies "
                                     + "until a qualified same-attempt window is available.");
 
+    public static final ConfigOption<String> A4S_RECOVERY_CALIBRATION_SCOPE =
+            autoScalerConfig("a4s.recovery.calibration-scope")
+                    .stringType()
+                    .noDefaultValue()
+                    .withDescription(
+                            "Opt into learning pressured cache-contraction throughput from verified "
+                                    + "recoveries of the same deployment and Flink job. Use a deployment-specific "
+                                    + "marker for the workload, immutable runtime and storage environment. "
+                                    + "Change the marker when any of those inputs changes.");
+
     public static final ConfigOption<Boolean> A4S_ONLINE_CACHE_COSTS_USE_FIXED_BASELINE =
             autoScalerConfig("a4s.online-cache-costs.use-fixed-baseline")
                     .booleanType()
