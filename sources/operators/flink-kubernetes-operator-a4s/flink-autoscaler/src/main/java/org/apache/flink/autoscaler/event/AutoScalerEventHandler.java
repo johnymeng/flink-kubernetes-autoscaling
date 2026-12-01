@@ -115,6 +115,10 @@ public interface AutoScalerEventHandler<KEY, Context extends JobAutoScalerContex
         if (forecast.isShrinkingCacheBelowWriteBuffer()) {
             support += " Aggregate native cache shrinks and the slot write-buffer budget falls below one RocksDB memtable."
                     + " Achieved throughput can be much lower.";
+            if (forecast.usesObservedRecoveryRate()) {
+                support += " A recovery range requires a measured matching transition. "
+                        + "The first verified target counters determine the recovery update.";
+            }
             if (forecast.getCompletedCheckpointId() == null) {
                 support += " Insufficient recent logical vertex state for a contraction adjustment."
                         + " The estimate remains provisional.";

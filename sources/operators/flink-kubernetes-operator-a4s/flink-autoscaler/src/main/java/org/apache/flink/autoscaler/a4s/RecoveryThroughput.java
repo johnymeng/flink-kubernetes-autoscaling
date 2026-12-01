@@ -355,9 +355,14 @@ public class RecoveryThroughput {
         return Optional.of(rate);
     }
 
-    /** Discount the prior when replacements actually run at a different rate. */
+    /** A cold geometry point for an unobserved pressured contraction carries no measured support. */
+    public boolean usesObservedRecoveryRate() {
+        return shrinkingCacheBelowWriteBuffer && matchingTransitions == 0;
+    }
+
+    /** Update from the qualified replacement roster, discounting the prior on disagreement. */
     public double update(double measuredRate, double elapsedSeconds) {
-        if (expectedRate <= 0 || measuredRate <= 0) {
+        if (usesObservedRecoveryRate() || expectedRate <= 0 || measuredRate <= 0) {
             return measuredRate;
         }
         double agreement = Math.min(expectedRate, measuredRate) / Math.max(expectedRate, measuredRate);

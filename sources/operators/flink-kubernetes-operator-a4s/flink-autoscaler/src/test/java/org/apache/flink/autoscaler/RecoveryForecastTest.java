@@ -196,6 +196,26 @@ class RecoveryForecastTest {
         assertFalse(ScalingExecutor.recentPressureCheckpoint(Duration.ofSeconds(90), 180_001));
     }
 
+    @Test
+    void unseenPressureUpdateUsesOnlyVerifiedTargetThroughput() {
+        var forecast = coldContraction();
+        forecast.applyContractionPressure(4, 2000, 1000, 50, 0.8, 0, List.of());
+        double observed = forecast.getExpectedRate() / 3;
+        assertTrue(forecast.usesObservedRecoveryRate());
+        assertEquals(observed, forecast.update(observed, 5));
+        assertEquals(observed, forecast.update(observed, 15));
+        assertEquals(0, forecast.update(0, 15));
+
+        forecast.setMatchingTransitions(1);
+        assertFalse(forecast.usesObservedRecoveryRate());
+        assertTrue(forecast.update(observed, 15) > observed);
+
+        forecast.setMatchingTransitions(0);
+        forecast.setShrinkingCacheBelowWriteBuffer(false);
+        assertFalse(forecast.usesObservedRecoveryRate());
+        assertTrue(forecast.update(observed, 15) > observed);
+    }
+
     private static RecoveryThroughput coldContraction() {
         var forecast = RecoveryThroughput.predict(1, 2, 1000, 400, 240,
                 100, 100, 100, List.of()).orElseThrow();

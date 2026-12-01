@@ -362,11 +362,12 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
             LOG.info("A4S_RECOVERY_WALL vertex={} decision={} newP={} managedBytesPerSlot={} "
                             + "nativeBytes={} observedMillis={} elapsedSeconds={} horizonSeconds=60 "
                             + "prior={} observed={} forecast={} targetSupportStatus={} "
-                            + "basis=observedTargetCountersAndPrior recoveryEpisode={} runningGenerationMillis={} "
+                            + "basis={} recoveryEpisode={} runningGenerationMillis={} "
                             + "uncappedForecast={} availableInputRate={} inputSupplyStatus={}",
                     item.getKey(), decision, forecast.getNewParallelism(), forecast.getTargetManagedBytesPerSlot(),
                     forecast.getTargetNativeBytes(), lastObserved, elapsed,
                     forecast.getExpectedRate(), measured.get(), updated, forecast.getSupportStatus(),
+                    forecast.usesObservedRecoveryRate() ? "observedTargetCounters" : "observedTargetCountersAndPrior",
                     forecast.getRecoveryEpisode(), forecast.getRunningGenerationMillis(), uncapped,
                     supply.map(SourceSupply.Estimate::getAvailableRate).orElse(null), assessment.getStatus());
             if (updated < uncapped) {
