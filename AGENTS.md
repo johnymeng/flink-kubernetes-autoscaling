@@ -185,7 +185,7 @@ Current defaults and semantics:
 | Selection | Default `quickmrc` | Explicit `shards` |
 | Observation history | Read/reset on metric updates, including ghost-history reset | Cumulative physical-cache-lifetime snapshots |
 | Sampling | Configurable; default 0.01 | Configurable; default 0.01, seed 0 |
-| Capacity representation | Bucket/item metadata converted to bytes | Byte-distance bins; default 1 MiB, maximum distance 4 GiB |
+| Capacity representation | Shard-local bin upper bounds scale by the physical shard count to represent the whole RocksDB cache. Coarse recency buckets limit resolution at small capacities. | Byte-distance bins; default 1 MiB, maximum distance 4 GiB |
 | Native coexistence | QuickMRC hook active when enabled | Selecting SHARDS disables the QuickMRC hook on that cache |
 | Freshness implication | A sampled interval can be empty | Old access patterns persist until a new cache or explicit future windowing |
 

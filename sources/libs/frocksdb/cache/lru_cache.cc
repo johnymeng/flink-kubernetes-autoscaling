@@ -919,11 +919,14 @@ std::vector<uint64_t> LRUCache::GetQuickMRCStackDistanceHistogram() const {
     std::vector<uint64_t> shard_hist =
         shards_[i].GetQuickMRCStackDistanceHistogram();
     complete_miss_count += shards_[i].GetQuickMRCCompleteMissCount();
-    if (merged.size() < shard_hist.size()) {
-      merged.resize(shard_hist.size(), 0);
+    const size_t whole_cache_bins = shard_hist.size() * num_shards_;
+    if (merged.size() < whole_cache_bins) {
+      merged.resize(whole_cache_bins, 0);
     }
     for (size_t j = 0; j < shard_hist.size(); j++) {
-      merged[j] += shard_hist[j];
+      // Each shard receives 1 / num_shards_ of the cache capacity. Convert
+      // the bin's upper bound to whole-cache units before combining counts.
+      merged[(j + 1) * num_shards_ - 1] += shard_hist[j];
     }
   }
   merged.push_back(complete_miss_count);
