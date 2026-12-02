@@ -647,6 +647,9 @@ Status LRUCacheShard::Insert(const Slice& key, uint32_t hash, void* value,
   e->flags = 0;
   e->hash = hash;
   e->refs = 0;
+  e->quick_mrc_charge_units = 0;
+  e->quick_mrc_bucket_id = 0;
+  e->quick_mrc_in_bucket = false;
   e->next = e->prev = nullptr;
   e->SetInCache(true);
   e->SetPriority(priority);
