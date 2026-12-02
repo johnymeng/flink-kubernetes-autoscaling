@@ -17,10 +17,13 @@
 
 package org.apache.flink.autoscaler;
 
+import org.apache.flink.a4s.core.MissRateCurve;
 import org.apache.flink.api.common.JobID;
 import org.apache.flink.api.common.JobStatus;
+import org.apache.flink.autoscaler.config.AutoScalerOptions;
 import org.apache.flink.autoscaler.metrics.FlinkMetric;
 import org.apache.flink.autoscaler.metrics.MetricNotFoundException;
+import org.apache.flink.autoscaler.state.InMemoryAutoScalerStateStore;
 import org.apache.flink.autoscaler.topology.IOMetrics;
 import org.apache.flink.autoscaler.topology.JobTopology;
 import org.apache.flink.autoscaler.topology.VertexInfo;
@@ -68,6 +71,34 @@ public class ScalingMetricCollectorTest {
     @BeforeEach
     public void setup() {
         context = createDefaultJobAutoScalerContext();
+    }
+
+    @Test
+    void requestsCacheCurvesOnlyForThePolicyThatUsesThem() throws Exception {
+        var id = new JobVertexID();
+        var topology = new JobTopology(new VertexInfo(id, Map.of(), 1, 4));
+        var collector = new TestingMetricsCollector<JobID, JobAutoScalerContext<JobID>>(topology) {
+            int requests;
+
+            @Override
+            protected Map<JobVertexID, MissRateCurve> queryAllMissRateCurves(
+                    JobAutoScalerContext<JobID> ctx, Collection<JobVertexID> vertices, JobTopology observed) {
+                requests++;
+                return Map.of();
+            }
+        };
+        var store = new InMemoryAutoScalerStateStore<JobID, JobAutoScalerContext<JobID>>();
+        var configuration = context.getConfiguration();
+        configuration.set(AutoScalerOptions.A4S_ENABLED, false);
+        configuration.set(AutoScalerOptions.JUSTIN_ENABLED, false);
+        collector.updateMetrics(context, store);
+        configuration.set(AutoScalerOptions.JUSTIN_ENABLED, true);
+        collector.updateMetrics(context, store);
+        assertEquals(0, collector.requests);
+
+        configuration.set(AutoScalerOptions.A4S_ENABLED, true);
+        collector.updateMetrics(context, store);
+        assertEquals(1, collector.requests);
     }
 
     @Test
