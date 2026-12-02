@@ -27,7 +27,9 @@ import org.apache.flink.autoscaler.metrics.EvaluatedMetrics;
 import org.apache.flink.autoscaler.realizer.ScalingRealizer;
 import org.apache.flink.autoscaler.state.AutoScalerStateStore;
 import org.apache.flink.autoscaler.tuning.ConfigChanges;
+import org.apache.flink.autoscaler.utils.justin.JustinVertexResourceRequirements;
 import org.apache.flink.configuration.PipelineOptions;
+import org.apache.flink.runtime.jobgraph.JobVertexID;
 import org.apache.flink.util.Preconditions;
 
 import org.slf4j.Logger;
@@ -36,6 +38,7 @@ import org.slf4j.LoggerFactory;
 import java.time.Clock;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 
 import static org.apache.flink.autoscaler.config.AutoScalerOptions.AUTOSCALER_ENABLED;
@@ -202,8 +205,10 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
     private void runScalingLogic(Context ctx, AutoscalerFlinkMetrics autoscalerMetrics)
             throws Exception {
 
-        var justinEnabled = ctx.getConfiguration().getBoolean(JUSTIN_ENABLED);
-
+        var conf = ctx.getConfiguration();
+        boolean checkLayout = conf.get(JUSTIN_ENABLED) && conf.get(AutoScalerOptions.A4S_ENABLED)
+                && conf.get(AutoScalerOptions.SCALING_ENABLED);
+        var initialLayout = checkLayout ? scalingExecutor.readResourceRequirements(ctx) : null;
         var collectedMetrics = metricsCollector.updateMetrics(ctx, stateStore);
         var jobTopology = collectedMetrics.getJobTopology();
 
@@ -243,6 +248,14 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
             return;
         }
 
+        var currentLayout = checkLayout ? scalingExecutor.readResourceRequirements(ctx) : null;
+        if (checkLayout && !sameLayout(initialLayout, currentLayout)) {
+            LOG.info("Discarding A4S metrics collected while job resources changed");
+            stateStore.removeCollectedMetrics(ctx);
+            metricsCollector.cleanup(ctx.getJobKey());
+            lastEvaluatedMetrics.remove(ctx.getJobKey());
+            return;
+        }
         var delayedScaleDown = stateStore.getDelayedScaleDown(ctx);
         var parallelismChanged =
                 scalingExecutor.scaleResource(
@@ -252,7 +265,8 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
                         scalingTracking,
                         now,
                         jobTopology,
-                        delayedScaleDown);
+                        delayedScaleDown,
+                        currentLayout);
 
         if (delayedScaleDown.isUpdated()) {
             stateStore.storeDelayedScaleDown(ctx, delayedScaleDown);
@@ -263,6 +277,17 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
         } else {
             autoscalerMetrics.incrementBalanced();
         }
+    }
+
+    private static boolean sameLayout(
+            Map<JobVertexID, JustinVertexResourceRequirements> before,
+            Map<JobVertexID, JustinVertexResourceRequirements> after) {
+        // Requirements equality compares the requested bounds and profile only. A pending
+        // memory-only resize can take effect without changing either, or the task count.
+        return before.equals(after)
+                && before.entrySet().stream().allMatch(entry -> Objects.equals(
+                        entry.getValue().getAppliedResourceProfile(),
+                        after.get(entry.getKey()).getAppliedResourceProfile()));
     }
 
     private void onError(Context ctx, AutoscalerFlinkMetrics autoscalerMetrics, Throwable e) {

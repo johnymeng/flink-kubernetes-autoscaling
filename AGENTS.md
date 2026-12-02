@@ -211,7 +211,7 @@ GET /jobs/:jobid/vertices/:vertexid/a4s-metrics
 
 The response carries `mrcStatus` and, when usable, `scaledMrc`. Statuses include `AVAILABLE`, `TASK_METRICS_UNAVAILABLE`, `HISTOGRAM_UNAVAILABLE`, `INCOMPLETE_HISTOGRAMS`, `NO_SAMPLES`, `NO_FINITE_BUCKETS`, `INVALID_HISTOGRAM`, `INVALID_RESPONSE`, `REQUEST_FAILED` and `UNAVAILABLE`. Some arise on the client side. A missing curve is an explicit observation outcome.
 
-The handler recognizes raw/sanitized histogram names, including `rocksdb_stack-distance-histogram`, and rejects ambiguous multiple histograms per subtask. It validates histogram compatibility, completeness and finite samples. The SHARDS path additionally checks the current execution graph, all expected running subtasks and their current attempt numbers. Do not assume equivalent generation/freshness protection across every estimator path.
+The handler recognizes raw/sanitized histogram names, including `rocksdb_stack-distance-histogram`, and rejects ambiguous multiple histograms per subtask. It validates histogram compatibility, completeness and finite samples. Both estimators require one histogram from the current attempt of every running subtask. A missing attempt or a partial collection withholds the curve.
 
 `StackDistanceHistogram` merges compatible frequencies; `MissRateCurve` converts their cumulative finite mass into miss fractions. SHARDS' infinite bin remains in the denominator, representing misses at every supported capacity. The runtime scales the **capacity axis** by vertex parallelism; the miss fraction remains in [0,1].
 
@@ -223,7 +223,7 @@ The operator path is:
 
 `JobAutoScalerImpl` → `RestApiMetricsCollector` / `ScalingMetricCollector` → `ScalingMetricEvaluator` → `MemoryParallelismCurve` → `A4S` → `ScalingExecutor`.
 
-The ordinary autoscaler derives processing capacity, observed demand, backlog and topology/selectivity information. `RestApiMetricsCollector` also fetches usable vertex MRCs. `ScalingMetricEvaluator` builds MPCs from the usable curves in the latest metrics collection and `TARGET_DATA_RATE`. If the latest collection has no usable curve for a vertex, the evaluator skips its MPC.
+The ordinary autoscaler derives processing capacity, observed demand, backlog and topology/selectivity information. `RestApiMetricsCollector` also fetches usable vertex MRCs. `ScalingMetricEvaluator` builds MPCs from the usable curves in the latest metrics collection and `TARGET_DATA_RATE`. If the latest collection has no usable curve for a vertex, the evaluator skips its MPC. When A4S is allowed to apply changes, the autoscaler checks the requested and applied resources again after collecting and evaluating metrics. If either changed during that window, it clears the samples and collects a new window.
 
 Conceptually, for an operator:
 
