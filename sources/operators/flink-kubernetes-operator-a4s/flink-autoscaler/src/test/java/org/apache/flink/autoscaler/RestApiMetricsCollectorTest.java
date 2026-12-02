@@ -20,6 +20,8 @@ package org.apache.flink.autoscaler;
 import org.apache.flink.api.common.JobID;
 import org.apache.flink.api.common.JobStatus;
 import org.apache.flink.a4s.core.MissRateCurve;
+import org.apache.flink.autoscaler.topology.JobTopology;
+import org.apache.flink.autoscaler.topology.VertexInfo;
 import org.apache.flink.autoscaler.utils.a4s.A4SAggregatedMetricsResponseBody;
 import org.apache.flink.autoscaler.utils.a4s.A4SAggregatedVertexMetricsHeaders;
 import org.apache.flink.autoscaler.metrics.FlinkMetric;
@@ -309,7 +311,8 @@ class RestApiMetricsCollectorTest {
         MissRateCurve mrc = new MissRateCurve(List.of(
                         new MissRateCurve.Point(1048576L, 0.5),
                         new MissRateCurve.Point(2097152L, 0.25)));
-        var responseBody = new A4SAggregatedMetricsResponseBody(mrc);
+        var responseBody = new java.util.concurrent.atomic.AtomicReference<>(
+                new A4SAggregatedMetricsResponseBody(mrc));
         var client =
                 new RestClusterClient<>(
                         conf,
@@ -323,8 +326,10 @@ class RestApiMetricsCollectorTest {
                                     P extends ResponseBody>
                             CompletableFuture<P> sendRequest(M headers, U parameters, R request) {
                         if (headers instanceof A4SAggregatedVertexMetricsHeaders) {
+                            var filter = (MetricsFilterParameter) parameters.getQueryParameters().iterator().next();
+                            assertThat(filter.getValue()).contains("observedParallelism");
                             return (CompletableFuture<P>)
-                                    CompletableFuture.completedFuture(responseBody);
+                                    CompletableFuture.completedFuture(responseBody.get());
                         }
                         return (CompletableFuture<P>)
                                 CompletableFuture.completedFuture(EmptyResponseBody.getInstance());
@@ -348,6 +353,15 @@ class RestApiMetricsCollectorTest {
         assertThat(curve.getPoints()).hasSize(2);
         assertThat(curve.getPoints().get(0).getCacheSizeBytes()).isEqualTo(1048576L);
         assertThat(curve.getPoints().get(1).getMissRate()).isEqualTo(0.25);
+
+        var vertex = new JobVertexID();
+        var topology = new JobTopology(new VertexInfo(vertex, Map.of(), 2, 4));
+        assertThat(collector.queryAllMissRateCurves(context, List.of(vertex), topology)).isEmpty();
+        responseBody.set(new A4SAggregatedMetricsResponseBody(null, mrc, 1));
+        assertThat(collector.queryAllMissRateCurves(context, List.of(vertex), topology)).isEmpty();
+        responseBody.set(new A4SAggregatedMetricsResponseBody(null, mrc, 2));
+        assertThat(collector.queryAllMissRateCurves(context, List.of(vertex), topology))
+                .containsOnlyKeys(vertex);
     }
 
     private static void assertMetricsEquals(

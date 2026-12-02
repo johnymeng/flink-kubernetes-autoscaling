@@ -36,7 +36,7 @@ public class MemoryParallelismCurve {
     @Getter
     private final double targetThroughput;
 
-    /** List of (parallelism, memory) points on the curve, sorted by parallelism ascending. */
+    /** Candidate parallelisms and their cache allowance per task in MiB, ordered by parallelism. */
     @Getter
     private final List<Point> points;
 
@@ -56,7 +56,7 @@ public class MemoryParallelismCurve {
         @Getter
         private final int parallelism;
         
-        /** Memory in MB. */
+        /** Cache allowance per task in MiB, before the executor adds base managed memory. */
         @Getter
         private final double memoryMB;
 
@@ -131,27 +131,7 @@ public class MemoryParallelismCurve {
         return new Builder();
     }
 
-    /**
-     * Create a MemoryParallelismCurve from a MissRateCurve.
-     *
-     * <p>The algorithm calculates, for each parallelism level from 1 to 24, the minimum
-     * memory required to achieve the target throughput. The required miss rate for a given
-     * parallelism is:
-     * <pre>
-     * miss_rate = ((parallelism / targetThroughput) - hitLatencyMs) / (missLatencyMs - hitLatencyMs)
-     * </pre>
-     *
-     * <p>The memory is then derived from the MissRateCurve by finding the cache size
-     * that achieves this miss rate.
-     *
-     * @param targetThroughputPerSec the target throughput in records/sec
-     * @param missLatencySec the latency (in sec) for a cache miss operation
-     * @param hitLatencySec the latency (in sec) for a cache hit operation
-     * @param minParallelism the minimum parallelism level
-     * @param maxParallelism the maximum parallelism level
-     * @param mrc the MissRateCurve to derive memory requirements from
-     * @return a MemoryParallelismCurve
-     */
+    /** Builds a curve from cache capacities measured on a single task. */
     public static MemoryParallelismCurve fromMissRateCurve(
             double targetThroughputPerSec,
             double missLatencySec,
@@ -159,6 +139,27 @@ public class MemoryParallelismCurve {
             int minParallelism,
             int maxParallelism,
             MissRateCurve mrc) {
+        return fromMissRateCurve(targetThroughputPerSec, missLatencySec, hitLatencySec,
+                minParallelism, maxParallelism, 1, mrc);
+    }
+
+    /**
+     * The runtime pools misses at equal per-task cache sizes and scales each capacity by the
+     * observed parallelism. Undo that scaling to recover the measured per-task cache allowance.
+     * Candidate parallelism changes demand per task. Until the new tasks report, their cache
+     * locality is estimated from the observed layout.
+     */
+    public static MemoryParallelismCurve fromMissRateCurve(
+            double targetThroughputPerSec,
+            double missLatencySec,
+            double hitLatencySec,
+            int minParallelism,
+            int maxParallelism,
+            int observedParallelism,
+            MissRateCurve mrc) {
+        if (observedParallelism <= 0) {
+            throw new IllegalArgumentException("Observed parallelism must be positive");
+        }
         Builder builder = builder().targetThroughput(targetThroughputPerSec);
         double latencyDiff = missLatencySec - hitLatencySec;
 
@@ -182,8 +183,8 @@ public class MemoryParallelismCurve {
                 maximumMissRate = 1.0;
             }
 
-            double memoryMB = mrc.leastMemoryBytesForMissRate(maximumMissRate) / (1024.0 * 1024.0);
-            builder.addPoint(parallelism, memoryMB);
+            double cacheBytesPerTask = mrc.leastMemoryBytesForMissRate(maximumMissRate) / observedParallelism;
+            builder.addPoint(parallelism, cacheBytesPerTask / (1024.0 * 1024.0));
         }
         return builder.build();
     }

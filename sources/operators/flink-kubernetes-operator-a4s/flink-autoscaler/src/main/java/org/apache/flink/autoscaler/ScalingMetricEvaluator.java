@@ -94,16 +94,16 @@ public class ScalingMetricEvaluator {
             if (missRateCurve == null) {
                 continue;
             }
-            MemoryParallelismCurve mpc = MemoryParallelismCurve.fromMissRateCurve(
-                scalingOutput.get(vertex).get(TARGET_DATA_RATE).getAverage(),
-                missLatencySec, 
-                hitLatencySec, 
-                vertexMinParallelism,
-                vertexMaxParallelism,
-                missRateCurve);
-            if (mpc != null) {
-                memoryParallelismCurves.put(vertex, mpc);
-            }
+            memoryParallelismCurves.put(
+                    vertex,
+                    MemoryParallelismCurve.fromMissRateCurve(
+                            scalingOutput.get(vertex).get(TARGET_DATA_RATE).getAverage(),
+                            missLatencySec,
+                            hitLatencySec,
+                            vertexMinParallelism,
+                            vertexMaxParallelism,
+                            topology.get(vertex).getParallelism(),
+                            missRateCurve));
         }
 
         var globalMetrics = evaluateGlobalMetrics(metricsHistory);

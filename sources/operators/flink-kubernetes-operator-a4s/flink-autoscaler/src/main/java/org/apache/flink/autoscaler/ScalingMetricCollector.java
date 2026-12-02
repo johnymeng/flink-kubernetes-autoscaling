@@ -134,7 +134,9 @@ public abstract class ScalingMetricCollector<KEY, Context extends JobAutoScalerC
         // Aggregated job vertex metrics collected from Flink based on the filtered metric names
         var collectedVertexMetrics = queryAllAggregatedMetrics(ctx, filteredVertexMetricNames);        
         var collectedMissRateCurves =
-                queryAllMissRateCurves(ctx, filteredVertexMetricNames.keySet());
+                conf.get(AutoScalerOptions.JUSTIN_ENABLED) && conf.get(AutoScalerOptions.A4S_ENABLED)
+                        ? queryAllMissRateCurves(ctx, filteredVertexMetricNames.keySet(), topology)
+                        : Collections.<JobVertexID, MissRateCurve>emptyMap();
 
         var collectedJmMetrics = queryJmMetrics(ctx);
         var collectedTmMetrics = queryTmMetrics(ctx);
@@ -523,7 +525,7 @@ public abstract class ScalingMetricCollector<KEY, Context extends JobAutoScalerC
                     Map<JobVertexID, Map<String, FlinkMetric>> filteredVertexMetricNames);
 
     protected Map<JobVertexID, MissRateCurve> queryAllMissRateCurves(
-            Context ctx, Collection<JobVertexID> jobVertexIds) {
+            Context ctx, Collection<JobVertexID> jobVertexIds, JobTopology topology) {
         return Collections.emptyMap();
     }
 
