@@ -973,9 +973,15 @@ public class AdaptiveScheduler
             // A graph that is already waiting for resources will use the updated requirements.
             firstJustinRescale = !(state instanceof WaitingForResources);
             updateJustinGraphJobInformation(maybeUpdateVertexParallelismStore.get());
-            declareJustinDesiredResources();
+            final ResourceCounter target = calculateJustinDesiredResources();
             if (state instanceof WaitingForResources) {
-                releaseSlotsExceedingDesiredResources();
+                releaseSlotsExceedingDesiredResources(target);
+            }
+            // Preallocate additions immediately. Replacement slots can use the capacity
+            // held by the retiring graph once it has returned its incompatible allocations.
+            if (!(state instanceof Executing || state instanceof Restarting)
+                    || desiredResources.subtract(target).isEmpty()) {
+                declareDesiredResources(target);
             }
             state.tryRun(
                     ResourceListener.class,
@@ -1108,9 +1114,10 @@ public class AdaptiveScheduler
     @Override
     public void goToWaitingForResources(@Nullable ExecutionGraph previousExecutionGraph) {
         if (requiresFixedSchedulingPlan()) {
-            declareJustinDesiredResources();
+            final ResourceCounter target = calculateJustinDesiredResources();
             firstJustinRescale = false;
-            releaseSlotsExceedingDesiredResources();
+            releaseSlotsExceedingDesiredResources(target);
+            declareDesiredResources(target);
         } else {
             declareDesiredResources();
         }
@@ -1124,14 +1131,14 @@ public class AdaptiveScheduler
                         previousExecutionGraph));
     }
 
-    private void releaseSlotsExceedingDesiredResources() {
+    private void releaseSlotsExceedingDesiredResources(ResourceCounter target) {
         // Take a snapshot because returning an allocation changes the slot pool.
         final List<SlotInfo> slots = new ArrayList<>(declarativeSlotPool.getAllSlotsInformation());
         // Keep exact matches first, then use wildcard slots for remaining requirements.
         slots.sort(
                 Comparator.comparing(
                         slot -> slot.getResourceProfile().equals(ResourceProfile.ANY)));
-        ResourceCounter remaining = desiredResources;
+        ResourceCounter remaining = target;
         final FlinkException cause = new FlinkException("Slot is no longer needed after restart.");
         for (SlotInfo slot : slots) {
             final ResourceProfile profile = slot.getResourceProfile();
@@ -1148,8 +1155,10 @@ public class AdaptiveScheduler
     }
 
     private void declareDesiredResources() {
-        final ResourceCounter newDesiredResources = calculateDesiredResources();
+        declareDesiredResources(calculateDesiredResources());
+    }
 
+    private void declareDesiredResources(ResourceCounter newDesiredResources) {
         if (!newDesiredResources.equals(this.desiredResources)) {
             this.desiredResources = newDesiredResources;
             declarativeSlotPool.setResourceRequirements(this.desiredResources);
@@ -1158,15 +1167,6 @@ public class AdaptiveScheduler
 
     private ResourceCounter calculateDesiredResources() {
         return slotAllocator.calculateRequiredSlots(jobInformation.getVertices());
-    }
-
-    private void declareJustinDesiredResources() {
-        final ResourceCounter newDesiredResources = calculateJustinDesiredResources();
-
-        if (!newDesiredResources.equals(this.desiredResources)) {
-            this.desiredResources = newDesiredResources;
-            declarativeSlotPool.setResourceRequirements(this.desiredResources);
-        }
     }
 
     private ResourceCounter calculateJustinDesiredResources() {

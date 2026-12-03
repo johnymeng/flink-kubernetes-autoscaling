@@ -35,6 +35,7 @@ import org.apache.flink.runtime.jobmanager.scheduler.SlotSharingGroup;
 import org.apache.flink.runtime.jobmaster.slotpool.DefaultAllocatedSlotPool;
 import org.apache.flink.runtime.jobmaster.slotpool.DefaultDeclarativeSlotPool;
 import org.apache.flink.runtime.messages.Acknowledge;
+import org.apache.flink.runtime.slots.ResourceRequirement;
 import org.apache.flink.runtime.taskexecutor.slot.SlotOffer;
 import org.apache.flink.runtime.taskmanager.LocalTaskManagerLocation;
 import org.apache.flink.runtime.taskmanager.TaskExecutionState;
@@ -124,6 +125,8 @@ class NativeRescaleSlotReuseTest {
     void restartsImmediatelyAndKeepsCompatibleAllocationsWhileWaiting() {
         requestResize(ORIGINAL_PROFILE, 2);
         assertThat(scheduler.getState().getJobStatus()).isEqualTo(JobStatus.RESTARTING);
+        assertThat(slotPool.getResourceRequirements())
+                .containsExactly(ResourceRequirement.create(ORIGINAL_PROFILE, 2));
         drainImmediateTasks();
         assertThat(scheduler.getState()).isInstanceOf(WaitingForResources.class);
         assertThat(offerSlots(newSlot(CHANGED_PROFILE))).isEmpty();
@@ -138,6 +141,24 @@ class NativeRescaleSlotReuseTest {
                         originalSlot.getAllocationId(), additionalSlot.getAllocationId());
         assertThat(released).isEmpty();
         assertThat(triggerTimers(PREPARATION_TIMEOUT)).isFalse();
+    }
+
+    @Test
+    void declaresReplacementProfilesAfterTheRetiringGraphReturnsItsSlots() {
+        requestResize(CHANGED_PROFILE, 1);
+        assertThat(scheduler.getState().getJobStatus()).isEqualTo(JobStatus.RESTARTING);
+        assertThat(released).isEmpty();
+        assertThat(slotPool.getResourceRequirements())
+                .containsExactly(ResourceRequirement.create(ORIGINAL_PROFILE, 1));
+
+        drainImmediateTasks();
+        assertThat(released).containsExactly(originalSlot.getAllocationId());
+        assertThat(slotPool.getResourceRequirements())
+                .containsExactly(ResourceRequirement.create(CHANGED_PROFILE, 1));
+        final SlotOffer replacement = newSlot(CHANGED_PROFILE);
+        assertThat(offerSlots(replacement)).containsExactly(replacement);
+        drainImmediateTasks();
+        assertThat(deployed).containsExactly(replacement.getAllocationId());
     }
 
     @Test
