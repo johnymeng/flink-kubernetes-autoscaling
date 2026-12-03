@@ -10,7 +10,6 @@
 #include "cache/lru_cache.h"
 
 #include <cassert>
-#include <cinttypes>
 #include <cstdint>
 #include <cmath>
 #include <cstdio>
@@ -539,12 +538,6 @@ Cache::Handle* LRUCacheShard::Lookup(const Slice& key, uint32_t hash) {
                 ? 1
                 : static_cast<uint64_t>(quick_mrc_sampling_denominator_);
         QuickMRCRecordDistance(stack_distance, sample_weight);
-        // Emit sampled charge immediately for external log collection.
-        fprintf(stderr,
-                "quick_mrc_sampled_charge: charge=%" ROCKSDB_PRIszt
-                " sample_weight=%" PRIu64 " weighted_charge=%" PRIu64 "\n",
-                e->charge, sample_weight,
-                static_cast<uint64_t>(e->charge) * sample_weight);
       }
     }
     if (quick_mrc_enabled_) {
