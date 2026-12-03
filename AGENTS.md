@@ -447,7 +447,7 @@ bash scripts/images/verify-images.sh
 
 The dedicated operator wrapper creates a **registry-qualified local tag**; the explicit local retag above aligns it with generic verification/push tooling. It uses `--build-context flink-src=...` to compile against the matching A4S runtime sources.
 
-The benchmark image places DataStream JARs at `/opt/flink/examples/justin/` and SQL/options/Kafka JARs at `/opt/flink/lib/`. Force a DataStream rebuild when workload code changes. Inspect SQL build logs and JAR freshness: its wrapper can tolerate a Maven failure if an expected older artifact already exists.
+The benchmark image places DataStream JARs at `/opt/flink/examples/justin/` and SQL/options/Kafka JARs at `/opt/flink/lib/`. Force a DataStream rebuild when workload code changes. The SQL wrapper runs a clean Maven build and stops on any failure. See [CI and release](docs/ci.md) for reproducible builds and verification.
 
 **Preview support is script-specific:**
 
