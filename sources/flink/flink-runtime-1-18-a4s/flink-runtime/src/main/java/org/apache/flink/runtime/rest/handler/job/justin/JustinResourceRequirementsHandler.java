@@ -84,7 +84,7 @@ public class JustinResourceRequirementsHandler
             JustinResourceRequirements requirements,
             boolean includeApplied,
             boolean includeDefault) {
-        var projected = new HashMap<JobVertexID, JustinVertexResourceRequirements>();
+        Map<JobVertexID, JustinVertexResourceRequirements> projected = new HashMap<>();
         requirements
                 .getJobVertexParallelisms()
                 .forEach(

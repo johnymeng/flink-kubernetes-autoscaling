@@ -73,6 +73,7 @@ import org.apache.flink.runtime.jobgraph.JobResourceRequirements;
 import org.apache.flink.runtime.jobgraph.JobType;
 import org.apache.flink.runtime.jobgraph.JobVertex;
 import org.apache.flink.runtime.jobgraph.JobVertexID;
+import org.apache.flink.runtime.jobgraph.JobVertexResourceRequirements;
 import org.apache.flink.runtime.jobgraph.OperatorID;
 import org.apache.flink.runtime.jobgraph.justin.JustinResourceRequirements;
 import org.apache.flink.runtime.jobgraph.justin.JustinVertexResourceRequirements;
@@ -840,7 +841,8 @@ public class AdaptiveScheduler
                     .getJobVertexParallelisms()
                     .forEach(
                             (id, requirement) -> {
-                                var parallelism = requirement.getParallelism();
+                                JobVertexResourceRequirements.Parallelism parallelism =
+                                        requirement.getParallelism();
                                 builder.setParallelismForJobVertex(
                                         id,
                                         parallelism.getLowerBound(),

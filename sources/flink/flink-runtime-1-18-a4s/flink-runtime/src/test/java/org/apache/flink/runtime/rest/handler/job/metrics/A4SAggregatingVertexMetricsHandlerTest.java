@@ -245,8 +245,7 @@ public class A4SAggregatingVertexMetricsHandlerTest extends TestLogger {
                 handler.handleRequest(request, restfulGateway).get();
         assertThat(response.getMrcStatus(), equalTo(Status.AVAILABLE));
         assertThat(
-                response.getCurve().orElseThrow().getPoints().get(0).getCacheSizeBytes(),
-                equalTo(8192L));
+                response.getCurve().get().getPoints().get(0).getCacheSizeBytes(), equalTo(8192L));
         // Legacy strict REST clients must continue to receive their original response shape.
         assertNull(response.getObservedParallelism());
         putHistogram(

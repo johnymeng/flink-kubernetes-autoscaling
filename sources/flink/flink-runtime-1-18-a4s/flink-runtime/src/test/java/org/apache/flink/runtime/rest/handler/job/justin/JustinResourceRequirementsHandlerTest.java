@@ -110,7 +110,7 @@ class JustinResourceRequirementsHandlerTest {
         final JustinResourceRequirements decoded =
                 mapper.readValue(wire, JustinResourceRequirementsBody.class)
                         .asJobResourceRequirements()
-                        .orElseThrow();
+                        .get();
         assertThat(decoded.getResourceProfile(vertexId))
                 .isEqualTo(includeDefault ? ResourceProfile.UNKNOWN : requested);
         assertThat(vertex.at("/resourceProfile/managedMemory/bytes").asLong())
