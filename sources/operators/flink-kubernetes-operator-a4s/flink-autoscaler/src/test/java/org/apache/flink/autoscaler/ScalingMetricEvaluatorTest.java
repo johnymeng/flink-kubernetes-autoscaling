@@ -63,13 +63,13 @@ public class ScalingMetricEvaluatorTest {
         var topology =
                 new JobTopology(
                         new VertexInfo(source, Map.of(), 1, 8),
-                        new VertexInfo(downstream, Map.of(source, REBALANCE), 1, 8));
+                        new VertexInfo(downstream, Map.of(source, REBALANCE), 2, 8));
         var curves =
                 Map.of(
                         source,
                         new MissRateCurve(List.of()),
                         downstream,
-                        new MissRateCurve(List.of(new MissRateCurve.Point(1024 * 1024, 0.1))));
+                        new MissRateCurve(List.of(new MissRateCurve.Point(2L * 1024 * 1024, 0.1))));
         var history = new TreeMap<Instant, CollectedMetrics>();
         for (int second = 0; second <= 1; second++) {
             double count = 100.0 * second;

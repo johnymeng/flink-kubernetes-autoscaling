@@ -43,6 +43,22 @@ public class MemoryParallelismCurveTest {
     }
 
     @Test
+    void aPooledCacheSizeIsDividedByTheMeasuredParallelism() {
+        var one = new MissRateCurve(List.of(new MissRateCurve.Point(4L << 20, 0.01)));
+        var two = new MissRateCurve(List.of(new MissRateCurve.Point(8L << 20, 0.01)));
+        for (int target : List.of(1, 2, 4)) {
+            assertThat(MemoryParallelismCurve.fromMissRateCurve(
+                            100, 0.02, 0.005, target, target, 2, two)
+                    .getMemoryMbForParallelism(target)).contains(4.0);
+            assertThat(MemoryParallelismCurve.fromMissRateCurve(
+                            100, 0.02, 0.005, target, target, 1, one)
+                    .getMemoryMbForParallelism(target)).contains(4.0);
+        }
+        assertThrows(IllegalArgumentException.class, () -> MemoryParallelismCurve.fromMissRateCurve(
+                100, 0.02, 0.005, 1, 2, 0, two));
+    }
+
+    @Test
     void testFromMissRateCurve_basicCurveGeneration() {
         // Create MRC with decreasing miss rates as memory increases
         MissRateCurve mrc = new MissRateCurve(List.of(

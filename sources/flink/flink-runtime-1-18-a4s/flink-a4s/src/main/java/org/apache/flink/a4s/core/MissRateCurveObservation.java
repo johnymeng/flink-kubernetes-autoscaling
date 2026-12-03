@@ -31,6 +31,8 @@ public class MissRateCurveObservation {
     public static final String FIELD_NAME_STATUS = "mrcStatus";
     public static final String FIELD_NAME_SCALED_MRC = "scaledMrc";
 
+    public static final String FIELD_NAME_OBSERVED_PARALLELISM = "observedParallelism";
+
     public enum Status {
         AVAILABLE,
         TASK_METRICS_UNAVAILABLE,
@@ -51,7 +53,14 @@ public class MissRateCurveObservation {
     @Nullable
     private final MissRateCurve curve;
 
+    @Nullable private final Integer observedParallelism;
+
     protected MissRateCurveObservation(@Nullable Status status, @Nullable MissRateCurve curve) {
+        this(status, curve, null);
+    }
+
+    protected MissRateCurveObservation(
+            @Nullable Status status, @Nullable MissRateCurve curve, @Nullable Integer observedParallelism) {
         if (curve != null && !curve.getPoints().isEmpty()) {
             boolean valid = (status == null || status == Status.AVAILABLE) && curve.isUsable();
             this.status = valid ? Status.AVAILABLE : Status.INVALID_RESPONSE;
@@ -64,6 +73,15 @@ public class MissRateCurveObservation {
                             : (status == Status.AVAILABLE ? Status.INVALID_RESPONSE : status);
             this.curve = null;
         }
+        this.observedParallelism = this.curve == null ? null : observedParallelism;
+    }
+
+    /** Number of running subtasks whose measurements determine the scaled cache-size axis. */
+    @JsonProperty(FIELD_NAME_OBSERVED_PARALLELISM)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @Nullable
+    public Integer getObservedParallelism() {
+        return observedParallelism;
     }
 
     @JsonProperty(FIELD_NAME_STATUS)

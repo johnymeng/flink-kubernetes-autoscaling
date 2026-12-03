@@ -20,9 +20,10 @@ package org.apache.flink.autoscaler;
 import org.apache.flink.api.common.JobID;
 import org.apache.flink.a4s.core.MissRateCurve;
 import org.apache.flink.a4s.core.MissRateCurveObservation.Status;
+import org.apache.flink.autoscaler.metrics.FlinkMetric;
+import org.apache.flink.autoscaler.topology.JobTopology;
 import org.apache.flink.autoscaler.utils.a4s.A4SAggregatedMetricsResponseBody;
 import org.apache.flink.autoscaler.utils.a4s.A4SAggregatedVertexMetricsHeaders;
-import org.apache.flink.autoscaler.metrics.FlinkMetric;
 import org.apache.flink.client.program.rest.RestClusterClient;
 import org.apache.flink.runtime.jobgraph.JobVertexID;
 import org.apache.flink.runtime.rest.messages.EmptyRequestBody;
@@ -89,14 +90,16 @@ public class RestApiMetricsCollector<KEY, Context extends JobAutoScalerContext<K
 
     @Override
     protected Map<JobVertexID, MissRateCurve> queryAllMissRateCurves(
-            Context ctx, Collection<JobVertexID> jobVertexIds) {
+            Context ctx, Collection<JobVertexID> jobVertexIds, JobTopology topology) {
         var curves = new HashMap<JobVertexID, MissRateCurve>();
         for (JobVertexID vertex : jobVertexIds) {
             var observation = queryVertexMissRateCurve(ctx, ctx.getJobID(), vertex);
-            observation.getCurve().ifPresent(curve -> curves.put(vertex, curve));
-            if (observation.getMrcStatus() != Status.AVAILABLE) {
-                LOG.debug("QuickMRC status for job {}, vertex {}: {}",
-                        ctx.getJobID(), vertex, observation.getMrcStatus());
+            if (Integer.valueOf(topology.get(vertex).getParallelism())
+                    .equals(observation.getObservedParallelism())) {
+                observation.getCurve().ifPresent(curve -> curves.put(vertex, curve));
+            } else {
+                LOG.debug("Skipping cache curve for job {}, vertex {} (status {}, observed parallelism {})",
+                        ctx.getJobID(), vertex, observation.getMrcStatus(), observation.getObservedParallelism());
             }
         }
         return curves;
@@ -140,6 +143,10 @@ public class RestApiMetricsCollector<KEY, Context extends JobAutoScalerContext<K
         var pathIt = parameters.getPathParameters().iterator();
         ((JobIDPathParameter) pathIt.next()).resolve(jobId);
         ((JobVertexIdPathParameter) pathIt.next()).resolve(jobVertexID);
+        // Older runtimes ignore the projection and return an unqualified curve.
+        ((MetricsFilterParameter) parameters.getQueryParameters().iterator().next())
+                .resolve(List.of(A4SAggregatedMetricsResponseBody.FIELD_NAME_SCALED_MRC,
+                        A4SAggregatedMetricsResponseBody.FIELD_NAME_OBSERVED_PARALLELISM));
 
         try (var restClient = ctx.getRestClusterClient()) {
             A4SAggregatedMetricsResponseBody responseBody =

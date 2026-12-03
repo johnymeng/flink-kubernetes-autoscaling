@@ -106,6 +106,26 @@ class ScalingTrackingTest {
     }
 
     @Test
+    void memoryOnlyResizeWaitsForANewRunningTimestamp() {
+        var submitted = Instant.ofEpochSecond(100);
+        var topology = new JobTopology(createVertexInfoSet(initActualParallelisms()));
+        addScalingRecordWithoutRestartDuration(submitted);
+
+        assertThat(scalingTracking.recordRestartDurationIfTrackedAndParallelismMatches(
+                submitted.minusSeconds(47), topology, Map.of())).isFalse();
+        assertThat(scalingTracking.recordRestartDurationIfTrackedAndParallelismMatches(
+                submitted, topology, Map.of())).isFalse();
+        var record = scalingTracking.getScalingRecords().get(submitted);
+        assertThat(record.getRestartDuration()).isNull();
+
+        // Tracking state written by an older operator can contain a negative duration.
+        record.setRestartDuration(Duration.ofSeconds(-47));
+        assertThat(scalingTracking.recordRestartDurationIfTrackedAndParallelismMatches(
+                submitted.plusSeconds(2), topology, Map.of())).isTrue();
+        assertThat(record.getRestartDuration()).isEqualTo(Duration.ofSeconds(2));
+    }
+
+    @Test
     void shouldSetRestartDuration_WhenParallelismMatches() {
         var now = Instant.now();
         var restartDuration = Duration.ofSeconds(60);

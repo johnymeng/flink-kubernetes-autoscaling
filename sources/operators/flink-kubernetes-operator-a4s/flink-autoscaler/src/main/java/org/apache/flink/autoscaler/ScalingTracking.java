@@ -87,7 +87,13 @@ public class ScalingTracking {
                         entry -> {
                             var value = entry.getValue();
                             var scalingTimestamp = entry.getKey();
-                            if (value.getRestartDuration() == null) {
+                            // The previous execution may still match the requested parallelism
+                            // during a memory-only resize. Its RUNNING time predates this request.
+                            if (!jobRunningTs.isAfter(scalingTimestamp)) {
+                                return false;
+                            }
+                            if (value.getRestartDuration() == null
+                                    || value.getRestartDuration().isNegative()) {
                                 var targetParallelism =
                                         getTargetParallelismOfScaledVertices(
                                                 scalingTimestamp, scalingHistory);

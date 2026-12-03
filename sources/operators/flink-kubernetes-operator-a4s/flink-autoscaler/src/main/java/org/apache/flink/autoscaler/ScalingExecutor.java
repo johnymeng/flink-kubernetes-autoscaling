@@ -115,6 +115,20 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
             JobTopology jobTopology,
             DelayedScaleDown delayedScaleDown)
             throws Exception {
+        return scaleResource(context, evaluatedMetrics, scalingHistory, scalingTracking, now,
+                jobTopology, delayedScaleDown, null);
+    }
+
+    boolean scaleResource(
+            Context context,
+            EvaluatedMetrics evaluatedMetrics,
+            Map<JobVertexID, SortedMap<Instant, ScalingSummary>> scalingHistory,
+            ScalingTracking scalingTracking,
+            Instant now,
+            JobTopology jobTopology,
+            DelayedScaleDown delayedScaleDown,
+            @Nullable Map<JobVertexID, JustinVertexResourceRequirements> currentLayout)
+            throws Exception {
         var conf = context.getConfiguration();
         if (isJobUnderMemoryPressure(context, evaluatedMetrics.getGlobalMetrics())) {
             LOG.info("Skipping scaling due to memory pressure");
@@ -140,7 +154,8 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
             var decisions =
                     new A4S(jobTopology, evaluatedMetrics, scalingSummaries).makeDecision(conf);
             if (!decisions.isEmpty() || !scalingSummaries.isEmpty()) {
-                var currentRequirements = readResourceRequirements(context);
+                var currentRequirements =
+                        currentLayout == null ? readResourceRequirements(context) : currentLayout;
                 var excluded = conf.get(VERTEX_EXCLUDE_IDS);
                 for (var entry : evaluatedMetrics.getVertexMetrics().entrySet()) {
                     var id = entry.getKey();
