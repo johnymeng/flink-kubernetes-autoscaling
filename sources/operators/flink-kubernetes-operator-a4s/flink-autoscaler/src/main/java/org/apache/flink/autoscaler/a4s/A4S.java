@@ -160,6 +160,20 @@ public class A4S {
     /** Select memory only at the parallelism authorized by the horizontal scaler. */
     public static Optional<Decision> onlinePlacement(
             MemoryParallelismCurve curve, int parallelism, Configuration conf) {
+        if (curve == null || !curve.hasSupportedCacheSize(parallelism)) {
+            return Optional.empty();
+        }
+        return onlineCandidate(curve, parallelism, conf);
+    }
+
+    /** Horizontal scaling may retain the live cache budget when no cache size is identified. */
+    public static boolean hasFeasibleOnlinePlacement(
+            MemoryParallelismCurve curve, int parallelism, Configuration conf) {
+        return onlineCandidate(curve, parallelism, conf).isPresent();
+    }
+
+    private static Optional<Decision> onlineCandidate(
+            MemoryParallelismCurve curve, int parallelism, Configuration conf) {
         if (curve == null) {
             return Optional.empty();
         }

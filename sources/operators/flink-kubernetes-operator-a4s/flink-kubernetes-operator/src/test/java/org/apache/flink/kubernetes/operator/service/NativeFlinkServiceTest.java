@@ -45,6 +45,7 @@ import org.apache.flink.runtime.clusterframework.types.ResourceProfile;
 import org.apache.flink.runtime.jobgraph.JobResourceRequirements;
 import org.apache.flink.runtime.jobgraph.JobVertexID;
 import org.apache.flink.runtime.jobgraph.JobVertexResourceRequirements;
+import org.apache.flink.autoscaler.utils.justin.JustinVertexResourceRequirements;
 import org.apache.flink.runtime.rest.messages.JobMessageParameters;
 import org.apache.flink.runtime.rest.messages.job.JobResourceRequirementsBody;
 import org.apache.flink.runtime.rest.messages.job.JobResourceRequirementsHeaders;
@@ -85,6 +86,27 @@ import static org.junit.jupiter.api.Assertions.fail;
  */
 @EnableKubernetesMockClient(crud = true)
 public class NativeFlinkServiceTest {
+
+    @Test
+    void includesMemoryOnlyChangeAndEveryUnchangedVertexInJustinRequest() {
+        var join = new JobVertexID();
+        var source = new JobVertexID();
+        var bounds = new JustinVertexResourceRequirements.Parallelism(2, 2);
+        var previous = ResourceProfile.newBuilder().setCpuCores(0.8125).setManagedMemoryMB(64).build();
+        var next = ResourceProfile.newBuilder(previous).setManagedMemoryMB(128).build();
+        var sourceRequirement = new JustinVertexResourceRequirements(bounds,
+                ResourceProfile.newBuilder().setCpuCores(0.3125).setManagedMemoryMB(192).build());
+        var live = Map.of(join, new JustinVertexResourceRequirements(bounds, previous), source, sourceRequirement);
+
+        assertTrue(NativeFlinkService.changedJustinRequirements(
+                live, Map.of(join.toHexString(), "2"), Map.of(join.toHexString(), previous.toString())).isEmpty());
+        var changed = NativeFlinkService.changedJustinRequirements(
+                live, Map.of(join.toHexString(), "2"), Map.of(join.toHexString(), next.toString())).orElseThrow();
+        assertEquals(bounds, changed.get(join).getParallelism());
+        assertEquals(next, changed.get(join).getResourceProfile());
+        assertEquals(sourceRequirement, changed.get(source));
+        assertEquals(2, changed.size());
+    }
 
     @Test
     void preservesExactBytesInNativeResourceProfiles() {

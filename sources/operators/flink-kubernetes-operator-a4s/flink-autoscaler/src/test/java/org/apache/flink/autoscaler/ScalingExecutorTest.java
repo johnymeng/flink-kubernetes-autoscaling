@@ -18,9 +18,14 @@
 package org.apache.flink.autoscaler;
 
 import org.apache.flink.api.common.JobID;
+import org.apache.flink.a4s.core.MissRateCurve;
+import org.apache.flink.autoscaler.a4s.A4S;
+import org.apache.flink.autoscaler.a4s.A4S.Decision;
 import org.apache.flink.autoscaler.a4s.MemoryParallelismCurve;
 import org.apache.flink.autoscaler.config.AutoScalerOptions;
 import org.apache.flink.autoscaler.event.TestingEventCollector;
+import org.apache.flink.autoscaler.metrics.CollectedMetricHistory;
+import org.apache.flink.autoscaler.metrics.CollectedMetrics;
 import org.apache.flink.autoscaler.metrics.EvaluatedMetrics;
 import org.apache.flink.autoscaler.metrics.EvaluatedScalingMetric;
 import org.apache.flink.autoscaler.metrics.ScalingMetric;
@@ -54,6 +59,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -73,6 +79,135 @@ import static org.junit.jupiter.params.provider.Arguments.arguments;
 
 /** Test for {@link ScalingExecutor}. */
 public class ScalingExecutorTest {
+
+    @Test
+    void memoryOnlyGrowthUsesSupportedRecommendationOrOneBoundedProbe() {
+        assertThat(ScalingExecutor.memoryGrowthTarget(64, 192, Optional.of(93.1), false))
+                .isEqualTo(94);
+        assertThat(ScalingExecutor.memoryGrowthTarget(64, 96, Optional.empty(), false))
+                .isEqualTo(96);
+        assertThat(ScalingExecutor.memoryGrowthTarget(64, 192, Optional.empty(), true))
+                .isZero();
+        assertThat(ScalingExecutor.memoryGrowthTarget(64, 192, Optional.of(256.0), false))
+                .isZero();
+        assertThat(ScalingExecutor.memoryGrowthTarget(64, 192, Optional.of(64.0), false))
+                .isZero();
+    }
+
+    @Test
+    void memoryOnlyGrowthUsesTheSupportedP2KnotEvenAfterAProbe() {
+        long residentBytes = 52L << 20;
+        var mrc = new MissRateCurve(List.of(
+                new MissRateCurve.Point(8_192, 1.0),
+                new MissRateCurve.Point(residentBytes, 0.75),
+                new MissRateCurve.Point(160L << 20, 0.25)));
+        var curve = MemoryParallelismCurve.fromAnchoredMissRateCurve(
+                40_000, 40e-6, 20e-6, 2, 2, mrc, Double.NaN, residentBytes, 0.75);
+        var conf = new Configuration();
+        conf.set(AutoScalerOptions.A4S_MEMORY_BASE_MB, 32.0);
+        var proposed = A4S.onlinePlacement(curve, 2, conf)
+                .map(decision -> decision.getMemoryMB() + conf.get(AutoScalerOptions.A4S_MEMORY_BASE_MB));
+
+        assertThat(proposed).contains(128.0);
+        assertThat(ScalingExecutor.memoryGrowthTarget(32, 256, proposed, true)).isEqualTo(128);
+    }
+
+    @Test
+    void memoryOnlyGrowthCountsOnlyRecordedProbesAtTheSameParallelism() {
+        var history = new TreeMap<Instant, ScalingSummary>();
+        var modeled = new ScalingSummary(2, 2, Map.of());
+        history.put(Instant.EPOCH, modeled);
+        assertThat(ScalingExecutor.hasMemoryGrowthProbe(history, 2)).isFalse();
+
+        var probe = new ScalingSummary(2, 2, Map.of());
+        probe.setMemoryGrowthProbe(true);
+        history.put(Instant.EPOCH.plusSeconds(10), probe);
+        assertThat(ScalingExecutor.hasMemoryGrowthProbe(history, 2)).isTrue();
+        assertThat(ScalingExecutor.hasMemoryGrowthProbe(history, 3)).isFalse();
+    }
+
+    @Test
+    void memoryOnlyGrowthWaitsForInputAtTheStartOfTheEvaluatedWindow() {
+        var persons = new JobVertexID();
+        var auctions = new JobVertexID();
+        var unrelated = new JobVertexID();
+        var join = new JobVertexID();
+        var topology = new JobTopology(
+                new VertexInfo(persons, Map.of(), 1, 1),
+                new VertexInfo(auctions, Map.of(), 1, 1),
+                new VertexInfo(unrelated, Map.of(), 1, 1),
+                new VertexInfo(join, Map.of(persons, HASH, auctions, HASH), 2, 2));
+        var history = new TreeMap<Instant, CollectedMetrics>();
+        var beforeRelease = Instant.EPOCH;
+        var partialRelease = beforeRelease.plusSeconds(15);
+        var bothActive = beforeRelease.plusSeconds(30);
+        history.put(beforeRelease, new CollectedMetrics(Map.of(
+                persons, Map.of(ScalingMetric.NUM_RECORDS_IN, 0.0),
+                auctions, Map.of(ScalingMetric.LAG, 0.0)), Map.of()));
+        history.put(partialRelease, new CollectedMetrics(Map.of(
+                persons, Map.of(ScalingMetric.NUM_RECORDS_IN, 250_000.0),
+                auctions, Map.of(ScalingMetric.LAG, 0.0)), Map.of()));
+        history.put(bothActive, new CollectedMetrics(Map.of(
+                persons, Map.of(ScalingMetric.NUM_RECORDS_IN, 500_000.0),
+                auctions, Map.of(ScalingMetric.LAG, 300_000.0)), Map.of()));
+        history.put(bothActive.plusSeconds(60), new CollectedMetrics(Map.of(
+                persons, Map.of(ScalingMetric.NUM_RECORDS_IN, 1_700_000.0),
+                auctions, Map.of(ScalingMetric.LAG, 1_500_000.0)), Map.of()));
+        var collected = new CollectedMetricHistory(topology, history, beforeRelease);
+        collected.setFullyCollected(true);
+
+        assertThat(ScalingExecutor.verticesWithInputSinceWindowStart(collected)).isEmpty();
+        history.remove(beforeRelease);
+        assertThat(ScalingExecutor.verticesWithInputSinceWindowStart(collected)).containsExactly(persons);
+        history.remove(partialRelease);
+        assertThat(ScalingExecutor.verticesWithInputSinceWindowStart(collected))
+                .containsExactlyInAnyOrder(persons, auctions, join);
+        assertThat(ScalingMetricEvaluator.getRate(ScalingMetric.NUM_RECORDS_IN, persons, history)
+                + ScalingMetricEvaluator.getRate(ScalingMetric.LAG, auctions, history))
+                .isEqualTo(40_000);
+    }
+
+    @Test
+    void memoryOnlyGrowthRequiresAnObservedDeficitAndBacklogAboveRestartCost() {
+        var metrics = new HashMap<ScalingMetric, EvaluatedScalingMetric>();
+        metrics.put(ScalingMetric.TARGET_DATA_RATE, EvaluatedScalingMetric.avg(30_000));
+        metrics.put(ScalingMetric.A4S_OBSERVED_WALL_THROUGHPUT, EvaluatedScalingMetric.of(26_900));
+        assertThat(ScalingExecutor.hasMemoryGrowthDemand(metrics, Duration.ofSeconds(15))).isFalse();
+        metrics.put(ScalingMetric.A4S_RECOVERY_PENDING_INPUT, EvaluatedScalingMetric.of(100));
+        assertThat(ScalingExecutor.hasMemoryGrowthDemand(metrics, Duration.ofSeconds(15))).isFalse();
+        metrics.put(ScalingMetric.A4S_RECOVERY_PENDING_INPUT, EvaluatedScalingMetric.of(480_000));
+        assertThat(ScalingExecutor.hasMemoryGrowthDemand(metrics, Duration.ofSeconds(15))).isTrue();
+        metrics.put(ScalingMetric.A4S_OBSERVED_WALL_THROUGHPUT, EvaluatedScalingMetric.of(30_000));
+        assertThat(ScalingExecutor.hasMemoryGrowthDemand(metrics, Duration.ofSeconds(15))).isFalse();
+    }
+
+    @Test
+    void unsupportedCachePlacementRetainsPerSlotMemoryOnScaleUp() {
+        long liveBytes = MemorySize.ofMebiBytes(256).getBytes();
+        assertThat(ScalingExecutor.retainedManagedMemoryMiB(liveBytes, 1, 2)).isEqualTo(256);
+        assertThat(ScalingExecutor.retainedManagedMemoryMiB(liveBytes, 2, 1)).isEqualTo(512);
+    }
+
+    @Test
+    void scaleUpKeepsLiveManagedMemoryAndAllowsModelToIncreaseIt() {
+        var conf = new Configuration();
+        conf.set(AutoScalerOptions.A4S_MEMORY_BASE_MB, 32.0);
+        var vertex = new JobVertexID();
+        var metrics = evaluated(1, 100, 200);
+        var summaries = Map.of(vertex, new ScalingSummary(1, 2, metrics));
+        var scaling = new ScalingConfigurations.ScalingConfiguration(
+                Map.of(vertex, metrics), summaries);
+        var profiles = Map.of(
+                vertex, ResourceProfile.newBuilder().setManagedMemoryMB(256).build());
+
+        ScalingExecutor.applyA4sDecisions(
+                conf, scaling, summaries, Map.of(vertex, new Decision(2, 96)), Map.of(), profiles);
+        assertThat(scaling.getScaling().get(vertex).getManagedMemoryMB()).isEqualTo(256);
+
+        ScalingExecutor.applyA4sDecisions(
+                conf, scaling, summaries, Map.of(vertex, new Decision(2, 352)), Map.of(), profiles);
+        assertThat(scaling.getScaling().get(vertex).getManagedMemoryMB()).isEqualTo(384);
+    }
 
     @Test
     void preservesExplicitProfileWhenChangingManagedMemory() {

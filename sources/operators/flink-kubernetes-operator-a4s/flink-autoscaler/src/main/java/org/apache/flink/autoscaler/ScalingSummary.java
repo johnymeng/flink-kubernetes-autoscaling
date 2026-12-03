@@ -46,6 +46,8 @@ public class ScalingSummary {
 
     private RecoveryThroughput recoveryThroughput;
 
+    private boolean memoryGrowthProbe;
+
     public ScalingSummary(
             int currentParallelism,
             int newParallelism,

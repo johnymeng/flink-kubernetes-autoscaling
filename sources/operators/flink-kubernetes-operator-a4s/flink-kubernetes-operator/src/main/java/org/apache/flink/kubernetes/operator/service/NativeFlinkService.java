@@ -72,6 +72,7 @@ import org.slf4j.LoggerFactory;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 
@@ -266,7 +267,21 @@ public class NativeFlinkService extends AbstractFlinkService {
             return false;
         }
 
+        boolean profileRescaleEnabled = deployConfig.get(ScalingExecutor.MEMORY_ONLY_RESCALE_ENABLED);
         try (var client = getClusterClient(observeConfig)) {
+            if (profileRescaleEnabled) {
+                if (!newOverrides.keySet().containsAll(previousOverrides.keySet())) {
+                    LOG.info("A vertex parallelism override was removed, falling back to regular upgrade.");
+                    return false;
+                }
+                var live = getJustinResources(client, resource);
+                var update = changedJustinRequirements(live, newOverrides, newRPOverrides);
+                if (update.isPresent()) {
+                    updateJustinResources(client, resource, update.get(), observeConfig);
+                    recordJustinRescale(ctx, resource);
+                }
+                return true;
+            }
             var requirements = new HashMap<>(getVertexResources(client, resource));
             var newRequirements = new HashMap<JobVertexID, JustinVertexResourceRequirements>();
             var alreadyScaled = true;
@@ -310,20 +325,65 @@ public class NativeFlinkService extends AbstractFlinkService {
             } else {
                 LOG.debug("AlreadyScaled is false.");
                 updateJustinResources(client, resource, newRequirements, observeConfig);
-                ScalingExecutor.scalingTriggered(JobID.fromHexString(resource.getStatus().getJobStatus().getJobId()));
-                eventRecorder.triggerEvent(
-                        resource,
-                        EventRecorder.Type.Normal,
-                        EventRecorder.Reason.Scaling,
-                        EventRecorder.Component.Job,
-                        "In-place scaling triggered",
-                        ctx.getKubernetesClient());
+                recordJustinRescale(ctx, resource);
             }
             return true;
         } catch (Throwable t) {
+            if (profileRescaleEnabled) {
+                throw new IllegalStateException("Could not reconcile Justin resource profiles", t);
+            }
             LOG.error("Error while rescaling, falling back to regular upgrade", t);
             return false;
         }
+    }
+
+    private void recordJustinRescale(FlinkResourceContext<?> ctx, AbstractFlinkResource<?, ?> resource) {
+        ScalingExecutor.scalingTriggered(JobID.fromHexString(resource.getStatus().getJobStatus().getJobId()));
+        eventRecorder.triggerEvent(
+                resource,
+                EventRecorder.Type.Normal,
+                EventRecorder.Reason.Scaling,
+                EventRecorder.Component.Job,
+                "In-place scaling triggered",
+                ctx.getKubernetesClient());
+    }
+
+    @VisibleForTesting
+    static Optional<Map<JobVertexID, JustinVertexResourceRequirements>> changedJustinRequirements(
+            Map<JobVertexID, JustinVertexResourceRequirements> current,
+            Map<String, String> parallelismOverrides,
+            Map<String, String> profileOverrides) {
+        if (current.isEmpty()) {
+            throw new IllegalStateException("Live Justin resource requirements are empty");
+        }
+        var knownVertices = current.keySet().stream().map(JobVertexID::toHexString)
+                .collect(java.util.stream.Collectors.toSet());
+        if (!knownVertices.containsAll(parallelismOverrides.keySet())
+                || !knownVertices.containsAll(profileOverrides.keySet())) {
+            throw new IllegalArgumentException("Override references a vertex absent from the running job");
+        }
+        var requested = new HashMap<JobVertexID, JustinVertexResourceRequirements>();
+        boolean changed = false;
+        for (var entry : current.entrySet()) {
+            var id = entry.getKey();
+            var requirement = entry.getValue();
+            String key = id.toHexString();
+            var oldBounds = requirement.getParallelism();
+            var oldProfile = requirement.getResourceProfile();
+            int upper = Integer.parseInt(parallelismOverrides.getOrDefault(key,
+                    Integer.toString(oldBounds.getUpperBound())));
+            var bounds = new JustinVertexResourceRequirements.Parallelism(
+                    Math.min(upper, oldBounds.getLowerBound()), upper);
+            String override = profileOverrides.get(key);
+            var profile = override == null ? oldProfile : parseResourceProfile(override);
+            if (override != null && profile.equals(ResourceProfile.UNKNOWN)) {
+                throw new IllegalArgumentException("Cannot apply an unknown resource profile for " + id);
+            }
+            changed |= !oldBounds.equals(bounds) || !oldProfile.equals(profile);
+            requested.put(id, new JustinVertexResourceRequirements(bounds, profile));
+        }
+        // Justin's REST update requires a complete graph, including vertices that are unchanged.
+        return changed ? Optional.of(requested) : Optional.empty();
     }
 
     private static boolean supportsInPlaceScaling(

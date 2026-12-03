@@ -92,6 +92,23 @@ public class A4STest {
     }
 
     @Test
+    void onlinePlacementRejectsTheUnconstrainedKnotFromTheAzureP2Run() {
+        long residentBytes = 55_924_052;
+        var mrc = new MissRateCurve(List.of(
+                new MissRateCurve.Point(8_192, 1.0),
+                new MissRateCurve.Point(residentBytes, 0.6174403819761066),
+                new MissRateCurve.Point(160L << 20, 0.25)));
+        var curve = MemoryParallelismCurve.fromAnchoredMissRateCurve(
+                30_283, 5.809488990974572e-5, 1.8327936559258642e-6,
+                2, 2, mrc, Double.NaN, residentBytes, 0.6174403819761066);
+        var conf = new Configuration();
+
+        assertThat(curve.getMemoryMbForParallelism(2)).contains(0.0078125);
+        assertThat(A4S.onlinePlacement(curve, 2, conf)).isEmpty();
+        assertThat(A4S.hasFeasibleOnlinePlacement(curve, 2, conf)).isTrue();
+    }
+
+    @Test
     void placesMergedNativeCacheInDedicatedManagedSlots() {
         JobVertexID vertex = new JobVertexID();
         JobTopology topology = new JobTopology(new VertexInfo(vertex, Map.of(), 2, 4));

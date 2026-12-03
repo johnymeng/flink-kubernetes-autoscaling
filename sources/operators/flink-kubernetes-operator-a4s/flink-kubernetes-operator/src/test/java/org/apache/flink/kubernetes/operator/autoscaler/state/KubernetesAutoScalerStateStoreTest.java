@@ -29,24 +29,29 @@ import org.apache.flink.autoscaler.state.AutoScalerStateStore;
 import org.apache.flink.kubernetes.operator.autoscaler.KubernetesJobAutoScalerContext;
 import org.apache.flink.runtime.jobgraph.JobVertexID;
 
+import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.core.type.TypeReference;
+
 import io.fabric8.kubernetes.client.KubernetesClient;
 import io.fabric8.kubernetes.client.server.mock.EnableKubernetesMockClient;
 import io.javaoperatorsdk.operator.processing.event.ResourceID;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayInputStream;
 import java.time.Instant;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Random;
 import java.util.SortedMap;
 import java.util.TreeMap;
+import java.util.zip.GZIPInputStream;
 
 import static org.apache.flink.autoscaler.metrics.ScalingHistoryUtils.addToScalingHistoryAndStore;
 import static org.apache.flink.autoscaler.metrics.ScalingHistoryUtils.getTrimmedScalingHistory;
 import static org.apache.flink.kubernetes.operator.autoscaler.TestingKubernetesAutoscalerUtils.createContext;
-import static org.apache.flink.kubernetes.operator.autoscaler.state.KubernetesAutoScalerStateStore.serializeEvaluatedMetrics;
+import static org.apache.flink.kubernetes.operator.autoscaler.state.KubernetesAutoScalerStateStore.YAML_MAPPER;
 import static org.apache.flink.kubernetes.operator.autoscaler.state.KubernetesAutoScalerStateStore.serializeScalingHistory;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -107,7 +112,7 @@ public class KubernetesAutoScalerStateStoreTest
         configMapStore.putSerializedState(
                 ctx,
                 KubernetesAutoScalerStateStore.COLLECTED_METRICS_KEY,
-                serializeEvaluatedMetrics(metricHistory));
+                YAML_MAPPER.writeValueAsString(metricHistory));
         configMapStore.putSerializedState(
                 ctx,
                 KubernetesAutoScalerStateStore.SCALING_HISTORY_KEY,
@@ -127,6 +132,19 @@ public class KubernetesAutoScalerStateStoreTest
         // Make sure we can still access everything
         Assertions.assertEquals(scalingHistory, getTrimmedScalingHistory(stateStore, ctx, newTs));
         assertThat(stateStore.getCollectedMetrics(ctx)).isEqualTo(metricHistory);
+
+        // An older operator can still read the compressed history after a rollback.
+        var encodedMetrics =
+                configMapStore
+                        .getSerializedState(ctx, KubernetesAutoScalerStateStore.COLLECTED_METRICS_KEY)
+                        .orElseThrow();
+        try (var decodedMetrics =
+                new GZIPInputStream(
+                        new ByteArrayInputStream(Base64.getDecoder().decode(encodedMetrics)))) {
+            SortedMap<Instant, CollectedMetrics> legacyRead =
+                    YAML_MAPPER.readValue(decodedMetrics, new TypeReference<>() {});
+            assertThat(legacyRead).isEqualTo(metricHistory);
+        }
     }
 
     @Test
@@ -197,6 +215,10 @@ public class KubernetesAutoScalerStateStoreTest
                                         .get()
                                         .length()
                         < KubernetesAutoScalerStateStore.MAX_CM_BYTES);
+        var trimmed = stateStore.getCollectedMetrics(ctx);
+        assertThat(trimmed).isNotEmpty();
+        assertThat(trimmed.keySet())
+                .containsExactlyElementsOf(metricHistory.tailMap(trimmed.firstKey()).keySet());
     }
 
     @Test
@@ -224,6 +246,26 @@ public class KubernetesAutoScalerStateStoreTest
         var latest = restarted.get(restarted.lastKey());
         assertThat(latest.getSourceSupply()).containsEntry(vertex, supply);
         assertThat(latest.getMissRateCurves().get(vertex).getPoints()).hasSize(110_000);
+    }
+
+    @Test
+    void testMemoryGrowthProbeSurvivesScalingHistoryReload() throws Exception {
+        var vertex = new JobVertexID();
+        var modeledTime = Instant.EPOCH;
+        var probeTime = modeledTime.plusSeconds(10);
+        var modeled = new ScalingSummary(2, 2, Map.of());
+        var probe = new ScalingSummary(2, 2, Map.of());
+        probe.setMemoryGrowthProbe(true);
+        var history = new TreeMap<>(Map.of(modeledTime, modeled, probeTime, probe));
+        stateStore.storeScalingHistory(ctx, Map.of(vertex, history));
+        stateStore.flush(ctx);
+
+        var reloaded = createPhysicalAutoScalerStateStore().getScalingHistory(ctx).get(vertex);
+        assertThat(reloaded.get(modeledTime).isMemoryGrowthProbe()).isFalse();
+        assertThat(reloaded.get(probeTime).isMemoryGrowthProbe()).isTrue();
+        assertThat(YAML_MAPPER.readValue(
+                "currentParallelism: 2\nnewParallelism: 2\n", ScalingSummary.class)
+                .isMemoryGrowthProbe()).isFalse();
     }
 
     @Test
