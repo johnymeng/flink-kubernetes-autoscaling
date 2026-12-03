@@ -49,10 +49,16 @@ public class OnlineCacheCost {
      */
     public static Optional<OnlineCacheCost> from(
             List<CacheCostSample> start, List<CacheCostSample> end) {
+        return assess(start, end).getCost();
+    }
+
+    /** Reports a timing shortfall only after checking the entire cache roster and window. */
+    public static Assessment assess(List<CacheCostSample> start, List<CacheCostSample> end) {
         if (start.isEmpty() || start.size() != end.size()) {
-            return Optional.empty();
+            return Assessment.UNAVAILABLE;
         }
 
+        boolean timingSampleShortfall = false;
         double records = 0;
         double busy = 0;
         double foregroundMissSeconds = 0;
@@ -62,7 +68,7 @@ public class OnlineCacheCost {
             CacheCostSample before = start.get(subtask);
             CacheCostSample after = end.get(subtask);
             if (!sameCache(before, after, subtask) || !measuredWindow(before, after)) {
-                return Optional.empty();
+                return Assessment.UNAVAILABLE;
             }
 
             long recordsIn = after.getRecordsIn() - before.getRecordsIn();
@@ -70,7 +76,7 @@ public class OnlineCacheCost {
             long lookups = after.getLookups() - before.getLookups();
             long misses = after.getMisses() - before.getMisses();
             if (misses <= 0 || misses >= lookups) {
-                return Optional.empty();
+                return Assessment.UNAVAILABLE;
             }
             long hits = lookups - misses;
             long compactionHits = after.getCompactionHits() - before.getCompactionHits();
@@ -79,7 +85,7 @@ public class OnlineCacheCost {
                     || compactionMisses < 0
                     || compactionHits > hits
                     || compactionMisses > misses) {
-                return Optional.empty();
+                return Assessment.UNAVAILABLE;
             }
             long foregroundHits = hits - compactionHits;
             long foregroundMisses = misses - compactionMisses;
@@ -94,19 +100,20 @@ public class OnlineCacheCost {
                     || !positiveFinite(busySeconds)
                     || !usableCoverage(coveredHits, foregroundHits)
                     || !usableCoverage(coveredMisses, foregroundMisses)
-                    || sampledHits < MIN_TIMED_LOOKUPS_PER_CLASS
-                    || sampledMisses < MIN_TIMED_LOOKUPS_PER_CLASS
-                    || sampledHits > coveredHits
-                    || sampledMisses > coveredMisses
-                    || hitNanos <= 0
-                    || missNanos <= 0) {
-                return Optional.empty();
+                    || !validTimingDeltas(sampledHits, coveredHits, hitNanos)
+                    || !validTimingDeltas(sampledMisses, coveredMisses, missNanos)) {
+                return Assessment.UNAVAILABLE;
+            }
+            if (sampledHits < MIN_TIMED_LOOKUPS_PER_CLASS
+                    || sampledMisses < MIN_TIMED_LOOKUPS_PER_CLASS) {
+                timingSampleShortfall = true;
+                continue;
             }
 
             double extraSecondsPerMiss =
                     (missNanos / (double) sampledMisses - hitNanos / (double) sampledHits) / 1e9;
             if (!positiveFinite(extraSecondsPerMiss)) {
-                return Optional.empty();
+                return Assessment.UNAVAILABLE;
             }
 
             records += recordsIn;
@@ -116,13 +123,33 @@ public class OnlineCacheCost {
             totalLookups += lookups;
         }
 
+        if (timingSampleShortfall) {
+            return Assessment.INSUFFICIENT_TIMING_SAMPLES;
+        }
+
         // QuickMRC uses the pooled lookup miss fraction. Preserve the measured busy
         // cost at that fraction even when subtasks have different miss costs and mixes.
         double intercept = (busy - foregroundMissSeconds) / records;
         double slope = (foregroundMissSeconds / records) / (totalMisses / totalLookups);
         return positiveFinite(intercept) && positiveFinite(slope)
-                ? Optional.of(new OnlineCacheCost(intercept, slope, totalMisses / totalLookups))
-                : Optional.empty();
+                ? new Assessment(
+                        Optional.of(new OnlineCacheCost(intercept, slope, totalMisses / totalLookups)),
+                        false)
+                : Assessment.UNAVAILABLE;
+    }
+
+    @Value
+    public static class Assessment {
+        public static final Assessment UNAVAILABLE = new Assessment(Optional.empty(), false);
+        private static final Assessment INSUFFICIENT_TIMING_SAMPLES =
+                new Assessment(Optional.empty(), true);
+
+        Optional<OnlineCacheCost> cost;
+        boolean timingSampleShortfall;
+    }
+
+    private static boolean validTimingDeltas(long sampled, long covered, long nanos) {
+        return sampled >= 0 && sampled <= covered && (sampled == 0 ? nanos == 0 : nanos > 0);
     }
 
     private static boolean sameCache(CacheCostSample before, CacheCostSample after, int subtask) {

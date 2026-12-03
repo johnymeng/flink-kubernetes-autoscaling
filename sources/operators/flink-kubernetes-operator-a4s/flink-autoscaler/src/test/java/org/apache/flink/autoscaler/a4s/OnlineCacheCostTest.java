@@ -26,6 +26,7 @@ import java.util.Optional;
 import java.util.OptionalDouble;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class OnlineCacheCostTest {
@@ -126,6 +127,15 @@ class OnlineCacheCostTest {
         var current = end();
         current.setSampledMisses(50);
         assertTrue(OnlineCacheCost.from(List.of(start()), List.of(current)).isEmpty());
+        assertTrue(OnlineCacheCost.assess(List.of(start()), List.of(current)).isTimingSampleShortfall());
+
+        var otherStart = start();
+        otherStart.setSubtask(1);
+        var otherEnd = end();
+        otherEnd.setSubtask(1);
+        otherEnd.setAttempt("restarted");
+        assertFalse(OnlineCacheCost.assess(List.of(start(), otherStart), List.of(current, otherEnd))
+                .isTimingSampleShortfall());
     }
 
     @Test

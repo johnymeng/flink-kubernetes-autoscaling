@@ -499,8 +499,14 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
                 () -> lastEvaluatedMetrics.get(ctx.getJobKey()));
 
         if (!collectedMetrics.isFullyCollected()) {
-            // We have done an upfront evaluation, but we are not ready for scaling.
+            // After stabilization, an applied memory probe can have a complete
+            // before/after counter comparison while ordinary scaling is still warming up.
             resetRecommendedParallelism(evaluatedMetrics.getVertexMetrics());
+            if (scalingExecutor.scaleManagedMemory(
+                    ctx, evaluatedMetrics, scalingHistory, scalingTracking, now, restartTime,
+                    jobTopology, collectedMetrics, true)) {
+                autoscalerMetrics.incrementScaling();
+            }
             return;
         }
 

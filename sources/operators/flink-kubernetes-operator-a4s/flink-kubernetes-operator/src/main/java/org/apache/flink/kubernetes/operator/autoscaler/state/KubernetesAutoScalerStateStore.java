@@ -54,6 +54,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -88,6 +89,12 @@ public class KubernetesAutoScalerStateStore
 
     protected static final ObjectMapper YAML_MAPPER =
             new ObjectMapper(yamlFactory())
+                    .registerModule(new JavaTimeModule())
+                    .registerModule(new AutoScalerSerDeModule())
+                    .setSerializationInclusion(JsonInclude.Include.NON_NULL);
+
+    private static final ObjectMapper METRIC_HISTORY_MAPPER =
+            new ObjectMapper()
                     .registerModule(new JavaTimeModule())
                     .registerModule(new AutoScalerSerDeModule())
                     .setSerializationInclusion(JsonInclude.Include.NON_NULL);
@@ -324,21 +331,22 @@ public class KubernetesAutoScalerStateStore
     @SneakyThrows
     protected static String serializeEvaluatedMetrics(
             SortedMap<Instant, CollectedMetrics> evaluatedMetrics) {
-        var yaml = YAML_MAPPER.writeValueAsString(evaluatedMetrics);
-        if (yaml.length() > MAX_YAML_CODE_POINTS) {
-            // A highly compressible history can fit in a ConfigMap and still exceed the
-            // YAML reader's code-point limit. Choose the newest readable suffix while
-            // leaving the collector's in-memory history intact.
+        // Dense curves are expensive to round-trip through YAML during ConfigMap trimming.
+        // JSON is readable by existing YAML consumers after the same gzip/base64 decoding.
+        var json = METRIC_HISTORY_MAPPER.writeValueAsString(evaluatedMetrics);
+        if (json.length() > MAX_YAML_CODE_POINTS) {
+            // Keep the YAML reader's size limit for rolling back to an older operator.
             var timestamps = List.copyOf(evaluatedMetrics.keySet());
             int first = 1;
             int end = timestamps.size();
-            yaml = YAML_MAPPER.writeValueAsString(Map.of());
+            json = METRIC_HISTORY_MAPPER.writeValueAsString(Map.of());
             while (first < end) {
                 int candidateStart = first + (end - first) / 2;
-                var candidate = YAML_MAPPER.writeValueAsString(
-                        evaluatedMetrics.tailMap(timestamps.get(candidateStart)));
+                var candidate =
+                        METRIC_HISTORY_MAPPER.writeValueAsString(
+                                evaluatedMetrics.tailMap(timestamps.get(candidateStart)));
                 if (candidate.length() <= MAX_YAML_CODE_POINTS) {
-                    yaml = candidate;
+                    json = candidate;
                     end = candidateStart;
                 } else {
                     first = candidateStart + 1;
@@ -346,12 +354,20 @@ public class KubernetesAutoScalerStateStore
             }
             LOG.info("Trimmed {} oldest metric observations to keep state readable", first);
         }
-        return compress(yaml);
+        return compress(json);
     }
 
     private static SortedMap<Instant, CollectedMetrics> deserializeEvaluatedMetrics(
             String evaluatedMetrics) throws JacksonException {
-        return YAML_MAPPER.readValue(decompress(evaluatedMetrics), new TypeReference<>() {});
+        String text = decompress(evaluatedMetrics);
+        if (text.stripLeading().startsWith("{")) {
+            try {
+                return METRIC_HISTORY_MAPPER.readValue(text, new TypeReference<>() {});
+            } catch (JacksonException ignored) {
+                // Older YAML can also use a flow mapping.
+            }
+        }
+        return YAML_MAPPER.readValue(text, new TypeReference<>() {});
     }
 
     private static String serializeParallelismOverrides(Map<String, String> overrides) {
@@ -415,18 +431,35 @@ public class KubernetesAutoScalerStateStore
         if (scalingHistorySize + metricHistorySize + scalingTrackingSize <= MAX_CM_BYTES) {
             return;
         }
-        SortedMap<Instant, CollectedMetrics> metricHistory = getCollectedMetrics(context);
-        while (scalingHistorySize + metricHistorySize + scalingTrackingSize > MAX_CM_BYTES) {
-            if (metricHistory.isEmpty()) {
-                return;
-            }
-            var firstKey = metricHistory.firstKey();
-            LOG.info("Trimming metric history by removing {}", firstKey);
-            metricHistory.remove(firstKey);
-            String compressed = serializeEvaluatedMetrics(metricHistory);
-            configMapStore.putSerializedState(context, COLLECTED_METRICS_KEY, compressed);
-            metricHistorySize = compressed.length();
+        var history = getCollectedMetrics(context);
+        if (!history.isEmpty()) {
+            int metricsBudget = MAX_CM_BYTES - scalingHistorySize - scalingTrackingSize;
+            configMapStore.putSerializedState(
+                    context, COLLECTED_METRICS_KEY, trimSerializedMetrics(history, metricsBudget));
         }
+    }
+
+    @VisibleForTesting
+    static String trimSerializedMetrics(
+            SortedMap<Instant, CollectedMetrics> history, int metricsBudget) {
+        var timestamps = List.copyOf(history.keySet());
+        var compressed = serializeEvaluatedMetrics(Collections.emptySortedMap());
+        // The full history is already over budget. Search newest suffixes to avoid serializing
+        // the entire remaining history once per discarded sample.
+        int first = 1;
+        int end = timestamps.size();
+        while (first < end) {
+            int start = first + (end - first) / 2;
+            var candidate = serializeEvaluatedMetrics(history.tailMap(timestamps.get(start)));
+            if (candidate.length() <= metricsBudget) {
+                compressed = candidate;
+                end = start;
+            } else {
+                first = start + 1;
+            }
+        }
+        LOG.info("Trimmed {} oldest metric observations to fit the ConfigMap", first);
+        return compressed;
     }
 
     private static String compress(String original) throws IOException {

@@ -222,6 +222,9 @@ public enum ScalingMetric {
     /** Full-busy records/s required for the qualified online placement. */
     A4S_REQUIRED_PROCESSING_CAPACITY(false),
 
+    /** A complete current MRC and compatible cache snapshots with too few timed lookups. */
+    A4S_CACHE_TIMING_SAMPLE_SHORTFALL(false),
+
     /** Aggregate realized input records/s at the observed parallelism and cache allocation. */
     A4S_OBSERVED_WALL_THROUGHPUT(false),
 

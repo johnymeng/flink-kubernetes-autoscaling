@@ -25,6 +25,7 @@ import org.apache.flink.autoscaler.ScalingSummary;
 import org.apache.flink.autoscaler.metrics.EvaluatedMetrics;
 import org.apache.flink.autoscaler.topology.JobTopology;
 import org.apache.flink.configuration.Configuration;
+import org.apache.flink.configuration.TaskManagerOptions;
 import org.apache.flink.runtime.jobgraph.JobVertexID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -130,7 +131,8 @@ public class A4S {
                         parallelismForVertex.computeIfPresent(
                                 vertex, (id, requested) -> Math.max(requested, curve.getMinParallelism())));
 
-        double maxManagedMemoryMB = MAX_MANAGED_MEMORY_MB - conf.get(AutoScalerOptions.A4S_MEMORY_BASE_MB);
+        double maxManagedMemoryMB =
+                managedMemoryLimitMiB(conf) - conf.get(AutoScalerOptions.A4S_MEMORY_BASE_MB);
         int maxAttempts = conf.get(AutoScalerOptions.A4S_MAX_ATTEMPTS);
 
         for (int attempt = 0; attempt < maxAttempts; attempt++) {
@@ -160,17 +162,37 @@ public class A4S {
     /** Select memory only at the parallelism authorized by the horizontal scaler. */
     public static Optional<Decision> onlinePlacement(
             MemoryParallelismCurve curve, int parallelism, Configuration conf) {
+        if (curve == null || !curve.hasSupportedCacheSize(parallelism)) {
+            return Optional.empty();
+        }
+        return onlineCandidate(curve, parallelism, conf);
+    }
+
+    /** Horizontal scaling may retain the live cache budget when no cache size is identified. */
+    public static boolean hasFeasibleOnlinePlacement(
+            MemoryParallelismCurve curve, int parallelism, Configuration conf) {
+        return onlineCandidate(curve, parallelism, conf).isPresent();
+    }
+
+    private static Optional<Decision> onlineCandidate(
+            MemoryParallelismCurve curve, int parallelism, Configuration conf) {
         if (curve == null) {
             return Optional.empty();
         }
         double fraction = MemoryParallelismCurve.nativeCacheFraction(
                 conf.getDouble("state.backend.rocksdb.memory.write-buffer-ratio", 0.5));
         boolean fixed = conf.get(AutoScalerOptions.A4S_MANAGED_MEMORY_OVERRIDE_ENABLED);
-        double available = MAX_MANAGED_MEMORY_MB - conf.get(AutoScalerOptions.A4S_MEMORY_BASE_MB);
+        double available = managedMemoryLimitMiB(conf) - conf.get(AutoScalerOptions.A4S_MEMORY_BASE_MB);
         return curve.getMemoryMbForParallelism(parallelism)
                 .map(nativeMiB -> nativeMiB / parallelism / fraction)
                 .filter(managedMiB -> fixed || managedMiB <= available)
                 .map(managedMiB -> new Decision(parallelism, managedMiB));
+    }
+
+    public static long managedMemoryLimitMiB(Configuration conf) {
+        return conf.getOptional(TaskManagerOptions.MANAGED_MEMORY_SIZE)
+                .map(size -> size.getMebiBytes())
+                .orElse(MAX_MANAGED_MEMORY_MB);
     }
 
     @VisibleForTesting
