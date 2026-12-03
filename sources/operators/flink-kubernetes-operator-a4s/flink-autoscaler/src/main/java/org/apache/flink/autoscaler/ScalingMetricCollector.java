@@ -63,6 +63,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.SortedMap;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
@@ -101,7 +102,10 @@ public abstract class ScalingMetricCollector<KEY, Context extends JobAutoScalerC
                         jobKey,
                         (k) -> {
                             try {
-                                return stateStore.getCollectedMetrics(ctx);
+                                var restored = stateStore.getCollectedMetrics(ctx);
+                                // Older operators persisted curves with every scalar observation.
+                                restored.values().forEach(sample -> sample.setMissRateCurves(null));
+                                return restored;
                             } catch (Exception exception) {
                                 throw new RuntimeException(
                                         "Get evaluated metrics failed.", exception);
@@ -152,8 +156,16 @@ public abstract class ScalingMetricCollector<KEY, Context extends JobAutoScalerC
                         topology,
                         conf);
 
-        // Add scaling metrics to history if they were computed successfully
-        metricHistory.put(now, scalingMetrics);
+        // Rates use the whole window. A cache curve describes only this observation.
+        boolean hasCurves =
+                scalingMetrics.getMissRateCurves() != null
+                        && !scalingMetrics.getMissRateCurves().isEmpty();
+        metricHistory.put(
+                now,
+                hasCurves
+                        ? new CollectedMetrics(
+                                scalingMetrics.getVertexMetrics(), scalingMetrics.getGlobalMetrics())
+                        : scalingMetrics);
 
         if (isStabilizing) {
             LOG.info("Stabilizing until {}", readable(stableTime));
@@ -161,16 +173,23 @@ public abstract class ScalingMetricCollector<KEY, Context extends JobAutoScalerC
             return new CollectedMetricHistory(topology, Collections.emptySortedMap(), jobRunningTs);
         }
 
-        var collectedMetrics = new CollectedMetricHistory(topology, metricHistory, jobRunningTs);
-        if (now.isBefore(windowFullTime)) {
+        boolean windowFull = !now.isBefore(windowFullTime);
+        if (!windowFull) {
             LOG.info("Metric window not full until {}", readable(windowFullTime));
         } else {
-            collectedMetrics.setFullyCollected(true);
             // Trim metrics outside the metric window from metrics history
             metricHistory.headMap(now.minus(metricWindowSize)).clear();
         }
         stateStore.storeCollectedMetrics(ctx, metricHistory);
-        return collectedMetrics;
+
+        var evaluationHistory = metricHistory;
+        if (hasCurves) {
+            evaluationHistory = new TreeMap<>(metricHistory);
+            evaluationHistory.put(now, scalingMetrics);
+        }
+        var result = new CollectedMetricHistory(topology, evaluationHistory, jobRunningTs);
+        result.setFullyCollected(windowFull);
+        return result;
     }
 
     protected abstract Map<FlinkMetric, Metric> queryJmMetrics(Context ctx) throws Exception;

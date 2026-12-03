@@ -388,8 +388,12 @@ public class KubernetesAutoScalerStateStore
                         .map(String::length)
                         .orElse(0);
 
+        long availableBytes = (long) MAX_CM_BYTES - scalingHistorySize - scalingTrackingSize;
+        if (metricHistorySize <= availableBytes) {
+            return;
+        }
         SortedMap<Instant, CollectedMetrics> metricHistory = getCollectedMetrics(context);
-        while (scalingHistorySize + metricHistorySize + scalingTrackingSize > MAX_CM_BYTES) {
+        while (metricHistorySize > availableBytes) {
             if (metricHistory.isEmpty()) {
                 return;
             }

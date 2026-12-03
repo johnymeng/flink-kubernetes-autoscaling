@@ -48,6 +48,9 @@ import static org.apache.flink.kubernetes.operator.autoscaler.state.KubernetesAu
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 
 /** Test for {@link KubernetesAutoScalerStateStore}. */
 @EnableKubernetesMockClient(crud = true)
@@ -124,6 +127,16 @@ public class KubernetesAutoScalerStateStoreTest
         // Make sure we can still access everything
         Assertions.assertEquals(scalingHistory, getTrimmedScalingHistory(stateStore, ctx, newTs));
         assertThat(stateStore.getCollectedMetrics(ctx)).isEqualTo(metricHistory);
+    }
+
+    @Test
+    void skipsDecodingHistoryThatFitsInTheConfigMap() {
+        var store = spy(new KubernetesAutoScalerStateStore(configMapStore));
+        var history = new TreeMap<Instant, CollectedMetrics>();
+        history.put(Instant.EPOCH, new CollectedMetrics(Map.of(), Map.of()));
+        store.storeCollectedMetrics(ctx, history);
+        store.trimHistoryToMaxCmSize(ctx);
+        verify(store, never()).getCollectedMetrics(ctx);
     }
 
     @Test
