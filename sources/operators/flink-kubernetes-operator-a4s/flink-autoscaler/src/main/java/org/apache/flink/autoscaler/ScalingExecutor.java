@@ -33,6 +33,7 @@ import org.apache.flink.autoscaler.state.AutoScalerStateStore;
 import org.apache.flink.autoscaler.a4s.A4S;
 import org.apache.flink.autoscaler.a4s.A4S.Decision;
 import org.apache.flink.autoscaler.a4s.MemoryParallelismCurve;
+import org.apache.flink.autoscaler.a4s.OnlineCacheCost;
 import org.apache.flink.autoscaler.a4s.RecoveryThroughput;
 import org.apache.flink.autoscaler.a4s.RecoveryThroughput.ReplayWork;
 import org.apache.flink.autoscaler.a4s.SourceSupply;
@@ -174,17 +175,9 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
                         delayedScaleDown);
 
         if (scalingSummaries.isEmpty()) {
-            if (conf.get(MEMORY_ONLY_RESCALE_ENABLED)
-                    && conf.get(JUSTIN_ENABLED)
-                    && conf.get(A4S_ENABLED)
-                    && conf.get(EXPLICIT_STARTUP_PROFILES)
-                    && !conf.get(A4S_MANAGED_MEMORY_OVERRIDE_ENABLED)
-                    && conf.getBoolean("state.backend.rocksdb.memory.managed", true)
-                    && conf.getString("state.backend.rocksdb.memory.fixed-per-slot", null) == null
-                    && conf.getString("state.backend.rocksdb.memory.fixed-per-tm", null) == null
-                    && scaleManagedMemory(
-                            context, evaluatedMetrics, scalingHistory, scalingTracking,
-                            now, restartTime, jobTopology, collectedMetrics)) {
+            if (scaleManagedMemory(
+                    context, evaluatedMetrics, scalingHistory, scalingTracking,
+                    now, restartTime, jobTopology, collectedMetrics, false)) {
                 return true;
             }
             LOG.info("All job vertices are currently running at their target parallelism.");
@@ -330,7 +323,7 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
         return true;
     }
 
-    private boolean scaleManagedMemory(
+    boolean scaleManagedMemory(
             Context context,
             EvaluatedMetrics evaluated,
             Map<JobVertexID, SortedMap<Instant, ScalingSummary>> history,
@@ -338,25 +331,40 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
             Instant now,
             Duration restartTime,
             JobTopology topology,
-            @Nullable CollectedMetricHistory collectedMetrics) throws Exception {
+            @Nullable CollectedMetricHistory collectedMetrics,
+            boolean followUpOnly) throws Exception {
         var conf = context.getConfiguration();
-        if (!conf.get(SCALING_ENABLED) || CalendarUtils.inExcludedPeriods(conf, now)) {
+        if (!conf.get(MEMORY_ONLY_RESCALE_ENABLED)
+                || !conf.get(JUSTIN_ENABLED)
+                || !conf.get(A4S_ENABLED)
+                || !conf.get(EXPLICIT_STARTUP_PROFILES)
+                || conf.get(A4S_MANAGED_MEMORY_OVERRIDE_ENABLED)
+                || !conf.getBoolean("state.backend.rocksdb.memory.managed", true)
+                || conf.getString("state.backend.rocksdb.memory.fixed-per-slot", null) != null
+                || conf.getString("state.backend.rocksdb.memory.fixed-per-tm", null) != null
+                || !conf.get(SCALING_ENABLED)
+                || CalendarUtils.inExcludedPeriods(conf, now)) {
             return false;
         }
-        int slots = conf.get(TaskManagerOptions.NUM_TASK_SLOTS);
         var budget = conf.getOptional(TaskManagerOptions.MANAGED_MEMORY_SIZE);
-        if (slots <= 0 || budget.isEmpty() || isJobUnderMemoryPressure(context, evaluated.getGlobalMetrics())) {
+        if (budget.isEmpty() || isJobUnderMemoryPressure(context, evaluated.getGlobalMetrics())) {
             return false;
         }
-        long maxMiB = Math.min(A4S.MAX_MANAGED_MEMORY_MB, budget.get().getMebiBytes() / slots);
+        // Justin slots use explicit profiles. The worker pool is their physical upper
+        // bound; dividing it by nominal slot count assumes equal-sized fixed slots.
+        long maxMiB = budget.get().getMebiBytes();
         var excluded = conf.get(AutoScalerOptions.VERTEX_EXCLUDE_IDS);
-        var qualifiedInput = verticesWithInputSinceWindowStart(collectedMetrics);
+        var qualifiedInput = verticesWithInputSinceWindowStart(collectedMetrics, followUpOnly);
         var candidates = new ArrayList<JobVertexID>();
         for (var id : topology.getVerticesInTopologicalOrder()) {
             var metrics = evaluated.getVertexMetrics().get(id);
+            var lastProbe = latestMemoryProbe(history.getOrDefault(id, Collections.emptySortedMap()));
             if (metrics != null && !excluded.contains(id.toHexString())
+                    && (!followUpOnly || lastProbe != null)
                     && metrics.containsKey(A4S_NATIVE_CACHE_BYTES)
-                    && metrics.containsKey(A4S_REQUIRED_PROCESSING_CAPACITY)
+                    && (metrics.containsKey(A4S_REQUIRED_PROCESSING_CAPACITY)
+                            || metrics.containsKey(A4S_CACHE_TIMING_SAMPLE_SHORTFALL)
+                            || lastProbe != null)
                     && hasMemoryGrowthDemand(metrics, restartTime)) {
                 if (qualifiedInput.contains(id)) {
                     candidates.add(id);
@@ -387,18 +395,52 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
                             .compareTo(conf.get(STABILIZATION_INTERVAL)) < 0) {
                 continue;
             }
-            var proposed = A4S.onlinePlacement(
-                    evaluated.getMemoryParallelismCurves().get(id), parallelism, conf)
-                    .map(decision -> decision.getMemoryMB() + conf.get(A4S_MEMORY_BASE_MB));
             var profile = profiles.get().get(id);
-            long target = memoryGrowthTarget(profile.getManagedMemory().getMebiBytes(),
-                    maxMiB, proposed, hasMemoryGrowthProbe(historyForVertex, parallelism));
+            long currentBytes = profile.getManagedMemory().getBytes();
+            long currentMiB = profile.getManagedMemory().getMebiBytes();
+            var lastProbe = latestMemoryProbe(historyForVertex);
+            Optional<Double> probeRate =
+                    measuredProbeRate(collectedMetrics, id, parallelism, currentBytes, conf,
+                            lastProbe == null ? Instant.EPOCH : lastProbe.getKey());
+            boolean improved =
+                    lastProbe != null
+                            && improvedMemoryProbe(lastProbe.getValue(), parallelism, currentBytes,
+                                    probeRate, metrics.get(TARGET_DATA_RATE).getAverage());
+            if (!improved
+                    && (followUpOnly
+                            || (!metrics.containsKey(A4S_REQUIRED_PROCESSING_CAPACITY)
+                                    && !metrics.containsKey(A4S_CACHE_TIMING_SAMPLE_SHORTFALL)))) {
+                continue;
+            }
+            if (improved && !hasCurrentProbeCurve(collectedMetrics, id, parallelism, conf)) {
+                continue;
+            }
+            // The legacy curve can still serve horizontal scaling. A memory-only size
+            // recommendation requires the fitted model.
+            boolean timingSampleShortfall = metrics.containsKey(A4S_CACHE_TIMING_SAMPLE_SHORTFALL);
+            Optional<Double> proposed =
+                    !metrics.containsKey(A4S_REQUIRED_PROCESSING_CAPACITY)
+                            ? Optional.empty()
+                            : A4S.onlinePlacement(
+                                            evaluated.getMemoryParallelismCurves().get(id),
+                                            parallelism,
+                                            conf)
+                                    .map(decision -> decision.getMemoryMB() + conf.get(A4S_MEMORY_BASE_MB));
+            if (improved) {
+                proposed = proposed.filter(size -> size > currentMiB && size <= maxMiB);
+            }
+            long target = memoryGrowthTarget(currentMiB, maxMiB, proposed,
+                    hasMemoryGrowthProbe(historyForVertex, parallelism) && !improved);
             if (target <= 0) {
                 continue;
             }
             var updated = withManagedMemory(profile, target);
             var summary = new ScalingSummary(parallelism, parallelism, metrics);
             summary.setMemoryGrowthProbe(proposed.isEmpty());
+            if (summary.isMemoryGrowthProbe()) {
+                summary.setMemoryProbeTargetManagedBytes(updated.getManagedMemory().getBytes());
+                summary.setMemoryProbeBaselineRecordsPerSecond(probeRate.orElse(null));
+            }
             var summaries = Map.of(id, summary);
             if (scalingWouldExceedMaxResources(conf, topology, evaluated, summaries, context)) {
                 return false;
@@ -420,12 +462,14 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
             autoScalerStateStore.storeResourceProfileOverrides(context, resourceOverrides);
             autoScalerStateStore.storeConfigChanges(context, new ConfigChanges());
             LOG.info("A4S_MEMORY_ONLY_RESCALE vertex={} parallelism={} beforeManagedBytes={} "
-                            + "afterManagedBytes={} reason={} observedRate={} targetRate={} pendingInput={}",
+                            + "afterManagedBytes={} reason={} observedRate={} targetRate={} pendingInput={} "
+                            + "timingSampleShortfall={} previousProbeImproved={} measuredProbeRate={}",
                     id, parallelism, profile.getManagedMemory().getBytes(), updated.getManagedMemory().getBytes(),
                     summary.isMemoryGrowthProbe() ? "bounded-growth-probe" : "online-placement",
                     metrics.get(A4S_OBSERVED_WALL_THROUGHPUT).getCurrent(),
                     metrics.get(TARGET_DATA_RATE).getAverage(),
-                    metrics.get(A4S_RECOVERY_PENDING_INPUT).getCurrent());
+                    metrics.get(A4S_RECOVERY_PENDING_INPUT).getCurrent(),
+                    timingSampleShortfall, improved, probeRate.orElse(null));
             try {
                 autoScalerEventHandler.handleEvent(
                         context, AutoScalerEventHandler.Type.Normal, "A4SMemoryOnlyRescale",
@@ -443,7 +487,12 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
     @VisibleForTesting
     static Set<JobVertexID> verticesWithInputSinceWindowStart(
             @Nullable CollectedMetricHistory collected) {
-        if (collected == null || !collected.isFullyCollected()
+        return verticesWithInputSinceWindowStart(collected, false);
+    }
+
+    private static Set<JobVertexID> verticesWithInputSinceWindowStart(
+            @Nullable CollectedMetricHistory collected, boolean followUpOnly) {
+        if (collected == null || (!collected.isFullyCollected() && !followUpOnly)
                 || collected.getMetricHistory().size() < 2) {
             return Set.of();
         }
@@ -478,6 +527,85 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
                 summary.isMemoryGrowthProbe()
                         && summary.getCurrentParallelism() == parallelism
                         && summary.getNewParallelism() == parallelism);
+    }
+
+    @Nullable
+    private static Map.Entry<Instant, ScalingSummary> latestMemoryProbe(
+            SortedMap<Instant, ScalingSummary> history) {
+        if (history.isEmpty()) {
+            return null;
+        }
+        var at = history.lastKey();
+        var summary = history.get(at);
+        return summary.isMemoryGrowthProbe() ? Map.entry(at, summary) : null;
+    }
+
+    @VisibleForTesting
+    static boolean improvedMemoryProbe(
+            ScalingSummary prior, int parallelism, long liveManagedBytes,
+            Optional<Double> measuredRate, double demand) {
+        Double baseline = prior.getMemoryProbeBaselineRecordsPerSecond();
+        return prior.isMemoryGrowthProbe()
+                && prior.getCurrentParallelism() == parallelism
+                && prior.getNewParallelism() == parallelism
+                && Objects.equals(prior.getMemoryProbeTargetManagedBytes(), liveManagedBytes)
+                && baseline != null && Double.isFinite(baseline) && baseline > 0
+                && measuredRate.filter(rate -> rate > baseline && rate < demand).isPresent();
+    }
+
+    private static boolean hasCurrentProbeCurve(
+            @Nullable CollectedMetricHistory collected, JobVertexID id, int parallelism,
+            Configuration conf) {
+        if (collected == null || collected.getMetricHistory().isEmpty()) {
+            return false;
+        }
+        var history = collected.getMetricHistory();
+        var curves = history.get(history.lastKey()).getMissRateCurves();
+        var curve = curves == null ? null : curves.get(id);
+        return curve != null && ScalingMetricEvaluator.isCompleteProbeCurve(conf, curve, parallelism);
+    }
+
+    @VisibleForTesting
+    static Optional<Double> measuredProbeRate(
+            @Nullable CollectedMetricHistory collected, JobVertexID id, int parallelism,
+            long managedBytes, Configuration conf, Instant after) {
+        if (collected == null || collected.getMetricHistory().isEmpty()) {
+            return Optional.empty();
+        }
+        double ratio = conf.getDouble("state.backend.rocksdb.memory.write-buffer-ratio", 0.5);
+        long nativeBytes = (long) ((3 - ratio) * managedBytes / 3);
+        if (!(ratio > 0 && ratio < 1) || nativeBytes <= 0) {
+            return Optional.empty();
+        }
+        var history = collected.getMetricHistory();
+        Instant endTime = history.lastKey();
+        var latest = history.get(endTime).getCacheCostSamples();
+        var end = latest == null ? List.<CacheCostSample>of() : latest.getOrDefault(id, List.of());
+        if (end.size() != parallelism
+                || end.stream().anyMatch(s -> s.getCapacityBytes() != nativeBytes)) {
+            return Optional.empty();
+        }
+        long minSeconds = OnlineCacheCost.MIN_WINDOW_SECONDS;
+        long maxSeconds = OnlineCacheCost.MAX_WINDOW_SECONDS;
+        var starts = new ArrayList<>(history.tailMap(endTime.minusSeconds(maxSeconds)).entrySet());
+        for (int index = starts.size() - 1; index >= 0; index--) {
+            var entry = starts.get(index);
+            if (entry.getKey().isAfter(endTime.minusSeconds(minSeconds))
+                    || entry.getKey().isBefore(after)) {
+                continue;
+            }
+            var samples = entry.getValue().getCacheCostSamples();
+            var begin = samples == null ? null : samples.get(id);
+            if (begin == null
+                    || begin.stream().anyMatch(s -> s.getObservedAtMillis() < after.toEpochMilli())) {
+                continue;
+            }
+            var rate = RecoveryThroughput.measuredRate(begin, end, minSeconds, maxSeconds);
+            if (rate.isPresent()) {
+                return rate;
+            }
+        }
+        return Optional.empty();
     }
 
     @VisibleForTesting
@@ -980,7 +1108,7 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
             long bytesPerSlot = profile.getManagedMemory().getBytes();
             double memoryMb = Math.max(context.getConfiguration().get(A4S_MEMORY_BASE_MB),
                     retainedManagedMemoryMiB(bytesPerSlot, current, requested));
-            if (Math.ceil(memoryMb) > A4S.MAX_MANAGED_MEMORY_MB) {
+            if (Math.ceil(memoryMb) > A4S.managedMemoryLimitMiB(context.getConfiguration())) {
                 LOG.warn("A4S: Deferring resize for vertex {} because the retained budget needs {} MiB per slot", id, memoryMb);
                 return Optional.empty();
             }

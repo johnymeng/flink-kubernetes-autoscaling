@@ -21,6 +21,7 @@ import org.apache.flink.api.common.JobID;
 import org.apache.flink.a4s.core.MissRateCurve;
 import org.apache.flink.autoscaler.a4s.A4S;
 import org.apache.flink.autoscaler.a4s.A4S.Decision;
+import org.apache.flink.autoscaler.a4s.CacheCostSample;
 import org.apache.flink.autoscaler.a4s.MemoryParallelismCurve;
 import org.apache.flink.autoscaler.config.AutoScalerOptions;
 import org.apache.flink.autoscaler.event.TestingEventCollector;
@@ -92,6 +93,73 @@ public class ScalingExecutorTest {
                 .isZero();
         assertThat(ScalingExecutor.memoryGrowthTarget(64, 192, Optional.of(64.0), false))
                 .isZero();
+    }
+
+    @Test
+    void memoryOnlyGrowthContinuesAfterAProvenImprovementAndRespectsTheWorkerPool() {
+        var summary = new ScalingSummary(12, 12, Map.of());
+        summary.setMemoryGrowthProbe(true);
+        long appliedBytes = 64L << 20;
+        summary.setMemoryProbeTargetManagedBytes(appliedBytes);
+        summary.setMemoryProbeBaselineRecordsPerSecond(4_000.0);
+        assertTrue(ScalingExecutor.improvedMemoryProbe(
+                summary, 12, appliedBytes, Optional.of(26_000.0), 80_000));
+        assertFalse(ScalingExecutor.improvedMemoryProbe(
+                summary, 12, 32L << 20, Optional.of(26_000.0), 80_000));
+        assertFalse(ScalingExecutor.improvedMemoryProbe(
+                summary, 8, appliedBytes, Optional.of(26_000.0), 80_000));
+        assertFalse(ScalingExecutor.improvedMemoryProbe(
+                summary, 12, appliedBytes, Optional.of(3_000.0), 80_000));
+        assertFalse(ScalingExecutor.improvedMemoryProbe(
+                summary, 12, appliedBytes, Optional.of(80_000.0), 80_000));
+        assertFalse(ScalingExecutor.improvedMemoryProbe(
+                summary, 12, appliedBytes, Optional.empty(), 80_000));
+        assertThat(ScalingExecutor.memoryGrowthTarget(64, 768, Optional.empty(), false))
+                .isEqualTo(128);
+        assertThat(ScalingExecutor.memoryGrowthTarget(512, 768, Optional.empty(), false))
+                .isEqualTo(768);
+
+        var conf = new Configuration().set(
+                TaskManagerOptions.MANAGED_MEMORY_SIZE, MemorySize.ofMebiBytes(768));
+        var curve = new MemoryParallelismCurve(80_000,
+                List.of(new MemoryParallelismCurve.Point(1, 550)));
+        assertThat(A4S.onlinePlacement(curve, 1, conf)).isPresent();
+    }
+
+    @Test
+    void memoryProbeThroughputUsesOnlyTheAppliedCacheAndACompletePostResizeWindow() {
+        var vertex = new JobVertexID();
+        var topology = new JobTopology(new VertexInfo(vertex, Map.of(), 1, 1));
+        var history = new TreeMap<Instant, CollectedMetrics>();
+        var conf = new Configuration();
+        long managedBytes = 64L << 20;
+        long nativeBytes = managedBytes * 5 / 6;
+        var issued = Instant.ofEpochSecond(100);
+        var start = issued.plusSeconds(3);
+        var end = start.plusSeconds(61);
+        var first = new CacheCostSample(
+                0, "new", 9, nativeBytes, 0, 0, 0, 0, 0, 0, 0, 0, 0, 100, 0,
+                start.toEpochMilli(), 2, 0, 0);
+        var last = new CacheCostSample(
+                0, "new", 9, nativeBytes, 0, 0, 0, 0, 0, 0, 0, 0, 0, 610_100, 0,
+                end.toEpochMilli(), 2, 0, 0);
+        var before = new CollectedMetrics(Map.of(), Map.of());
+        before.setCacheCostSamples(Map.of(vertex, List.of(first)));
+        var after = new CollectedMetrics(Map.of(), Map.of());
+        after.setCacheCostSamples(Map.of(vertex, List.of(last)));
+        history.put(start, before);
+        history.put(end, after);
+        var collected = new CollectedMetricHistory(topology, history, start);
+
+        assertThat(ScalingExecutor.measuredProbeRate(collected, vertex, 1, managedBytes, conf, issued))
+                .contains(10_000.0);
+        assertThat(ScalingExecutor.measuredProbeRate(collected, vertex, 1, 32L << 20, conf, issued))
+                .isEmpty();
+        assertThat(ScalingExecutor.measuredProbeRate(
+                collected, vertex, 1, managedBytes, conf, start.plusSeconds(1))).isEmpty();
+        last.setAttempt("restarted");
+        assertThat(ScalingExecutor.measuredProbeRate(collected, vertex, 1, managedBytes, conf, issued))
+                .isEmpty();
     }
 
     @Test

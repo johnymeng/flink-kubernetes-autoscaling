@@ -455,17 +455,16 @@ public class RocksDBNativeMetricMonitor implements Closeable {
     class RocksDBStackDistanceHistogramView extends RocksDBNativeView implements Gauge<String> {
 
         @Nullable private final LRUCache viewLruCache;
-        private final long bucketSizeScaling;
-        private final long cacheItemSizeBytes;
+        private final QuickMrcHistogramWindow histogramWindow;
         private StackDistanceHistogram latestHistogram;
 
         RocksDBStackDistanceHistogramView(@Nullable LRUCache lruCache) {
             this.viewLruCache = lruCache;
-            this.bucketSizeScaling = options.getStackDistanceHistogramBucketSizeScaling();
-            this.cacheItemSizeBytes = options.getStackDistanceHistogramCacheItemSizeBytes();
-            this.latestHistogram =
-                    new StackDistanceHistogram(
-                            new long[0], 0L, 1, bucketSizeScaling, cacheItemSizeBytes);
+            this.histogramWindow =
+                    new QuickMrcHistogramWindow(
+                            options.getStackDistanceHistogramBucketSizeScaling(),
+                            options.getStackDistanceHistogramCacheItemSizeBytes());
+            this.latestHistogram = histogramWindow.clear();
         }
 
         @Override
@@ -476,9 +475,7 @@ public class RocksDBNativeMetricMonitor implements Closeable {
                     return;
                 }
                 if (viewLruCache == null) {
-                    StackDistanceHistogram emptyHistogram =
-                            new StackDistanceHistogram(
-                                    new long[0], 0L, 1, bucketSizeScaling, cacheItemSizeBytes);
+                    StackDistanceHistogram emptyHistogram = histogramWindow.clear();
                     LOG.debug(
                             "A4S [{}]: histogramFingerprint={} numBuckets={} numPartitions={} reason=lru_cache_null",
                             A4SMetricsFlowStep.ROCKSDB_HISTOGRAM_UPDATE_FAILED.name(),
@@ -490,11 +487,8 @@ public class RocksDBNativeMetricMonitor implements Closeable {
                 }
                 try {
                     long[] histogramCounts = viewLruCache.getStackDistanceHistogram();
-                    viewLruCache.resetQuickMRCStats();
                     if (histogramCounts == null) {
-                        StackDistanceHistogram emptyHistogram =
-                                new StackDistanceHistogram(
-                                        new long[0], 0L, 1, bucketSizeScaling, cacheItemSizeBytes);
+                        StackDistanceHistogram emptyHistogram = histogramWindow.clear();
                         LOG.warn(
                                 "A4S [{}]: histogramFingerprint={} numBuckets={} numPartitions={} reason=histogram_null",
                                 A4SMetricsFlowStep.ROCKSDB_HISTOGRAM_UPDATE_FAILED.name(),
@@ -505,19 +499,8 @@ public class RocksDBNativeMetricMonitor implements Closeable {
                         return;
                     }
 
-                    long completeMisses =
-                            histogramCounts.length == 0 ? 0L : histogramCounts[histogramCounts.length - 1];
-                    long[] finiteBucketCounts =
-                            histogramCounts.length == 0
-                                    ? new long[0]
-                                    : java.util.Arrays.copyOf(histogramCounts, histogramCounts.length - 1);
-                    latestHistogram =
-                            new StackDistanceHistogram(
-                                    finiteBucketCounts,
-                                    completeMisses,
-                                    1,
-                                    bucketSizeScaling,
-                                    cacheItemSizeBytes);
+                    // Native reset also discards the cache's ghost and stack-distance state.
+                    latestHistogram = histogramWindow.record(System.nanoTime(), histogramCounts);
                     LOG.debug(
                             "A4S [{}]: histogramFingerprint={} numBuckets={} numPartitions={} totalFrequency={}",
                             A4SMetricsFlowStep.ROCKSDB_HISTOGRAM_UPDATED.name(),
@@ -526,9 +509,7 @@ public class RocksDBNativeMetricMonitor implements Closeable {
                             latestHistogram.getNumPartitions(),
                             latestHistogram.getTotalFrequency());
                 } catch (RuntimeException e) {
-                    StackDistanceHistogram empty =
-                            new StackDistanceHistogram(
-                                    new long[0], 0L, 1, bucketSizeScaling, cacheItemSizeBytes);
+                    StackDistanceHistogram empty = histogramWindow.clear();
                     LOG.warn(
                             "A4S [{}]: histogramFingerprint={} numBuckets={} numPartitions={} reason=exception message={}",
                             A4SMetricsFlowStep.ROCKSDB_HISTOGRAM_UPDATE_FAILED.name(),
@@ -547,11 +528,6 @@ public class RocksDBNativeMetricMonitor implements Closeable {
             StackDistanceHistogram histogram;
             synchronized (lock) {
                 histogram = latestHistogram;
-            }
-            if (histogram == null) {
-                histogram =
-                        new StackDistanceHistogram(
-                                new long[0], 0L, 1, bucketSizeScaling, cacheItemSizeBytes);
             }
             return A4SHistogramMetricCodec.encode(histogram.toMetricString());
         }

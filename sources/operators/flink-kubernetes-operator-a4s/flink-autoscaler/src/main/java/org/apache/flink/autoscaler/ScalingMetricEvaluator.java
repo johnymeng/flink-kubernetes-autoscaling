@@ -151,9 +151,16 @@ public class ScalingMetricEvaluator {
             double targetRate = scalingOutput.get(vertex).get(TARGET_DATA_RATE).getAverage();
             String calibratedCosts =
                     onlineCacheCosts ? null : calibratedCacheCosts.get(vertex.toHexString());
+            var assessment =
+                    onlineCacheCosts
+                            ? onlineCacheCostAssessment(metricsHistory, vertex, parallelism)
+                            : OnlineCacheCost.Assessment.UNAVAILABLE;
             Optional<OnlineCacheCost> onlineCost =
-                    selectedOnlineCacheCost(
-                            conf, metricsHistory, vertex, parallelism);
+                    withConfiguredCacheBaseline(conf, assessment.getCost());
+            if (assessment.isTimingSampleShortfall()
+                    && isCompleteProbeCurve(conf, missRateCurve, parallelism)) {
+                vertexMetrics.put(A4S_CACHE_TIMING_SAMPLE_SHORTFALL, EvaluatedScalingMetric.of(1));
+            }
             if (onlineCost.isPresent()) {
                 var cost = onlineCost.get();
                 LOG.debug("A4S online cache costs for vertex {}: {}", vertex, cost);
@@ -261,7 +268,11 @@ public class ScalingMetricEvaluator {
         if (!conf.get(AutoScalerOptions.A4S_ONLINE_CACHE_COSTS_ENABLED)) {
             return Optional.empty();
         }
-        var fitted = onlineCacheCost(history, vertex, parallelism);
+        return withConfiguredCacheBaseline(conf, onlineCacheCost(history, vertex, parallelism));
+    }
+
+    private static Optional<OnlineCacheCost> withConfiguredCacheBaseline(
+            Configuration conf, Optional<OnlineCacheCost> fitted) {
         if (conf.get(AutoScalerOptions.A4S_ONLINE_CACHE_COSTS_USE_FIXED_BASELINE)) {
             double baseline = conf.get(AutoScalerOptions.A4S_HIT_LATENCY_SEC);
             return fitted.map(
@@ -273,25 +284,65 @@ public class ScalingMetricEvaluator {
     @VisibleForTesting
     static Optional<OnlineCacheCost> onlineCacheCost(
             SortedMap<Instant, CollectedMetrics> history, JobVertexID vertex, int parallelism) {
+        return onlineCacheCostAssessment(history, vertex, parallelism).getCost();
+    }
+
+    private static OnlineCacheCost.Assessment onlineCacheCostAssessment(
+            SortedMap<Instant, CollectedMetrics> history, JobVertexID vertex, int parallelism) {
         Instant latest = history.lastKey();
         var current = cacheCostSamples(history.get(latest), vertex);
         if (current.size() != parallelism) {
-            return Optional.empty();
+            return OnlineCacheCost.Assessment.UNAVAILABLE;
         }
 
         Instant earliest = latest.minus(MAX_CACHE_COST_WINDOW);
         Instant mostRecent = latest.minus(MIN_CACHE_COST_WINDOW);
-        Optional<OnlineCacheCost> cost = Optional.empty();
+        var assessment = OnlineCacheCost.Assessment.UNAVAILABLE;
         for (var entry : history.tailMap(earliest).entrySet()) {
             if (entry.getKey().isAfter(mostRecent)) {
                 break;
             }
-            var estimate = OnlineCacheCost.from(cacheCostSamples(entry.getValue(), vertex), current);
-            if (estimate.isPresent()) {
-                cost = estimate;
+            var window = OnlineCacheCost.assess(cacheCostSamples(entry.getValue(), vertex), current);
+            if (window.getCost().isPresent()
+                    || (assessment.getCost().isEmpty() && window.isTimingSampleShortfall())) {
+                assessment = window;
             }
         }
-        return cost;
+        return assessment;
+    }
+
+    @VisibleForTesting
+    static boolean isCompleteProbeCurve(Configuration conf, MissRateCurve curve, int parallelism) {
+        // The runtime multiplies the per-partition histogram bucket size by the number of
+        // partitions in the merge. Require a curve from the entire current join roster.
+        long partitionsTimesBin =
+                (long) parallelism
+                        * conf.getInteger("state.backend.rocksdb.a4s.quick-mrc.histogram-bin-size", 1);
+        long cacheItemBytes = conf.getLong("a4s.cache-item-size-bytes", 4096L);
+        if (parallelism <= 0
+                || partitionsTimesBin <= 0
+                || cacheItemBytes <= 0
+                || cacheItemBytes > Long.MAX_VALUE / partitionsTimesBin
+                || curve.getPoints().isEmpty()) {
+            return false;
+        }
+        long stride = cacheItemBytes * partitionsTimesBin;
+        long previousSize = 0;
+        double previousMissRate = 1.0;
+        for (var point : curve.getPoints()) {
+            long size = point.getCacheSizeBytes();
+            double missRate = point.getMissRate();
+            if (size <= previousSize
+                    || size - previousSize != stride
+                    || !Double.isFinite(missRate)
+                    || missRate < 0
+                    || missRate > previousMissRate) {
+                return false;
+            }
+            previousSize = size;
+            previousMissRate = missRate;
+        }
+        return true;
     }
 
     @VisibleForTesting

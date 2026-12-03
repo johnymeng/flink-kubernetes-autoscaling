@@ -48,6 +48,10 @@ public class ScalingSummary {
 
     private boolean memoryGrowthProbe;
 
+    private Long memoryProbeTargetManagedBytes;
+
+    private Double memoryProbeBaselineRecordsPerSecond;
+
     public ScalingSummary(
             int currentParallelism,
             int newParallelism,

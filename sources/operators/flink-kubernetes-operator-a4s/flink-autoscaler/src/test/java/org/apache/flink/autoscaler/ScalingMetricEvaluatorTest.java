@@ -155,9 +155,23 @@ public class ScalingMetricEvaluatorTest {
         assertTrue(evaluator.evaluate(unattainable, history, Duration.ZERO).getMemoryParallelismCurves().isEmpty());
 
         latest.setSampledMisses(11);
+        end.setMissRateCurves(Map.of(vertex, new MissRateCurve(List.of(
+                new MissRateCurve.Point(4096, 0.9), new MissRateCurve.Point(8192, 0.8)))));
+        var sparse = evaluator.evaluate(config, history, Duration.ZERO).getVertexMetrics().get(vertex);
+        assertTrue(sparse.containsKey(ScalingMetric.A4S_CACHE_TIMING_SAMPLE_SHORTFALL));
+        assertFalse(sparse.containsKey(ScalingMetric.A4S_REQUIRED_PROCESSING_CAPACITY));
+
+        end.setMissRateCurves(Map.of(vertex,
+                new MissRateCurve(List.of(new MissRateCurve.Point(8192, 0.8)))));
+        var wrongRoster =
+                evaluator.evaluate(config, history, Duration.ZERO).getVertexMetrics().get(vertex);
+        assertFalse(wrongRoster.containsKey(ScalingMetric.A4S_CACHE_TIMING_SAMPLE_SHORTFALL));
+
         end.setMissRateCurves(Map.of());
         var wallOnly = evaluator.evaluate(config, history, Duration.ZERO);
         assertTrue(wallOnly.getMemoryParallelismCurves().isEmpty());
+        assertFalse(wallOnly.getVertexMetrics().get(vertex)
+                .containsKey(ScalingMetric.A4S_CACHE_TIMING_SAMPLE_SHORTFALL));
         assertTrue(wallOnly.getVertexMetrics().get(vertex).containsKey(ScalingMetric.A4S_CURRENT_WALL_THROUGHPUT_FORECAST));
         end.setMissRateCurves(start.getMissRateCurves());
 
