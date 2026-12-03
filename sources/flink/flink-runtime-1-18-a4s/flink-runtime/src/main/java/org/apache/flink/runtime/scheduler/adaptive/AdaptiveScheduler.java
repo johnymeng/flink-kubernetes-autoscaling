@@ -836,16 +836,20 @@ public class AdaptiveScheduler
     public void updateJobResourceRequirements(JobResourceRequirements jobResourceRequirements) {
         if (requiresFixedSchedulingPlan()) {
             JustinResourceRequirements.Builder builder = JustinResourceRequirements.newBuilder();
-            jobResourceRequirements.getJobVertexParallelisms().forEach(
-                    (id, requirement) -> {
-                        var parallelism = requirement.getParallelism();
-                        builder.setParallelismForJobVertex(
-                                id,
-                                parallelism.getLowerBound(),
-                                parallelism.getUpperBound(),
-                                jobInformation.getVertexInformation(id)
-                                        .getSlotSharingGroup().getResourceProfile());
-                    });
+            jobResourceRequirements
+                    .getJobVertexParallelisms()
+                    .forEach(
+                            (id, requirement) -> {
+                                var parallelism = requirement.getParallelism();
+                                builder.setParallelismForJobVertex(
+                                        id,
+                                        parallelism.getLowerBound(),
+                                        parallelism.getUpperBound(),
+                                        jobInformation
+                                                .getVertexInformation(id)
+                                                .getSlotSharingGroup()
+                                                .getResourceProfile());
+                            });
             updateJustinResourceRequirements(builder.build());
             return;
         }
@@ -1068,7 +1072,10 @@ public class AdaptiveScheduler
     private boolean requiresFixedSchedulingPlan() {
         return justinRescale
                 || jobInformation.getSlotSharingGroups().stream()
-                        .anyMatch(group -> !ResourceProfile.UNKNOWN.equals(group.getResourceProfile()));
+                        .anyMatch(
+                                group ->
+                                        !ResourceProfile.UNKNOWN.equals(
+                                                group.getResourceProfile()));
     }
 
     private JobSchedulingPlan createJustinSchedulingPlan(ExecutionGraph previousExecutionGraph)

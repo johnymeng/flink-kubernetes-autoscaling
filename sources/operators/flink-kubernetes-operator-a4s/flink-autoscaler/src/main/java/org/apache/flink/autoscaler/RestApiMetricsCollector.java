@@ -17,9 +17,9 @@
 
 package org.apache.flink.autoscaler;
 
-import org.apache.flink.api.common.JobID;
 import org.apache.flink.a4s.core.MissRateCurve;
 import org.apache.flink.a4s.core.MissRateCurveObservation.Status;
+import org.apache.flink.api.common.JobID;
 import org.apache.flink.autoscaler.metrics.FlinkMetric;
 import org.apache.flink.autoscaler.topology.JobTopology;
 import org.apache.flink.autoscaler.utils.a4s.A4SAggregatedMetricsResponseBody;
@@ -98,8 +98,12 @@ public class RestApiMetricsCollector<KEY, Context extends JobAutoScalerContext<K
                     .equals(observation.getObservedParallelism())) {
                 observation.getCurve().ifPresent(curve -> curves.put(vertex, curve));
             } else {
-                LOG.debug("Skipping cache curve for job {}, vertex {} (status {}, observed parallelism {})",
-                        ctx.getJobID(), vertex, observation.getMrcStatus(), observation.getObservedParallelism());
+                LOG.debug(
+                        "Skipping cache curve for job {}, vertex {} (status {}, observed parallelism {})",
+                        ctx.getJobID(),
+                        vertex,
+                        observation.getMrcStatus(),
+                        observation.getObservedParallelism());
             }
         }
         return curves;
@@ -145,8 +149,10 @@ public class RestApiMetricsCollector<KEY, Context extends JobAutoScalerContext<K
         ((JobVertexIdPathParameter) pathIt.next()).resolve(jobVertexID);
         // Older runtimes ignore the projection and return an unqualified curve.
         ((MetricsFilterParameter) parameters.getQueryParameters().iterator().next())
-                .resolve(List.of(A4SAggregatedMetricsResponseBody.FIELD_NAME_SCALED_MRC,
-                        A4SAggregatedMetricsResponseBody.FIELD_NAME_OBSERVED_PARALLELISM));
+                .resolve(
+                        List.of(
+                                A4SAggregatedMetricsResponseBody.FIELD_NAME_SCALED_MRC,
+                                A4SAggregatedMetricsResponseBody.FIELD_NAME_OBSERVED_PARALLELISM));
 
         try (var restClient = ctx.getRestClusterClient()) {
             A4SAggregatedMetricsResponseBody responseBody =

@@ -1,6 +1,5 @@
 package org.apache.flink.autoscaler.utils.justin;
 
-
 import org.apache.flink.runtime.clusterframework.types.ResourceProfile;
 
 import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.annotation.JsonCreator;
@@ -14,6 +13,7 @@ import java.util.Objects;
 
 import static org.apache.flink.util.Preconditions.checkNotNull;
 
+/** Parallelism bounds and slot resource profiles for a single job vertex. */
 public class JustinVertexResourceRequirements {
 
     private static final long serialVersionUID = 1L;
@@ -23,6 +23,7 @@ public class JustinVertexResourceRequirements {
     private static final String FIELD_NAME_APPLIED_RESOURCE_PROFILE = "appliedResourceProfile";
     private static final String FIELD_NAME_DEFAULT_SLOT = "defaultSlot";
 
+    /** Lower and upper bounds on the number of parallel subtasks. */
     public static class Parallelism implements Serializable {
 
         private static final String FIELD_NAME_LOWER_BOUND = "lowerBound";
@@ -115,7 +116,9 @@ public class JustinVertexResourceRequirements {
         return resourceProfile;
     }
 
-    /** The scheduler should allocate a default slot. The numeric profile is the legacy GET value. */
+    /**
+     * The scheduler should allocate a default slot. The numeric profile is the legacy GET value.
+     */
     @JsonProperty(FIELD_NAME_DEFAULT_SLOT)
     @JsonInclude(JsonInclude.Include.NON_DEFAULT)
     public boolean isDefaultSlot() {

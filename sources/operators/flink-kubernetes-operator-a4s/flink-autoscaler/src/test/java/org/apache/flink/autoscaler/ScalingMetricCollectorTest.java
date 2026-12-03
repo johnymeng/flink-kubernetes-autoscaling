@@ -82,16 +82,19 @@ public class ScalingMetricCollectorTest {
     void requestsCacheCurvesOnlyForThePolicyThatUsesThem() throws Exception {
         var id = new JobVertexID();
         var topology = new JobTopology(new VertexInfo(id, Map.of(), 1, 4));
-        var collector = new TestingMetricsCollector<JobID, JobAutoScalerContext<JobID>>(topology) {
-            int requests;
+        var collector =
+                new TestingMetricsCollector<JobID, JobAutoScalerContext<JobID>>(topology) {
+                    int requests;
 
-            @Override
-            protected Map<JobVertexID, MissRateCurve> queryAllMissRateCurves(
-                    JobAutoScalerContext<JobID> ctx, Collection<JobVertexID> vertices, JobTopology observed) {
-                requests++;
-                return Map.of();
-            }
-        };
+                    @Override
+                    protected Map<JobVertexID, MissRateCurve> queryAllMissRateCurves(
+                            JobAutoScalerContext<JobID> ctx,
+                            Collection<JobVertexID> vertices,
+                            JobTopology observed) {
+                        requests++;
+                        return Map.of();
+                    }
+                };
         var store = new InMemoryAutoScalerStateStore<JobID, JobAutoScalerContext<JobID>>();
         var configuration = context.getConfiguration();
         configuration.set(AutoScalerOptions.A4S_ENABLED, false);

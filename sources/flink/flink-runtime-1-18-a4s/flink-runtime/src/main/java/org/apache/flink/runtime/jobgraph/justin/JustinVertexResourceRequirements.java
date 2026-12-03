@@ -114,7 +114,9 @@ public class JustinVertexResourceRequirements implements Serializable {
         return resourceProfile;
     }
 
-    /** The scheduler should allocate a default slot. The numeric profile is the legacy GET value. */
+    /**
+     * The scheduler should allocate a default slot. The numeric profile is the legacy GET value.
+     */
     @JsonProperty(FIELD_NAME_DEFAULT_SLOT)
     @JsonInclude(JsonInclude.Include.NON_DEFAULT)
     public boolean isDefaultSlot() {

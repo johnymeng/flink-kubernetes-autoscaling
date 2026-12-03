@@ -17,9 +17,9 @@
 
 package org.apache.flink.autoscaler.a4s;
 
-import lombok.Getter;
-
 import org.apache.flink.a4s.core.MissRateCurve;
+
+import lombok.Getter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -28,37 +28,31 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 
+/** Per-task cache sizes for a target throughput at different parallelism levels. */
 public class MemoryParallelismCurve {
 
     private static final Logger LOG = LoggerFactory.getLogger(MemoryParallelismCurve.class);
 
     /** Target throughput (records/sec) this curve is generated for. */
-    @Getter
-    private final double targetThroughput;
+    @Getter private final double targetThroughput;
 
     /** Candidate parallelisms and their cache allowance per task in MiB, ordered by parallelism. */
-    @Getter
-    private final List<Point> points;
+    @Getter private final List<Point> points;
 
-    @Getter
-    private final int minParallelism;
+    @Getter private final int minParallelism;
 
-    @Getter
-    private final int maxParallelism;
+    @Getter private final int maxParallelism;
 
     /**
      * Represents a single point on the memory-parallelism curve.
-     * 
-     * x-axis: parallelism
-     * y-axis: memory in MB
+     *
+     * <p>x-axis: parallelism y-axis: memory in MB
      */
     public static class Point implements Comparable<Point> {
-        @Getter
-        private final int parallelism;
-        
+        @Getter private final int parallelism;
+
         /** Cache allowance per task in MiB, before the executor adds base managed memory. */
-        @Getter
-        private final double memoryMB;
+        @Getter private final double memoryMB;
 
         public Point(int parallelism, double memoryMB) {
             this.parallelism = parallelism;
@@ -80,7 +74,7 @@ public class MemoryParallelismCurve {
         this.targetThroughput = targetThroughput;
         this.points = new ArrayList<>(points);
         Collections.sort(this.points);
-        
+
         if (this.points.isEmpty()) {
             this.minParallelism = 1;
             this.maxParallelism = 1;
@@ -91,23 +85,24 @@ public class MemoryParallelismCurve {
     }
 
     /**
-     * @return The memory in MB for the associated parallelism level, or empty if no point exists for the given parallelism
+     * @return The memory in MB for the associated parallelism level, or empty if no point exists
+     *     for the given parallelism
      */
     public Optional<Double> getMemoryMbForParallelism(int parallelism) {
         return points.stream()
-            .filter(point -> point.getParallelism() == parallelism)
-            .map(Point::getMemoryMB)
-            .findFirst();
+                .filter(point -> point.getParallelism() == parallelism)
+                .map(Point::getMemoryMB)
+                .findFirst();
     }
 
     @Override
     public String toString() {
-        return String.format("MPC[target=%.2f, minParallelism=%d, maxParallelism=%d, points=%s]", targetThroughput, minParallelism, maxParallelism, points);
+        return String.format(
+                "MPC[target=%.2f, minParallelism=%d, maxParallelism=%d, points=%s]",
+                targetThroughput, minParallelism, maxParallelism, points);
     }
 
-    /**
-     * Builder for creating MemoryParallelismCurve instances.
-     */
+    /** Builder for creating MemoryParallelismCurve instances. */
     public static class Builder {
         private double targetThroughput;
         private final List<Point> points = new ArrayList<>();
@@ -139,8 +134,14 @@ public class MemoryParallelismCurve {
             int minParallelism,
             int maxParallelism,
             MissRateCurve mrc) {
-        return fromMissRateCurve(targetThroughputPerSec, missLatencySec, hitLatencySec,
-                minParallelism, maxParallelism, 1, mrc);
+        return fromMissRateCurve(
+                targetThroughputPerSec,
+                missLatencySec,
+                hitLatencySec,
+                minParallelism,
+                maxParallelism,
+                1,
+                mrc);
     }
 
     /**
@@ -164,26 +165,43 @@ public class MemoryParallelismCurve {
         double latencyDiff = missLatencySec - hitLatencySec;
 
         if (latencyDiff <= 0) {
-            throw new IllegalArgumentException("missLatencySec (" + missLatencySec + ") should be greater than hitLatencySec (" + hitLatencySec + ")");
+            throw new IllegalArgumentException(
+                    "missLatencySec ("
+                            + missLatencySec
+                            + ") should be greater than hitLatencySec ("
+                            + hitLatencySec
+                            + ")");
         }
 
         for (int parallelism = minParallelism; parallelism <= maxParallelism; parallelism++) {
             // This is the maximum acceptable miss rate. We need a cache size
             // that achieves this miss rate or lower
-            double maximumMissRate = ((parallelism / targetThroughputPerSec) - hitLatencySec) / latencyDiff;
+            double maximumMissRate =
+                    ((parallelism / targetThroughputPerSec) - hitLatencySec) / latencyDiff;
 
-            // It's impossible to achieve the desired throughput with the given parallelism and hit latency
+            // It's impossible to achieve the desired throughput with the given parallelism and hit
+            // latency
             if (maximumMissRate <= 0) {
-                throw new IllegalStateException(String.format("Maximum miss-rate <= 0. parallelism=%d targetThroughput=%f hitLatencySec=%f missLatencySec=%f", parallelism, targetThroughputPerSec, hitLatencySec, missLatencySec));
+                throw new IllegalStateException(
+                        String.format(
+                                "Maximum miss-rate <= 0. parallelism=%d targetThroughput=%f hitLatencySec=%f missLatencySec=%f",
+                                parallelism,
+                                targetThroughputPerSec,
+                                hitLatencySec,
+                                missLatencySec));
             }
 
             // Perhaps any level miss rate is acceptable, so we clamp to 1.0
             if (maximumMissRate > 1.0) {
-                LOG.warn("Parallelism {} has maximum miss rate {}, clamping to 1.0", parallelism, maximumMissRate);
+                LOG.warn(
+                        "Parallelism {} has maximum miss rate {}, clamping to 1.0",
+                        parallelism,
+                        maximumMissRate);
                 maximumMissRate = 1.0;
             }
 
-            double cacheBytesPerTask = mrc.leastMemoryBytesForMissRate(maximumMissRate) / observedParallelism;
+            double cacheBytesPerTask =
+                    mrc.leastMemoryBytesForMissRate(maximumMissRate) / observedParallelism;
             builder.addPoint(parallelism, cacheBytesPerTask / (1024.0 * 1024.0));
         }
         return builder.build();

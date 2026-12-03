@@ -99,7 +99,8 @@ public class ScalingMetricEvaluatorTest {
         assertEquals(Set.of(downstream), evaluated.getMemoryParallelismCurves().keySet());
         assertEquals(
                 1.0,
-                evaluated.getMemoryParallelismCurves()
+                evaluated
+                        .getMemoryParallelismCurves()
                         .get(downstream)
                         .getMemoryMbForParallelism(1)
                         .orElseThrow());

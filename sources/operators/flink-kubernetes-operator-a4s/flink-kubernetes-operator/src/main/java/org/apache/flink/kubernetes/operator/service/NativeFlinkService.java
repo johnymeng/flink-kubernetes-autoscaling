@@ -22,7 +22,12 @@ import org.apache.flink.api.common.JobID;
 import org.apache.flink.api.common.JobStatus;
 import org.apache.flink.autoscaler.ScalingExecutor;
 import org.apache.flink.autoscaler.config.AutoScalerOptions;
-import org.apache.flink.autoscaler.utils.justin.*;
+import org.apache.flink.autoscaler.utils.justin.JustinResourceRequirements;
+import org.apache.flink.autoscaler.utils.justin.JustinResourceRequirementsBody;
+import org.apache.flink.autoscaler.utils.justin.JustinResourceRequirementsHeaders;
+import org.apache.flink.autoscaler.utils.justin.JustinResourceRequirementsUpdateHeaders;
+import org.apache.flink.autoscaler.utils.justin.JustinVertexResourceRequirements;
+import org.apache.flink.autoscaler.utils.justin.ResourceProfileParser;
 import org.apache.flink.client.cli.ApplicationDeployer;
 import org.apache.flink.client.deployment.ClusterClientFactory;
 import org.apache.flink.client.deployment.ClusterClientServiceLoader;
@@ -260,9 +265,12 @@ public class NativeFlinkService extends AbstractFlinkService {
         var newOverrides = deployConfig.get(PipelineOptions.PARALLELISM_OVERRIDES);
         var previousOverrides = observeConfig.get(PipelineOptions.PARALLELISM_OVERRIDES);
         var newRPOverrides = deployConfig.get(KubernetesScalingRealizer.RESOURCE_PROFILE_OVERRIDES);
-        var previousRPOverrides = observeConfig.get(KubernetesScalingRealizer.RESOURCE_PROFILE_OVERRIDES);
-        if (newOverrides.isEmpty() && previousOverrides.isEmpty()
-            && newRPOverrides.isEmpty() && previousRPOverrides.isEmpty()) {
+        var previousRPOverrides =
+                observeConfig.get(KubernetesScalingRealizer.RESOURCE_PROFILE_OVERRIDES);
+        if (newOverrides.isEmpty()
+                && previousOverrides.isEmpty()
+                && newRPOverrides.isEmpty()
+                && previousRPOverrides.isEmpty()) {
             LOG.info("No overrides defined before or after. Cannot scale in-place.");
             return false;
         }
@@ -279,7 +287,8 @@ public class NativeFlinkService extends AbstractFlinkService {
                 LOG.info("Vertex resources requirements already match target, nothing to do...");
             } else {
                 updateJustinResources(client, resource, newRequirements, observeConfig);
-                ScalingExecutor.scalingTriggered(JobID.fromHexString(resource.getStatus().getJobStatus().getJobId()));
+                ScalingExecutor.scalingTriggered(
+                        JobID.fromHexString(resource.getStatus().getJobStatus().getJobId()));
                 eventRecorder.triggerEvent(
                         resource,
                         EventRecorder.Type.Normal,
@@ -401,7 +410,6 @@ public class NativeFlinkService extends AbstractFlinkService {
         return currentRequirements.asJobResourceRequirements().get().getJobVertexParallelisms();
     }
 
-
     private void updateJustinResources(
             RestClusterClient<String> client,
             AbstractFlinkResource<?, ?> resource,
@@ -412,11 +420,12 @@ public class NativeFlinkService extends AbstractFlinkService {
         jobParameters.jobPathParameter.resolve(
                 JobID.fromHexString(resource.getStatus().getJobStatus().getJobId()));
 
-        var requestBody = new JustinResourceRequirementsBody(new JustinResourceRequirements(newReqs));
+        var requestBody =
+                new JustinResourceRequirementsBody(new JustinResourceRequirements(newReqs));
 
-        client.sendRequest(new JustinResourceRequirementsUpdateHeaders(), jobParameters, requestBody)
+        client.sendRequest(
+                        new JustinResourceRequirementsUpdateHeaders(), jobParameters, requestBody)
                 .get(operatorConfig.getFlinkClientTimeout().toSeconds(), TimeUnit.SECONDS);
-
     }
 
     public static ResourceProfile parseResourceProfile(String override) {
@@ -433,15 +442,11 @@ public class NativeFlinkService extends AbstractFlinkService {
                 JobID.fromHexString(resource.getStatus().getJobStatus().getJobId()));
 
         var currentRequirements =
-                client.sendRequest(
-                                headers,
-                                jobParameters,
-                                EmptyRequestBody.getInstance())
+                client.sendRequest(headers, jobParameters, EmptyRequestBody.getInstance())
                         .get(operatorConfig.getFlinkClientTimeout().toSeconds(), TimeUnit.SECONDS);
 
         return currentRequirements.asJustinResourceRequirements().get().getJobVertexParallelisms();
     }
-
 
     /**
      * Shut down JobManagers gracefully by scaling JM deployment to zero. This avoids race

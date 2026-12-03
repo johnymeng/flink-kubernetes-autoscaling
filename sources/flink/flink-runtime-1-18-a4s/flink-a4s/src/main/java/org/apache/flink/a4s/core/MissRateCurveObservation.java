@@ -33,6 +33,7 @@ public class MissRateCurveObservation {
 
     public static final String FIELD_NAME_OBSERVED_PARALLELISM = "observedParallelism";
 
+    /** Indicates whether a usable curve was published and why it may be unavailable. */
     public enum Status {
         AVAILABLE,
         TASK_METRICS_UNAVAILABLE,
@@ -60,7 +61,9 @@ public class MissRateCurveObservation {
     }
 
     protected MissRateCurveObservation(
-            @Nullable Status status, @Nullable MissRateCurve curve, @Nullable Integer observedParallelism) {
+            @Nullable Status status,
+            @Nullable MissRateCurve curve,
+            @Nullable Integer observedParallelism) {
         if (curve != null && !curve.getPoints().isEmpty()) {
             boolean valid = (status == null || status == Status.AVAILABLE) && curve.isUsable();
             this.status = valid ? Status.AVAILABLE : Status.INVALID_RESPONSE;

@@ -199,9 +199,11 @@ public class JustinResourceRequirements implements Serializable {
 
     public ResourceProfile getResourceProfile(JobVertexID jobVertexId) {
         return Optional.ofNullable(vertexResources.get(jobVertexId))
-                .map(vertex -> vertex.isDefaultSlot()
-                        ? ResourceProfile.UNKNOWN
-                        : vertex.getResourceProfile())
+                .map(
+                        vertex ->
+                                vertex.isDefaultSlot()
+                                        ? ResourceProfile.UNKNOWN
+                                        : vertex.getResourceProfile())
                 .orElseThrow(
                         () ->
                                 new IllegalStateException(

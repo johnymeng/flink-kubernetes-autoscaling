@@ -46,8 +46,7 @@ class JustinResourceRequirementsSerializationTest {
                         .build();
 
         store.putJustinResourceRequirements(graph.getJobID(), requirements);
-        JobGraph recoveredGraph =
-                InstantiationUtil.clone(store.recoverJobGraph(graph.getJobID()));
+        JobGraph recoveredGraph = InstantiationUtil.clone(store.recoverJobGraph(graph.getJobID()));
         JustinResourceRequirements recovered =
                 JustinResourceRequirements.readFromJobGraph(recoveredGraph).get();
 

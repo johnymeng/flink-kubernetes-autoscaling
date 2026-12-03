@@ -33,7 +33,6 @@ import org.apache.flink.autoscaler.topology.JobTopology;
 import org.apache.flink.autoscaler.topology.VertexInfo;
 import org.apache.flink.autoscaler.tuning.ConfigChanges;
 import org.apache.flink.autoscaler.utils.justin.JustinVertexResourceRequirements;
-import org.apache.flink.runtime.clusterframework.types.ResourceProfile;
 import org.apache.flink.client.program.rest.RestClusterClient;
 import org.apache.flink.configuration.PipelineOptions;
 import org.apache.flink.configuration.TaskManagerOptions;
@@ -41,6 +40,7 @@ import org.apache.flink.metrics.Gauge;
 import org.apache.flink.metrics.Metric;
 import org.apache.flink.metrics.MetricGroup;
 import org.apache.flink.mock.Whitebox;
+import org.apache.flink.runtime.clusterframework.types.ResourceProfile;
 import org.apache.flink.runtime.jobgraph.JobVertexID;
 import org.apache.flink.runtime.metrics.groups.GenericMetricGroup;
 
@@ -50,14 +50,14 @@ import org.junit.jupiter.api.Test;
 
 import javax.annotation.Nullable;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.ArrayDeque;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
-import java.time.Clock;
-import java.time.ZoneOffset;
-import java.util.ArrayDeque;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -147,8 +147,15 @@ public class JobAutoScalerImplTest {
         var id = new JobVertexID();
         var topology = new JobTopology(new VertexInfo(id, Map.of(), 1, 4));
         var collector = new TestingMetricsCollector<JobID, JobAutoScalerContext<JobID>>(topology);
-        collector.updateMetrics(id, TestMetrics.builder().numRecordsIn(0).numRecordsOut(0)
-                .numRecordsInPerSec(100.).maxBusyTimePerSec(400).pendingRecords(0L).build());
+        collector.updateMetrics(
+                id,
+                TestMetrics.builder()
+                        .numRecordsIn(0)
+                        .numRecordsOut(0)
+                        .numRecordsInPerSec(100.)
+                        .maxBusyTimePerSec(400)
+                        .pendingRecords(0L)
+                        .build());
 
         var parallelism = new JustinVertexResourceRequirements.Parallelism(1, 1);
         var old = ResourceProfile.newBuilder().setManagedMemoryMB(32).build();
@@ -156,15 +163,23 @@ public class JobAutoScalerImplTest {
         var pending = Map.of(id, new JustinVertexResourceRequirements(parallelism, target, old));
         var applied = Map.of(id, new JustinVertexResourceRequirements(parallelism, target, target));
         var snapshots = new ArrayDeque<>(List.of(pending, pending, applied));
-        var executor = new ScalingExecutor<JobID, JobAutoScalerContext<JobID>>(eventCollector, stateStore) {
-            @Override
-            Map<JobVertexID, JustinVertexResourceRequirements> readResourceRequirements(
-                    JobAutoScalerContext<JobID> ctx) {
-                return snapshots.isEmpty() ? applied : snapshots.remove();
-            }
-        };
-        var autoscaler = new JobAutoScalerImpl<>(collector, new ScalingMetricEvaluator(),
-                executor, eventCollector, scalingRealizer, stateStore);
+        var executor =
+                new ScalingExecutor<JobID, JobAutoScalerContext<JobID>>(
+                        eventCollector, stateStore) {
+                    @Override
+                    Map<JobVertexID, JustinVertexResourceRequirements> readResourceRequirements(
+                            JobAutoScalerContext<JobID> ctx) {
+                        return snapshots.isEmpty() ? applied : snapshots.remove();
+                    }
+                };
+        var autoscaler =
+                new JobAutoScalerImpl<>(
+                        collector,
+                        new ScalingMetricEvaluator(),
+                        executor,
+                        eventCollector,
+                        scalingRealizer,
+                        stateStore);
         Instant start = Instant.ofEpochSecond(100);
         collector.setClock(Clock.fixed(start, ZoneOffset.UTC));
         autoscaler.scale(context);
@@ -251,9 +266,11 @@ public class JobAutoScalerImplTest {
                 realizeParallelismOverridesWithExceptionsScalingRealizer =
                         new ScalingRealizer<>() {
                             @Override
-                            public void realizeParallelismOverrides(JobAutoScalerContext<JobID> context, Map<String, String> parallelismOverrides, Map<String, String> justinOverrides) throws Exception {
-
-                            }
+                            public void realizeParallelismOverrides(
+                                    JobAutoScalerContext<JobID> context,
+                                    Map<String, String> parallelismOverrides,
+                                    Map<String, String> justinOverrides)
+                                    throws Exception {}
 
                             @Override
                             public void realizeConfigOverrides(

@@ -15,6 +15,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+
 package org.apache.flink.runtime.rest.handler.job.justin;
 
 import org.apache.flink.api.common.JobID;
@@ -80,7 +81,9 @@ public class JustinResourceRequirementsHandler
     }
 
     private static JustinResourceRequirements requestedFields(
-            JustinResourceRequirements requirements, boolean includeApplied, boolean includeDefault) {
+            JustinResourceRequirements requirements,
+            boolean includeApplied,
+            boolean includeDefault) {
         var projected = new HashMap<JobVertexID, JustinVertexResourceRequirements>();
         requirements
                 .getJobVertexParallelisms()

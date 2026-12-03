@@ -17,7 +17,9 @@
 
 package org.apache.flink.autoscaler;
 
+import org.apache.flink.a4s.core.MissRateCurve;
 import org.apache.flink.annotation.VisibleForTesting;
+import org.apache.flink.autoscaler.a4s.MemoryParallelismCurve;
 import org.apache.flink.autoscaler.config.AutoScalerOptions;
 import org.apache.flink.autoscaler.metrics.CollectedMetricHistory;
 import org.apache.flink.autoscaler.metrics.CollectedMetrics;
@@ -30,8 +32,6 @@ import org.apache.flink.autoscaler.utils.AutoScalerUtils;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.runtime.jobgraph.JobVertexID;
 
-import org.apache.flink.a4s.core.MissRateCurve;
-import org.apache.flink.autoscaler.a4s.MemoryParallelismCurve;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -40,9 +40,7 @@ import javax.annotation.Nullable;
 
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.SortedMap;
@@ -50,7 +48,25 @@ import java.util.SortedMap;
 import static org.apache.flink.autoscaler.config.AutoScalerOptions.BACKLOG_PROCESSING_LAG_THRESHOLD;
 import static org.apache.flink.autoscaler.config.AutoScalerOptions.TARGET_UTILIZATION;
 import static org.apache.flink.autoscaler.config.AutoScalerOptions.TARGET_UTILIZATION_BOUNDARY;
-import static org.apache.flink.autoscaler.metrics.ScalingMetric.*;
+import static org.apache.flink.autoscaler.metrics.ScalingMetric.CATCH_UP_DATA_RATE;
+import static org.apache.flink.autoscaler.metrics.ScalingMetric.GC_PRESSURE;
+import static org.apache.flink.autoscaler.metrics.ScalingMetric.HEAP_MAX_USAGE_RATIO;
+import static org.apache.flink.autoscaler.metrics.ScalingMetric.HEAP_MEMORY_USED;
+import static org.apache.flink.autoscaler.metrics.ScalingMetric.INPUT_RATE;
+import static org.apache.flink.autoscaler.metrics.ScalingMetric.LAG;
+import static org.apache.flink.autoscaler.metrics.ScalingMetric.LOAD;
+import static org.apache.flink.autoscaler.metrics.ScalingMetric.MANAGED_MEMORY_USED;
+import static org.apache.flink.autoscaler.metrics.ScalingMetric.MAX_PARALLELISM;
+import static org.apache.flink.autoscaler.metrics.ScalingMetric.METASPACE_MEMORY_USED;
+import static org.apache.flink.autoscaler.metrics.ScalingMetric.NUM_SOURCE_PARTITIONS;
+import static org.apache.flink.autoscaler.metrics.ScalingMetric.NUM_TASK_SLOTS_USED;
+import static org.apache.flink.autoscaler.metrics.ScalingMetric.OBSERVED_TPR;
+import static org.apache.flink.autoscaler.metrics.ScalingMetric.PARALLELISM;
+import static org.apache.flink.autoscaler.metrics.ScalingMetric.ROCKS_DB_BLOCK_CACHE_HIT_RATE;
+import static org.apache.flink.autoscaler.metrics.ScalingMetric.SCALE_DOWN_RATE_THRESHOLD;
+import static org.apache.flink.autoscaler.metrics.ScalingMetric.SCALE_UP_RATE_THRESHOLD;
+import static org.apache.flink.autoscaler.metrics.ScalingMetric.TARGET_DATA_RATE;
+import static org.apache.flink.autoscaler.metrics.ScalingMetric.TRUE_PROCESSING_RATE;
 
 /** Job scaling evaluator for autoscaler. */
 public class ScalingMetricEvaluator {
@@ -88,7 +104,7 @@ public class ScalingMetricEvaluator {
                             processingBacklog,
                             restartTime));
 
-            // This relies on target data rate first being calculated       
+            // This relies on target data rate first being calculated
             LOG.debug("A4S: Evaluating metrics for vertex {}", vertex);
             MissRateCurve missRateCurve = collectedMissRateCurves.get(vertex);
             if (missRateCurve == null) {
@@ -109,10 +125,7 @@ public class ScalingMetricEvaluator {
         var globalMetrics = evaluateGlobalMetrics(metricsHistory);
 
         return new EvaluatedMetrics(
-                scalingOutput, 
-                globalMetrics, 
-                memoryParallelismCurves, 
-                collectedMissRateCurves);
+                scalingOutput, globalMetrics, memoryParallelismCurves, collectedMissRateCurves);
     }
 
     @VisibleForTesting
@@ -199,9 +212,7 @@ public class ScalingMetricEvaluator {
                     ROCKS_DB_BLOCK_CACHE_HIT_RATE,
                     new EvaluatedScalingMetric(
                             latestVertexMetrics.get(ROCKS_DB_BLOCK_CACHE_HIT_RATE),
-                            getAverage(ROCKS_DB_BLOCK_CACHE_HIT_RATE, vertex, metricsHistory)
-                    )
-            );
+                            getAverage(ROCKS_DB_BLOCK_CACHE_HIT_RATE, vertex, metricsHistory)));
         }
 
         computeProcessingRateThresholds(evaluatedMetrics, conf, processingBacklog, restartTime);

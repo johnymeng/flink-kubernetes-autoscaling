@@ -176,7 +176,8 @@ class NativeRescaleSlotReuseTest {
         assertThat(offerSlots(additional)).containsExactly(additional);
         drainImmediateTasks();
         assertThat(deployed)
-                .containsExactlyInAnyOrder(originalSlot.getAllocationId(), additional.getAllocationId());
+                .containsExactlyInAnyOrder(
+                        originalSlot.getAllocationId(), additional.getAllocationId());
     }
 
     @Test
@@ -197,7 +198,9 @@ class NativeRescaleSlotReuseTest {
         assertThat(offerSlots(third)).containsExactly(third);
         drainImmediateTasks();
         assertThat(deployed)
-                .containsExactlyInAnyOrder(originalSlot.getAllocationId(), second.getAllocationId(),
+                .containsExactlyInAnyOrder(
+                        originalSlot.getAllocationId(),
+                        second.getAllocationId(),
                         third.getAllocationId());
         assertThat(released).isEmpty();
     }

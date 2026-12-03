@@ -17,6 +17,7 @@
 
 package org.apache.flink.autoscaler;
 
+import org.apache.flink.a4s.core.MissRateCurve;
 import org.apache.flink.annotation.VisibleForTesting;
 import org.apache.flink.api.common.JobID;
 import org.apache.flink.api.common.JobStatus;
@@ -28,7 +29,6 @@ import org.apache.flink.autoscaler.metrics.FlinkMetric;
 import org.apache.flink.autoscaler.metrics.MetricNotFoundException;
 import org.apache.flink.autoscaler.metrics.ScalingMetric;
 import org.apache.flink.autoscaler.metrics.ScalingMetrics;
-import org.apache.flink.a4s.core.MissRateCurve;
 import org.apache.flink.autoscaler.state.AutoScalerStateStore;
 import org.apache.flink.autoscaler.topology.IOMetrics;
 import org.apache.flink.autoscaler.topology.JobTopology;
@@ -136,9 +136,10 @@ public abstract class ScalingMetricCollector<KEY, Context extends JobAutoScalerC
         var filteredVertexMetricNames = queryFilteredMetricNames(ctx, topology, isStabilizing);
 
         // Aggregated job vertex metrics collected from Flink based on the filtered metric names
-        var collectedVertexMetrics = queryAllAggregatedMetrics(ctx, filteredVertexMetricNames);        
+        var collectedVertexMetrics = queryAllAggregatedMetrics(ctx, filteredVertexMetricNames);
         var collectedMissRateCurves =
-                conf.get(AutoScalerOptions.JUSTIN_ENABLED) && conf.get(AutoScalerOptions.A4S_ENABLED)
+                conf.get(AutoScalerOptions.JUSTIN_ENABLED)
+                                && conf.get(AutoScalerOptions.A4S_ENABLED)
                         ? queryAllMissRateCurves(ctx, filteredVertexMetricNames.keySet(), topology)
                         : Collections.<JobVertexID, MissRateCurve>emptyMap();
 
@@ -164,7 +165,8 @@ public abstract class ScalingMetricCollector<KEY, Context extends JobAutoScalerC
                 now,
                 hasCurves
                         ? new CollectedMetrics(
-                                scalingMetrics.getVertexMetrics(), scalingMetrics.getGlobalMetrics())
+                                scalingMetrics.getVertexMetrics(),
+                                scalingMetrics.getGlobalMetrics())
                         : scalingMetrics);
 
         if (isStabilizing) {
@@ -373,13 +375,15 @@ public abstract class ScalingMetricCollector<KEY, Context extends JobAutoScalerC
                                     metricHistory,
                                     conf.get(
                                             AutoScalerOptions
-
                                                     .OBSERVED_TRUE_PROCESSING_RATE_MIN_OBSERVATIONS)));
 
-                    if (vertexFlinkMetrics.keySet().stream().anyMatch(flinkMetric -> flinkMetric.toString().contains("ROCKS_DB"))) {
+                    if (vertexFlinkMetrics.keySet().stream()
+                            .anyMatch(flinkMetric -> flinkMetric.toString().contains("ROCKS_DB"))) {
                         LOG.debug("Vertex {} is stateful. Collecting metrics", jobVertexID);
-                        ScalingMetrics.computeCacheRateMetrics(vertexFlinkMetrics, vertexScalingMetrics);
-                        ScalingMetrics.computeStateLatencyMetrics(vertexFlinkMetrics, vertexScalingMetrics, conf);
+                        ScalingMetrics.computeCacheRateMetrics(
+                                vertexFlinkMetrics, vertexScalingMetrics);
+                        ScalingMetrics.computeStateLatencyMetrics(
+                                vertexFlinkMetrics, vertexScalingMetrics, conf);
                     }
 
                     vertexScalingMetrics

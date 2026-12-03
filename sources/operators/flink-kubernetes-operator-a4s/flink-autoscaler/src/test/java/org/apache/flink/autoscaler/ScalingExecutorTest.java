@@ -139,7 +139,8 @@ public class ScalingExecutorTest {
     @CsvSource({"true, true", "false, true", "false, false"})
     void handlesMissingCurveOnThroughputRescale(
             boolean scaleStateful, boolean statefulProfileAvailable) throws Exception {
-        checkAppliedProfilesOnRescale(scaleStateful, statefulProfileAvailable, true, 0.0, false, false);
+        checkAppliedProfilesOnRescale(
+                scaleStateful, statefulProfileAvailable, true, 0.0, false, false);
     }
 
     @ParameterizedTest
@@ -162,7 +163,12 @@ public class ScalingExecutorTest {
             boolean defaultSourceSlot)
             throws Exception {
         checkAppliedProfilesOnRescale(
-                scaleStateful, statefulProfileAvailable, false, cacheHitRate, defaultSourceSlot, false);
+                scaleStateful,
+                statefulProfileAvailable,
+                false,
+                cacheHitRate,
+                defaultSourceSlot,
+                false);
     }
 
     @Test
@@ -241,8 +247,10 @@ public class ScalingExecutorTest {
         var metrics =
                 new EvaluatedMetrics(
                         Map.of(
-                                source, evaluated(1, scaleStateful ? 60 : 110, 100),
-                                stateful, statefulMetrics),
+                                source,
+                                evaluated(1, scaleStateful ? 60 : 110, 100),
+                                stateful,
+                                statefulMetrics),
                         globalMetrics,
                         Map.of());
 
@@ -836,8 +844,7 @@ public class ScalingExecutorTest {
         context.getConfiguration()
                 .set(AutoScalerOptions.MEMORY_TUNING_ENABLED, memoryTuningEnabled);
         // Allow the 32-task plan assumed by the memory expectations below.
-        context.getConfiguration()
-                .set(AutoScalerOptions.VERTEX_MAX_PARALLELISM, MAX_PARALLELISM);
+        context.getConfiguration().set(AutoScalerOptions.VERTEX_MAX_PARALLELISM, MAX_PARALLELISM);
         context.getConfiguration().set(TaskManagerOptions.NUM_TASK_SLOTS, 5);
         context.getConfiguration()
                 .set(TaskManagerOptions.TOTAL_PROCESS_MEMORY, MemorySize.parse("30 gb"));

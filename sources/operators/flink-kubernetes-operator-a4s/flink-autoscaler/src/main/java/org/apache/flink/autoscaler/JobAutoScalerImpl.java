@@ -186,9 +186,13 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
         if (parallelismOverrides.isEmpty() && resourceProfileOverrides.isEmpty()) {
             return;
         }
-        LOG.debug("Applying parallelism overrides: {}, {}", parallelismOverrides, resourceProfileOverrides);
+        LOG.debug(
+                "Applying parallelism overrides: {}, {}",
+                parallelismOverrides,
+                resourceProfileOverrides);
 
-        scalingRealizer.realizeParallelismOverrides(ctx, parallelismOverrides, resourceProfileOverrides);
+        scalingRealizer.realizeParallelismOverrides(
+                ctx, parallelismOverrides, resourceProfileOverrides);
     }
 
     @VisibleForTesting
@@ -206,8 +210,10 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
             throws Exception {
 
         var conf = ctx.getConfiguration();
-        boolean checkLayout = conf.get(JUSTIN_ENABLED) && conf.get(AutoScalerOptions.A4S_ENABLED)
-                && conf.get(AutoScalerOptions.SCALING_ENABLED);
+        boolean checkLayout =
+                conf.get(JUSTIN_ENABLED)
+                        && conf.get(AutoScalerOptions.A4S_ENABLED)
+                        && conf.get(AutoScalerOptions.SCALING_ENABLED);
         var initialLayout = checkLayout ? scalingExecutor.readResourceRequirements(ctx) : null;
         var collectedMetrics = metricsCollector.updateMetrics(ctx, stateStore);
         var jobTopology = collectedMetrics.getJobTopology();
@@ -286,9 +292,13 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
         // Requirements equality compares the requested bounds and profile only. A pending
         // memory-only resize can take effect without changing either, or the task count.
         return before.equals(after)
-                && before.entrySet().stream().allMatch(entry -> Objects.equals(
-                        entry.getValue().getAppliedResourceProfile(),
-                        after.get(entry.getKey()).getAppliedResourceProfile()));
+                && before.entrySet().stream()
+                        .allMatch(
+                                entry ->
+                                        Objects.equals(
+                                                entry.getValue().getAppliedResourceProfile(),
+                                                after.get(entry.getKey())
+                                                        .getAppliedResourceProfile()));
     }
 
     private void onError(Context ctx, AutoscalerFlinkMetrics autoscalerMetrics, Throwable e) {

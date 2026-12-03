@@ -434,16 +434,14 @@ public class AutoScalerOptions {
                     .doubleType()
                     .defaultValue(5e-6)
                     .withFallbackKeys(oldOperatorConfigKey("a4s.hit-latency-sec"))
-                    .withDescription(
-                            "Latency (in sec) for a cache hit operation.");
-                   
+                    .withDescription("Latency (in sec) for a cache hit operation.");
+
     public static final ConfigOption<Double> A4S_MISS_LATENCY_SEC =
             autoScalerConfig("a4s.miss-latency-sec")
                     .doubleType()
                     .defaultValue(5e-6 * 1000)
                     .withFallbackKeys(oldOperatorConfigKey("a4s.miss-latency-sec"))
-                    .withDescription(
-                            "Latency (in sec) for a cache miss operation.");
+                    .withDescription("Latency (in sec) for a cache miss operation.");
 
     public static final ConfigOption<Boolean> A4S_MANAGED_MEMORY_OVERRIDE_ENABLED =
             autoScalerConfig("a4s.managed-memory-override.enabled")
@@ -466,6 +464,5 @@ public class AutoScalerOptions {
                     .doubleType()
                     .defaultValue(0.0)
                     .withFallbackKeys(oldOperatorConfigKey("a4s.memory-base.mb"))
-                    .withDescription(
-                            "Base memory in MB used per operator for a4s.");
+                    .withDescription("Base memory in MB used per operator for a4s.");
 }

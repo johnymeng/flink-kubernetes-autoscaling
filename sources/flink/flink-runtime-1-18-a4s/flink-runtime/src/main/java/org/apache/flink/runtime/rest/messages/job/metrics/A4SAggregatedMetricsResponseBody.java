@@ -35,7 +35,8 @@ public class A4SAggregatedMetricsResponseBody extends MissRateCurveObservation
         this(null, scaledMrc);
     }
 
-    public A4SAggregatedMetricsResponseBody(@Nullable Status status, @Nullable MissRateCurve scaledMrc) {
+    public A4SAggregatedMetricsResponseBody(
+            @Nullable Status status, @Nullable MissRateCurve scaledMrc) {
         this(status, scaledMrc, null);
     }
 
