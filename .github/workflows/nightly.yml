@@ -1,0 +1,64 @@
+name: A4S Nightly
+
+on:
+  schedule:
+    - cron: '23 7 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: a4s-nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  sanitizers:
+    if: github.ref == 'refs/heads/main'
+    name: Native ${{ matrix.mode }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 140
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [asan-ubsan, tsan]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: scripts/ci/test-native.sh "$SANITIZER" "$RUNNER_TEMP/native"
+        env:
+          SANITIZER: ${{ matrix.mode }}
+          TSAN_OPTIONS: halt_on_error=1
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: native-${{ matrix.mode }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native/
+
+  coverage-and-recovery:
+    if: github.ref == 'refs/heads/main'
+    name: Expanded Java and recovery tests, Python coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-a4s-ci
+        with:
+          java: 'true'
+      - run: scripts/ci/test-tooling.sh --coverage
+      - run: scripts/ci/test-native.sh default "$RUNNER_TEMP/native"
+      - run: scripts/ci/test-java.sh "$RUNNER_TEMP/native" nightly
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: a4s-nightly-reports-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/a4s-python-coverage.xml
+            ${{ runner.temp }}/native/a4s-java-coverage.xml
+            ${{ runner.temp }}/native/*-dependencies.txt
+            sources/flink/flink-runtime-1-18-a4s/**/target/surefire-reports/TEST-*.xml
+            sources/operators/flink-kubernetes-operator-a4s/**/target/surefire-reports/TEST-*.xml
+            sources/operators/flink-kubernetes-operator-a4s/**/target/failsafe-reports/TEST-*.xml

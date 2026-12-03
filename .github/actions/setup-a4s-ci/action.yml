@@ -1,0 +1,49 @@
+name: Set up A4S CI tools
+description: Install versioned Python, Java, and standalone CI tools
+inputs:
+  lint:
+    default: 'false'
+    description: Install actionlint, ShellCheck, and Hadolint
+  java:
+    default: 'false'
+    description: Install Java 11 and Maven 3.8.8
+  cluster:
+    default: 'false'
+    description: Install Helm, kubeconform, kubectl, and kind
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+      with:
+        python-version: '3.12'
+    - run: python3 -m pip install -r scripts/ci/requirements.txt
+      shell: bash
+    - if: inputs.java == 'true'
+      uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
+      with:
+        distribution: temurin
+        java-version: '11'
+    - if: inputs.java == 'true'
+      shell: bash
+      run: |
+        if [[ "$(dpkg-query -W -f='${db:Status-Status}' libsnappy1v5 2>/dev/null || true)" != installed ]]; then
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libsnappy1v5
+        fi
+    - shell: bash
+      env:
+        LINT_TOOLS: ${{ inputs.lint }}
+        BUILD_TOOLS: ${{ inputs.java }}
+        CLUSTER_TOOLS: ${{ inputs.cluster }}
+      run: |
+        bin="$RUNNER_TEMP/a4s-toolchain"
+        if [[ "$LINT_TOOLS" == true ]]; then
+          scripts/ci/install-tools.sh "$bin" lint
+        fi
+        if [[ "$BUILD_TOOLS" == true ]]; then
+          scripts/ci/install-tools.sh "$bin" build
+        fi
+        if [[ "$CLUSTER_TOOLS" == true ]]; then
+          scripts/ci/install-tools.sh "$bin" cluster
+        fi
+        echo "$bin" >> "$GITHUB_PATH"

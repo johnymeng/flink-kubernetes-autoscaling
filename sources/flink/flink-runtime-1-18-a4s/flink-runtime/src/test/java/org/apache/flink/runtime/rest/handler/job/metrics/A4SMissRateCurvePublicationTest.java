@@ -23,9 +23,7 @@ import org.apache.flink.a4s.core.MissRateCurveObservation.Status;
 import org.apache.flink.a4s.core.StackDistanceHistogram;
 import org.apache.flink.api.common.JobID;
 import org.apache.flink.api.common.time.Time;
-import org.apache.flink.runtime.executiongraph.ArchivedExecutionGraph;
 import org.apache.flink.runtime.jobgraph.JobVertexID;
-import org.apache.flink.runtime.webmonitor.RestfulGateway;
 import org.apache.flink.runtime.metrics.dump.MetricDump;
 import org.apache.flink.runtime.metrics.dump.QueryScopeInfo;
 import org.apache.flink.runtime.rest.handler.HandlerRequest;
@@ -36,19 +34,20 @@ import org.apache.flink.runtime.rest.messages.JobIDPathParameter;
 import org.apache.flink.runtime.rest.messages.JobVertexIdPathParameter;
 import org.apache.flink.runtime.rest.messages.job.metrics.A4SAggregatedMetricsResponseBody;
 import org.apache.flink.runtime.rest.util.RestMapperUtils;
+import org.apache.flink.runtime.webmonitor.RestfulGateway;
+
+import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.databind.JsonNode;
+import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.databind.ObjectMapper;
 
 import org.junit.jupiter.api.Test;
 
 import java.util.Collections;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
 
 /** Verifies that the producer publishes a curve only when there is measured support. */
 class A4SMissRateCurvePublicationTest {
@@ -81,7 +80,7 @@ class A4SMissRateCurvePublicationTest {
 
     @Test
     void missingSourceAndColdJoinAreAbsentUntilMeasurementsArrive() throws Exception {
-        var mapper = RestMapperUtils.getStrictObjectMapper();
+        ObjectMapper mapper = RestMapperUtils.getStrictObjectMapper();
         assertUnavailable(source, "TASK_METRICS_UNAVAILABLE");
         addGauge(source, 0, "other-metric", "1");
         assertUnavailable(source, "HISTOGRAM_UNAVAILABLE");
@@ -104,8 +103,11 @@ class A4SMissRateCurvePublicationTest {
         assertEquals(4096L, warm.getPoints().get(0).getCacheSizeBytes());
         assertEquals(0.625, warm.getPoints().get(0).getMissRate(), 1.0e-9);
         assertFalse(response(source).getCurve().isPresent());
-        assertEquals("AVAILABLE",
-                mapper.readTree(mapper.writeValueAsString(response(join))).path("mrcStatus").asText());
+        assertEquals(
+                "AVAILABLE",
+                mapper.readTree(mapper.writeValueAsString(response(join)))
+                        .path("mrcStatus")
+                        .asText());
     }
 
     @Test
@@ -125,7 +127,10 @@ class A4SMissRateCurvePublicationTest {
         addGauge(join, 0, "stack-distance-histogram", overflowing);
         assertUnavailable(join, "INVALID_HISTOGRAM");
 
-        addGauge(join, 0, "stack-distance-histogram",
+        addGauge(
+                join,
+                0,
+                "stack-distance-histogram",
                 new StackDistanceHistogram(new long[] {3, 1}, 4, 1, Long.MAX_VALUE, 4096L)
                         .toMetricString());
         assertUnavailable(join, "INVALID_HISTOGRAM");
@@ -142,7 +147,7 @@ class A4SMissRateCurvePublicationTest {
                 "TumblingEventTimeWindows.rocksdb_stack-distance-histogram",
                 new StackDistanceHistogram(new long[] {3, 1}, 4, 1, 1L, 4096L).toMetricString());
 
-        var observation = response(join);
+        A4SAggregatedMetricsResponseBody observation = response(join);
         assertEquals(Status.AVAILABLE, observation.getMrcStatus());
         assertEquals(2, observation.getCurve().orElseThrow().getPoints().size());
     }
@@ -171,9 +176,9 @@ class A4SMissRateCurvePublicationTest {
                 1,
                 "stack-distance-histogram",
                 new StackDistanceHistogram(new long[0], 2, 1, 1L, 4096L).toMetricString());
-        var observation = response(join);
+        A4SAggregatedMetricsResponseBody observation = response(join);
         assertEquals(Integer.valueOf(2), observation.getObservedParallelism());
-        var curve = observation.getCurve().orElseThrow();
+        MissRateCurve curve = observation.getCurve().orElseThrow();
         assertEquals(8192L, curve.getPoints().get(0).getCacheSizeBytes());
         assertEquals(0.7, curve.getPoints().get(0).getMissRate(), 1.0e-9);
     }
@@ -181,37 +186,42 @@ class A4SMissRateCurvePublicationTest {
     @Test
     void rejectsAmbiguousSubtaskHistograms() throws Exception {
         addHistogram(join, new long[] {3, 1}, 4);
-        addGauge(join, 0, "another-backend.rocksdb_stack-distance-histogram",
-                new StackDistanceHistogram(new long[] {3, 1}, 4, 1, 1L, 4096L)
-                        .toMetricString());
+        addGauge(
+                join,
+                0,
+                "another-backend.rocksdb_stack-distance-histogram",
+                new StackDistanceHistogram(new long[] {3, 1}, 4, 1, 1L, 4096L).toMetricString());
         assertUnavailable(join, "INVALID_HISTOGRAM");
     }
 
     private void assertUnavailable(JobVertexID vertex, String status) throws Exception {
-        var mapper = RestMapperUtils.getStrictObjectMapper();
-        var json = mapper.readTree(mapper.writeValueAsString(response(vertex)));
+        ObjectMapper mapper = RestMapperUtils.getStrictObjectMapper();
+        JsonNode json = mapper.readTree(mapper.writeValueAsString(response(vertex)));
         assertEquals(status, json.path("mrcStatus").asText());
         assertFalse(json.has("scaledMrc"), "Do not publish a null or empty curve");
     }
 
     private void addHistogram(JobVertexID vertex, long[] counts, long completeMisses) {
-        addGauge(vertex, 0, "stack-distance-histogram",
-                new StackDistanceHistogram(counts, completeMisses, 1, 1L, 4096L)
-                        .toMetricString());
+        addGauge(
+                vertex,
+                0,
+                "stack-distance-histogram",
+                new StackDistanceHistogram(counts, completeMisses, 1, 1L, 4096L).toMetricString());
     }
 
     private void addGauge(JobVertexID vertex, int subtask, String metricName, String value) {
-        store.add(new MetricDump.GaugeDump(
-                new QueryScopeInfo.TaskQueryScopeInfo(job.toString(), vertex.toString(), subtask, 0, ""),
-                metricName, value));
+        store.add(
+                new MetricDump.GaugeDump(
+                        new QueryScopeInfo.TaskQueryScopeInfo(
+                                job.toString(), vertex.toString(), subtask, 0, ""),
+                        metricName,
+                        value));
     }
 
     private A4SAggregatedMetricsResponseBody response(JobVertexID vertex) throws Exception {
-        var current = A4SAggregatingVertexMetricsHandlerTest.runningVertex(new int[parallelism]);
-        var graph = mock(ArchivedExecutionGraph.class);
-        when(graph.getJobVertex(vertex)).thenReturn(current);
-        var gateway = mock(RestfulGateway.class);
-        when(gateway.requestJob(job, Time.seconds(1))).thenReturn(CompletableFuture.completedFuture(graph));
+        RestfulGateway gateway =
+                A4SAggregatingVertexMetricsHandlerTest.gatewayWithRunningTasks(
+                        job, vertex, new int[parallelism]);
         Map<String, String> path = new HashMap<>();
         path.put(JobIDPathParameter.KEY, job.toString());
         path.put(JobVertexIdPathParameter.KEY, vertex.toString());
@@ -220,7 +230,9 @@ class A4SMissRateCurvePublicationTest {
                                 EmptyRequestBody.getInstance(),
                                 handler.getMessageHeaders().getUnresolvedMessageParameters(),
                                 path,
-                                Map.of("get", List.of("scaledMrc,observedParallelism")),
+                                Collections.singletonMap(
+                                        "get",
+                                        Collections.singletonList("scaledMrc,observedParallelism")),
                                 Collections.emptyList()),
                         gateway)
                 .get();

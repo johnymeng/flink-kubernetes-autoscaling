@@ -24,11 +24,15 @@ import org.apache.flink.a4s.core.StackDistanceHistogram;
 import org.apache.flink.api.common.JobID;
 import org.apache.flink.api.common.time.Time;
 import org.apache.flink.configuration.MetricOptions;
+import org.apache.flink.runtime.clusterframework.types.ResourceProfile;
 import org.apache.flink.runtime.execution.ExecutionState;
 import org.apache.flink.runtime.executiongraph.ArchivedExecution;
 import org.apache.flink.runtime.executiongraph.ArchivedExecutionGraph;
 import org.apache.flink.runtime.executiongraph.ArchivedExecutionJobVertex;
 import org.apache.flink.runtime.executiongraph.ArchivedExecutionVertex;
+import org.apache.flink.runtime.executiongraph.ExecutionAttemptID;
+import org.apache.flink.runtime.executiongraph.ExecutionGraphID;
+import org.apache.flink.runtime.executiongraph.ExecutionHistory;
 import org.apache.flink.runtime.jobgraph.JobVertexID;
 import org.apache.flink.runtime.metrics.dump.MetricDump;
 import org.apache.flink.runtime.metrics.dump.QueryScopeInfo;
@@ -36,21 +40,21 @@ import org.apache.flink.runtime.rest.handler.HandlerRequest;
 import org.apache.flink.runtime.rest.handler.legacy.metrics.MetricFetcher;
 import org.apache.flink.runtime.rest.handler.legacy.metrics.MetricFetcherImpl;
 import org.apache.flink.runtime.rest.handler.legacy.metrics.MetricStore;
+import org.apache.flink.runtime.rest.handler.legacy.utils.ArchivedExecutionGraphBuilder;
 import org.apache.flink.runtime.rest.messages.EmptyRequestBody;
 import org.apache.flink.runtime.rest.messages.JobIDPathParameter;
 import org.apache.flink.runtime.rest.messages.JobVertexIdPathParameter;
 import org.apache.flink.runtime.rest.messages.job.metrics.A4SAggregatedMetricsResponseBody;
+import org.apache.flink.runtime.scheduler.strategy.ExecutionVertexID;
 import org.apache.flink.runtime.webmonitor.RestfulGateway;
+import org.apache.flink.runtime.webmonitor.TestingRestfulGateway;
 import org.apache.flink.runtime.webmonitor.retriever.GatewayRetriever;
 import org.apache.flink.testutils.TestingUtils;
 import org.apache.flink.util.TestLogger;
 import org.apache.flink.util.concurrent.Executors;
 
-import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
-import org.mockito.Mock;
-import org.mockito.MockitoAnnotations;
 
 import java.util.Collections;
 import java.util.HashMap;
@@ -63,36 +67,26 @@ import static org.hamcrest.Matchers.closeTo;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
 import static org.junit.Assert.assertFalse;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
+import static org.junit.Assert.assertNull;
 
 /** Tests for {@link A4SAggregatingVertexMetricsHandler}. */
 public class A4SAggregatingVertexMetricsHandlerTest extends TestLogger {
 
     private static final Time TIMEOUT = Time.milliseconds(50L);
 
-    @Mock private RestfulGateway restfulGateway;
+    private RestfulGateway restfulGateway;
 
     private JobID jobId;
     private JobVertexID jobVertexId;
     private MetricFetcher metricFetcher;
     private MetricStore metricStore;
     private A4SAggregatingVertexMetricsHandler handler;
-    private AutoCloseable mocks;
-    private ArchivedExecutionGraph graph;
 
     @Before
     public void setUp() {
-        mocks = MockitoAnnotations.openMocks(this);
-
         jobId = JobID.generate();
         jobVertexId = new JobVertexID();
-        graph = mock(ArchivedExecutionGraph.class);
-        when(restfulGateway.requestJob(jobId, TIMEOUT))
-                .thenReturn(CompletableFuture.completedFuture(graph));
-        ArchivedExecutionJobVertex single = runningVertex(0);
-        when(graph.getJobVertex(any())).thenReturn(single);
+        restfulGateway = gatewayWithRunningTasks(jobId, jobVertexId, 0);
         metricFetcher =
                 new MetricFetcherImpl<>(
                         () -> null,
@@ -119,13 +113,6 @@ public class A4SAggregatingVertexMetricsHandlerTest extends TestLogger {
                         metricFetcher);
     }
 
-    @After
-    public void tearDown() throws Exception {
-        if (mocks != null) {
-            mocks.close();
-        }
-    }
-
     private HandlerRequest<EmptyRequestBody> createRequest(String jobId, String jobVertexId)
             throws Exception {
         Map<String, String> pathParameters = new HashMap<>();
@@ -142,13 +129,26 @@ public class A4SAggregatingVertexMetricsHandlerTest extends TestLogger {
 
     @Test
     public void testShardsRequiresTheCurrentAttemptAndClipsFinalCacheSize() throws Exception {
-        ArchivedExecutionJobVertex current = runningVertex(1);
-        when(graph.getJobVertex(jobVertexId)).thenReturn(current);
+        restfulGateway = gatewayWithRunningTasks(jobId, jobVertexId, 1);
 
         String histogram =
                 StackDistanceHistogram.fromShardsMrcArray(
-                                new long[] {Double.doubleToRawLongBits(1.0), 7, 3, 8,
-                                    4, 4, 0, 0, 0, 0, 1, 0, 1, 2})
+                                new long[] {
+                                    Double.doubleToRawLongBits(1.0),
+                                    7,
+                                    3,
+                                    8,
+                                    4,
+                                    4,
+                                    0,
+                                    0,
+                                    0,
+                                    0,
+                                    1,
+                                    0,
+                                    1,
+                                    2
+                                })
                         .toMetricString();
         putHistogram(0, 0, histogram);
         HandlerRequest<EmptyRequestBody> request =
@@ -167,44 +167,92 @@ public class A4SAggregatingVertexMetricsHandlerTest extends TestLogger {
         assertThat(points.get(2).getMissRate(), closeTo(0.5, 1e-9));
     }
 
-    static ArchivedExecutionJobVertex runningVertex(int... attempts) {
-        ArchivedExecutionJobVertex vertex = mock(ArchivedExecutionJobVertex.class);
-        ArchivedExecutionVertex[] tasks = new ArchivedExecutionVertex[attempts.length];
-        for (int i = 0; i < attempts.length; i++) {
-            ArchivedExecutionVertex task = mock(ArchivedExecutionVertex.class);
-            ArchivedExecution attempt = mock(ArchivedExecution.class);
-            when(task.getParallelSubtaskIndex()).thenReturn(i);
-            when(task.getExecutionState()).thenReturn(ExecutionState.RUNNING);
-            when(task.getCurrentExecutionAttempt()).thenReturn(attempt);
-            when(task.getCurrentExecutions()).thenReturn(List.of(attempt));
-            when(attempt.getAttemptNumber()).thenReturn(attempts[i]);
-            tasks[i] = task;
+    static RestfulGateway gatewayWithRunningTasks(
+            JobID jobId, JobVertexID vertexId, int... currentAttempts) {
+        return gatewayWithRunningTasks(jobId, Collections.singletonMap(vertexId, currentAttempts));
+    }
+
+    private static RestfulGateway gatewayWithRunningTasks(
+            JobID jobId, Map<JobVertexID, int[]> attemptsByVertex) {
+        ExecutionGraphID graphId = new ExecutionGraphID();
+        Map<JobVertexID, ArchivedExecutionJobVertex> vertices = new HashMap<>();
+        attemptsByVertex.forEach(
+                (vertexId, attempts) ->
+                        vertices.put(vertexId, runningVertex(graphId, vertexId, attempts)));
+        ArchivedExecutionGraph graph =
+                new ArchivedExecutionGraphBuilder().setJobID(jobId).setTasks(vertices).build();
+        return new TestingRestfulGateway.Builder()
+                .setRequestJobFunction(
+                        requestedJobId -> {
+                            assertThat(requestedJobId, equalTo(jobId));
+                            return CompletableFuture.completedFuture(graph);
+                        })
+                .build();
+    }
+
+    private static ArchivedExecutionJobVertex runningVertex(
+            ExecutionGraphID graphId, JobVertexID vertexId, int[] currentAttempts) {
+        ArchivedExecutionVertex[] tasks = new ArchivedExecutionVertex[currentAttempts.length];
+        for (int subtask = 0; subtask < tasks.length; subtask++) {
+            ExecutionAttemptID attemptId =
+                    new ExecutionAttemptID(
+                            graphId,
+                            new ExecutionVertexID(vertexId, subtask),
+                            currentAttempts[subtask]);
+            long[] timestamps = new long[ExecutionState.values().length];
+            ArchivedExecution attempt =
+                    new ArchivedExecution(
+                            null,
+                            null,
+                            attemptId,
+                            ExecutionState.RUNNING,
+                            null,
+                            null,
+                            null,
+                            timestamps,
+                            timestamps);
+            tasks[subtask] =
+                    new ArchivedExecutionVertex(
+                            subtask, vertexId.toString(), attempt, new ExecutionHistory(1));
         }
-        when(vertex.getTaskVertices()).thenReturn(tasks);
-        when(vertex.getParallelism()).thenReturn(tasks.length);
-        return vertex;
+        return new ArchivedExecutionJobVertex(
+                tasks,
+                vertexId,
+                vertexId.toString(),
+                tasks.length,
+                tasks.length,
+                ResourceProfile.UNKNOWN,
+                null);
     }
 
     @Test
     public void quickMrcWaitsForEveryCurrentAttempt() throws Exception {
-        ArchivedExecutionJobVertex current = runningVertex(1, 1);
-        when(graph.getJobVertex(jobVertexId)).thenReturn(current);
-        var request = createRequest(jobId.toString(), jobVertexId.toString());
+        restfulGateway = gatewayWithRunningTasks(jobId, jobVertexId, 1, 1);
+        HandlerRequest<EmptyRequestBody> request =
+                createRequest(jobId.toString(), jobVertexId.toString());
         String raw = new StackDistanceHistogram(new long[] {1}, 0, 1, 1, 4096).toMetricString();
         putHistogram(0, 0, "invalid old value");
         putHistogram(0, 1, raw);
-        assertThat(handler.handleRequest(request, restfulGateway).get().getMrcStatus(),
+        assertThat(
+                handler.handleRequest(request, restfulGateway).get().getMrcStatus(),
                 equalTo(Status.INCOMPLETE_HISTOGRAMS));
         putHistogram(1, 0, raw);
-        assertThat(handler.handleRequest(request, restfulGateway).get().getMrcStatus(),
+        assertThat(
+                handler.handleRequest(request, restfulGateway).get().getMrcStatus(),
                 equalTo(Status.INCOMPLETE_HISTOGRAMS));
         putHistogram(1, 1, raw);
-        var response = handler.handleRequest(request, restfulGateway).get();
-        assertThat(response.getCurve().orElseThrow().getPoints().get(0).getCacheSizeBytes(), equalTo(8192L));
+        A4SAggregatedMetricsResponseBody response =
+                handler.handleRequest(request, restfulGateway).get();
+        assertThat(response.getMrcStatus(), equalTo(Status.AVAILABLE));
+        assertThat(
+                response.getCurve().orElseThrow().getPoints().get(0).getCacheSizeBytes(),
+                equalTo(8192L));
         // Legacy strict REST clients must continue to receive their original response shape.
-        org.junit.Assert.assertNull(response.getObservedParallelism());
-        putHistogram(1, 1, new StackDistanceHistogram(new long[] {1}, 0, 2, 1, 4096).toMetricString());
-        assertThat(handler.handleRequest(request, restfulGateway).get().getMrcStatus(),
+        assertNull(response.getObservedParallelism());
+        putHistogram(
+                1, 1, new StackDistanceHistogram(new long[] {1}, 0, 2, 1, 4096).toMetricString());
+        assertThat(
+                handler.handleRequest(request, restfulGateway).get().getMrcStatus(),
                 equalTo(Status.INVALID_HISTOGRAM));
     }
 
@@ -219,8 +267,7 @@ public class A4SAggregatingVertexMetricsHandlerTest extends TestLogger {
 
     @Test
     public void testHandleRequestComputesScaledMrcFromSubtaskHistograms() throws Exception {
-        ArchivedExecutionJobVertex current = runningVertex(0, 0);
-        when(graph.getJobVertex(jobVertexId)).thenReturn(current);
+        restfulGateway = gatewayWithRunningTasks(jobId, jobVertexId, 0, 0);
         metricStore.add(
                 new MetricDump.GaugeDump(
                         new QueryScopeInfo.TaskQueryScopeInfo(
@@ -263,6 +310,10 @@ public class A4SAggregatingVertexMetricsHandlerTest extends TestLogger {
                                 .toMetricString()));
 
         JobVertexID jobVertexId2 = new JobVertexID();
+        Map<JobVertexID, int[]> attemptsByVertex = new HashMap<>();
+        attemptsByVertex.put(jobVertexId, new int[] {0});
+        attemptsByVertex.put(jobVertexId2, new int[] {0});
+        restfulGateway = gatewayWithRunningTasks(jobId, attemptsByVertex);
         metricStore.add(
                 new MetricDump.GaugeDump(
                         new QueryScopeInfo.TaskQueryScopeInfo(
@@ -341,7 +392,7 @@ public class A4SAggregatingVertexMetricsHandlerTest extends TestLogger {
                         "stack-distance-histogram",
                         "{\"bucketCounts\": [1, \"bad\", 3]}"));
 
-        var response =
+        A4SAggregatedMetricsResponseBody response =
                 handler.handleRequest(
                                 createRequest(jobId.toString(), jobVertexId.toString()),
                                 restfulGateway)

@@ -1,0 +1,172 @@
+name: A4S CI
+
+on:
+  pull_request:
+    branches: [main]
+  merge_group:
+    types: [checks_requested]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: a4s-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  A4S_CI_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+
+jobs:
+  lint:
+    name: Lint and render manifests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup-a4s-ci
+        with:
+          lint: 'true'
+          cluster: 'true'
+      - run: scripts/ci/lint.sh "$A4S_CI_BASE"
+      - run: scripts/ci/check-manifests.sh
+
+  tooling:
+    name: Python and build-wrapper tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-a4s-ci
+      - run: scripts/ci/test-tooling.sh
+
+  native:
+    name: C++ cache and tracer tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: scripts/ci/test-native.sh cpp "$RUNNER_TEMP/native"
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: a4s-cpp-tests-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native/
+          retention-days: 7
+
+  jni:
+    name: Build and test the matching JNI JAR
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: scripts/ci/test-native.sh jni "$RUNNER_TEMP/native"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: a4s-native
+          path: ${{ runner.temp }}/native/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  stack:
+    name: Test and package matching Flink and operator
+    needs: [jni]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - uses: ./.github/actions/setup-a4s-ci
+        with:
+          java: 'true'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: a4s-native
+          path: ${{ runner.temp }}/native
+      - name: Enforce Java style on changed code
+        run: scripts/ci/check-java-style.sh "$A4S_CI_BASE"
+      - name: Build Flink and test runtime and operator
+        run: scripts/ci/test-java.sh "$RUNNER_TEMP/native"
+      - name: Package and inspect the tested build
+        run: scripts/ci/package-stack.sh "$RUNNER_TEMP/native"
+      - name: Export packaged images for cluster tests
+        run: |
+          docker save "a4s-benchmark:$GITHUB_SHA" "a4s-operator:$GITHUB_SHA" |
+            gzip -1 > "$RUNNER_TEMP/a4s-images.tar.gz"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: a4s-images
+          path: ${{ runner.temp }}/a4s-images.tar.gz
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+          overwrite: true
+      - name: Upload Java test reports and build receipt
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: a4s-java-reports-${{ github.run_attempt }}
+          path: |
+            sources/flink/flink-runtime-1-18-a4s/**/target/surefire-reports/TEST-*.xml
+            sources/operators/flink-kubernetes-operator-a4s/**/target/surefire-reports/TEST-*.xml
+            ${{ runner.temp }}/native/build-provenance.txt
+          retention-days: 7
+
+  integration:
+    name: Kubernetes checkpoint and native rescale
+    needs: [stack]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-a4s-ci
+        with:
+          cluster: 'true'
+          java: 'true'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: a4s-images
+          path: ${{ runner.temp }}/images
+      - run: docker load --input "$RUNNER_TEMP/images/a4s-images.tar.gz"
+      - run: scripts/ci/stateful-smoke.sh "a4s-benchmark:$GITHUB_SHA" "a4s-operator:$GITHUB_SHA" "$RUNNER_TEMP/smoke"
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: a4s-smoke-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/smoke/
+          retention-days: 7
+
+  merge-gate:
+    name: a4s-merge-gate
+    if: ${{ always() }}
+    needs: [lint, tooling, native, jni, stack, integration]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require each validation job to pass
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+
+          results = json.loads(os.environ["NEEDS_JSON"])
+          if not results or any(job.get("result") != "success" for job in results.values()):
+              raise SystemExit(f"A4S validation failed: {results}")
+          PY

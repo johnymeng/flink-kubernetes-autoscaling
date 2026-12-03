@@ -1,0 +1,7 @@
+/.github/ @johnymeng
+/scripts/ci/ @johnymeng
+/images/ @johnymeng
+/sources/libs/frocksdb/ @johnymeng
+/sources/flink/flink-runtime-1-18-a4s/flink-runtime/src/main/java/org/apache/flink/runtime/scheduler/ @johnymeng
+/sources/flink/flink-runtime-1-18-a4s/flink-runtime/src/main/java/org/apache/flink/runtime/checkpoint/ @johnymeng
+/sources/flink/flink-runtime-1-18-a4s/flink-state-backends/flink-statebackend-rocksdb/ @johnymeng
