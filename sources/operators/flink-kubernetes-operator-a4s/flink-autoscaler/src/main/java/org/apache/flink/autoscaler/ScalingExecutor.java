@@ -639,8 +639,14 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
             var id = entry.getKey();
             var information = entry.getValue();
             ResourceProfile profile;
-            if (!hasCacheHits(information)) {
-                // A chained SQL operator can use managed memory without accessing the block cache.
+            // Horizontal scaling and unchanged vertices retain the slot they were using.
+            // A rollback uses the policy's selected memory level just like a vertical resize.
+            boolean resizeMemory =
+                    hasCacheHits(information)
+                            && (information.isVerticalScaling()
+                                    || information.isStopVerticalScaling()
+                                    || information.getManagedMemoryMB() >= 0);
+            if (!resizeMemory) {
                 if (live == null) {
                     live = readResourceRequirements(context, true);
                 }

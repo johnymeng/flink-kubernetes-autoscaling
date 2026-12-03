@@ -139,7 +139,7 @@ public class ScalingExecutorTest {
     @CsvSource({"true, true", "false, true", "false, false"})
     void handlesMissingCurveOnThroughputRescale(
             boolean scaleStateful, boolean statefulProfileAvailable) throws Exception {
-        checkAppliedProfilesOnRescale(scaleStateful, statefulProfileAvailable, true, 0.0, false);
+        checkAppliedProfilesOnRescale(scaleStateful, statefulProfileAvailable, true, 0.0, false, false);
     }
 
     @ParameterizedTest
@@ -149,17 +149,25 @@ public class ScalingExecutorTest {
         "true, false, 0, false",
         "true, true, NaN, false",
         "true, true, 1, false",
+        "false, true, 0.942, false",
+        "true, false, 0.942, false",
+        "true, true, 1, true",
         "true, true, 0, true",
         "false, true, 0, true"
     })
-    void justinKeepsManagedMemoryWithoutObservedCacheHits(
+    void justinPreservesProfilesWithoutAMemoryDecision(
             boolean scaleStateful,
             boolean statefulProfileAvailable,
             double cacheHitRate,
             boolean defaultSourceSlot)
             throws Exception {
         checkAppliedProfilesOnRescale(
-                scaleStateful, statefulProfileAvailable, false, cacheHitRate, defaultSourceSlot);
+                scaleStateful, statefulProfileAvailable, false, cacheHitRate, defaultSourceSlot, false);
+    }
+
+    @Test
+    void justinAppliesAnExplicitVerticalDecision() throws Exception {
+        checkAppliedProfilesOnRescale(true, true, false, 0.01, false, true);
     }
 
     private void checkAppliedProfilesOnRescale(
@@ -167,7 +175,8 @@ public class ScalingExecutorTest {
             boolean statefulProfileAvailable,
             boolean a4s,
             double cacheHitRate,
-            boolean defaultSourceSlot)
+            boolean defaultSourceSlot,
+            boolean expectVertical)
             throws Exception {
         conf.set(AutoScalerOptions.JUSTIN_ENABLED, true);
         conf.set(AutoScalerOptions.A4S_ENABLED, a4s);
@@ -257,8 +266,11 @@ public class ScalingExecutorTest {
         }
         assertThat(getScaledParallelism(stateStore, context))
                 .containsEntry(source, scaleStateful ? 1 : 2)
-                .containsEntry(stateful, scaleStateful ? 2 : 1);
-        var expectedStateful = cacheHitRate > 0 ? legacyProfile : statefulProfile;
+                .containsEntry(stateful, scaleStateful && !expectVertical ? 2 : 1);
+        var expectedStateful =
+                expectVertical
+                        ? ResourceProfile.newBuilder(legacyProfile).setManagedMemoryMB(686).build()
+                        : statefulProfile;
         assertThat(stateStore.getResourceProfileOverrides(context))
                 .containsEntry(stateful.toString(), expectedStateful.toString())
                 .containsEntry(
