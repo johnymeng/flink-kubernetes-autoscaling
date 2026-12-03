@@ -447,6 +447,15 @@ public class AutoScalerOptions {
                                     + "RocksDB lookup timings. Use configured legacy latencies "
                                     + "until a qualified same-attempt window is available.");
 
+    public static final ConfigOption<Boolean> A4S_SHADOW_SERVICE_CAPACITY_ENABLED =
+            autoScalerConfig("a4s.shadow-service-capacity.enabled")
+                    .booleanType()
+                    .defaultValue(false)
+                    .withDescription(
+                            "Log the homogeneous anchored miss-rate capacity scenario for proposed "
+                                    + "managed allocations when online cache costs are enabled. "
+                                    + "Scaling and recovery continue to use their existing models.");
+
     public static final ConfigOption<String> A4S_RECOVERY_CALIBRATION_SCOPE =
             autoScalerConfig("a4s.recovery.calibration-scope")
                     .stringType()

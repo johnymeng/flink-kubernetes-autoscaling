@@ -33,8 +33,10 @@ import org.apache.flink.autoscaler.topology.VertexInfo;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.configuration.MemorySize;
 import org.apache.flink.configuration.TaskManagerOptions;
+import org.apache.flink.runtime.clusterframework.types.ResourceProfile;
 import org.apache.flink.runtime.instance.SlotSharingGroupId;
 import org.apache.flink.runtime.jobgraph.JobVertexID;
+import org.apache.flink.runtime.jobgraph.justin.JustinResourceRequirements;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -71,6 +73,34 @@ import static org.junit.jupiter.params.provider.Arguments.arguments;
 
 /** Test for {@link ScalingExecutor}. */
 public class ScalingExecutorTest {
+
+    @Test
+    void preservesExplicitProfileWhenChangingManagedMemory() {
+        var existing = ResourceProfile.newBuilder()
+                .setCpuCores(0.375)
+                .setTaskHeapMemory(new MemorySize(469762049))
+                .setNetworkMemoryMB(64)
+                .setManagedMemoryMB(192)
+                .build();
+
+        assertThat(ScalingExecutor.withManagedMemory(existing, 192)).isSameAs(existing);
+        assertThat(ScalingExecutor.withManagedMemory(existing, 96))
+                .isEqualTo(ResourceProfile.newBuilder(existing).setManagedMemoryMB(96).build());
+    }
+
+    @Test
+    void refusesPartialProfilesForAnExplicitResize() {
+        var vertex = new JobVertexID();
+        var other = new JobVertexID();
+        var profile = ResourceProfile.newBuilder().setCpuCores(0.375).setManagedMemoryMB(192).build();
+        var requirements = JustinResourceRequirements.newBuilder()
+                .setParallelismForJobVertex(vertex, 1, 1, profile)
+                .build();
+
+        assertThat(ScalingExecutor.concreteProfiles(requirements, Set.of(vertex)))
+                .contains(Map.of(vertex, profile));
+        assertThat(ScalingExecutor.concreteProfiles(requirements, Set.of(vertex, other))).isEmpty();
+    }
 
     private static final int MAX_PARALLELISM = 720;
 

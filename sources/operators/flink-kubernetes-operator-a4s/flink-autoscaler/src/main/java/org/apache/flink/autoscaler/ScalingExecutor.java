@@ -32,6 +32,7 @@ import org.apache.flink.autoscaler.resources.ResourceCheck;
 import org.apache.flink.autoscaler.state.AutoScalerStateStore;
 import org.apache.flink.autoscaler.a4s.A4S;
 import org.apache.flink.autoscaler.a4s.A4S.Decision;
+import org.apache.flink.autoscaler.a4s.MemoryParallelismCurve;
 import org.apache.flink.autoscaler.a4s.RecoveryThroughput;
 import org.apache.flink.autoscaler.a4s.RecoveryThroughput.ReplayWork;
 import org.apache.flink.autoscaler.a4s.SourceSupply;
@@ -45,12 +46,15 @@ import org.apache.flink.autoscaler.topology.JobTopology;
 import org.apache.flink.autoscaler.tuning.MemoryTuning;
 import org.apache.flink.autoscaler.utils.CalendarUtils;
 import org.apache.flink.autoscaler.utils.ResourceCheckUtils;
+import org.apache.flink.configuration.ConfigOption;
+import org.apache.flink.configuration.ConfigOptions;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.configuration.MemorySize;
 import org.apache.flink.configuration.TaskManagerOptions;
 import org.apache.flink.runtime.clusterframework.types.ResourceProfile;
 import org.apache.flink.runtime.instance.SlotSharingGroupId;
 import org.apache.flink.runtime.jobgraph.JobVertexID;
+import org.apache.flink.runtime.jobgraph.justin.JustinResourceRequirements;
 import org.apache.flink.runtime.rest.messages.EmptyRequestBody;
 import org.apache.flink.runtime.rest.messages.job.justin.JustinResourceRequirementsHeaders;
 
@@ -68,6 +72,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalDouble;
 import java.util.Set;
 import java.util.SortedMap;
 import java.util.TreeMap;
@@ -93,6 +98,11 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
             "Resource usage is above the allowed limit for scaling operations. Please adjust the resource quota manually.";
 
     private static final Logger LOG = LoggerFactory.getLogger(ScalingExecutor.class);
+
+    private static final ConfigOption<Boolean> EXPLICIT_STARTUP_PROFILES =
+            ConfigOptions.key("pipeline.jobvertex-resourceprofile-overrides-on-submit.enabled")
+                    .booleanType()
+                    .defaultValue(false);
 
     private final JobVertexScaler<KEY, Context> jobVertexScaler;
     private final AutoScalerEventHandler<KEY, Context> autoScalerEventHandler;
@@ -187,12 +197,22 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
         boolean useA4s = conf.get(JUSTIN_ENABLED) && conf.get(A4S_ENABLED);
         Map<JobVertexID, Decision> a4sDecisions = Map.of();
         Map<JobVertexID, Double> retainedMemory = Map.of();
+        Map<JobVertexID, ResourceProfile> currentProfiles = Map.of();
         if (useA4s) {
             LOG.debug("A4S: Evaluated Metrics: {}", evaluatedMetrics);
             a4sDecisions = new A4S(jobTopology, evaluatedMetrics, scalingSummaries).makeDecision(conf);
+            if (conf.get(EXPLICIT_STARTUP_PROFILES)) {
+                var profiles = readResourceRequirements(context)
+                        .flatMap(requirements -> concreteProfiles(requirements, evaluatedMetrics.getVertexMetrics().keySet()));
+                if (profiles.isEmpty()) {
+                    LOG.warn("A4S: Deferring resize because explicitly configured vertex profiles could not be recovered");
+                    return false;
+                }
+                currentProfiles = profiles.get();
+            }
             if (!conf.get(A4S_MANAGED_MEMORY_OVERRIDE_ENABLED)) {
                 var retained = retainUnsupportedCacheBudgets(
-                        context, evaluatedMetrics, scalingSummaries, a4sDecisions);
+                        context, evaluatedMetrics, scalingSummaries, a4sDecisions, currentProfiles);
                 if (retained.isEmpty()) {
                     return false;
                 }
@@ -210,8 +230,12 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
                             periods.getOrDefault(context.getJobID(), 0));
             
             if (useA4s) {
-                applyA4sDecisions(conf, currentScalingConf, a4sDecisions, retainedMemory);
+                applyA4sDecisions(conf, currentScalingConf, a4sDecisions, retainedMemory, currentProfiles);
                 if (conf.get(A4S_ONLINE_CACHE_COSTS_ENABLED)) {
+                    if (conf.get(A4S_SHADOW_SERVICE_CAPACITY_ENABLED)) {
+                        logCandidateServiceCapacity(conf, context.getJobID(), currentScalingConf,
+                                evaluatedMetrics, collectedMetrics, now);
+                    }
                     var checkpoint = evaluatedMetrics.getVertexMetrics().values().stream()
                             .anyMatch(metrics -> metrics.containsKey(A4S_OBSERVED_WALL_THROUGHPUT))
                                     ? readLatestCheckpoint(context) : Optional.<CompletedCheckpointStatistics>empty();
@@ -257,7 +281,8 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
 
             autoScalerStateStore.storeResourceProfileOverrides(
                     context,
-                    getVertexResourceProfileOverrides(context.getJobID(), this.scalingConfigurations, conf));
+                    getVertexResourceProfileOverrides(
+                            context.getJobID(), scalingConfigurations, conf, currentProfiles));
         }
 
         autoScalerStateStore.storeConfigChanges(context, configOverrides);
@@ -276,6 +301,81 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
         delayedScaleDown.clearAll();
 
         return true;
+    }
+
+    /** Observe the rounded request before applying it, independently of the recovery model. */
+    @VisibleForTesting
+    static void logCandidateServiceCapacity(
+            Configuration conf,
+            JobID jobId,
+            ScalingConfigurations.ScalingConfiguration allocation,
+            EvaluatedMetrics evaluated,
+            @Nullable CollectedMetricHistory collected,
+            Instant decisionTime) {
+        if (collected == null || collected.getMetricHistory().isEmpty()) {
+            return;
+        }
+        var history = collected.getMetricHistory();
+        // The collector indexes observations by its poll start. The scaling decision clock is
+        // taken after collection, so a later key or raw sample is incompatible with this issue.
+        Instant pollStarted = history.lastKey();
+        var latest = history.get(pollStarted);
+        boolean managedCache = conf.getBoolean("state.backend.rocksdb.memory.managed", true)
+                && conf.getString("state.backend.rocksdb.memory.fixed-per-slot", null) == null
+                && conf.getString("state.backend.rocksdb.memory.fixed-per-tm", null) == null;
+        double writeBufferRatio = conf.getDouble("state.backend.rocksdb.memory.write-buffer-ratio", 0.5);
+        OptionalDouble fixedBaseline = conf.get(A4S_ONLINE_CACHE_COSTS_USE_FIXED_BASELINE)
+                ? OptionalDouble.of(conf.get(A4S_HIT_LATENCY_SEC)) : OptionalDouble.empty();
+        allocation.getScaling().forEach((vertex, profile) -> {
+            var metrics = evaluated.getVertexMetrics().get(vertex);
+            var resident = metrics == null ? null : metrics.get(A4S_NATIVE_CACHE_BYTES);
+            var curves = latest.getMissRateCurves();
+            var mrc = curves == null ? null : curves.get(vertex);
+            if (metrics == null || (resident == null && (mrc == null || mrc.getPoints().isEmpty()))) {
+                return;
+            }
+            int residentP = (int) metrics.get(PARALLELISM).getCurrent();
+            int targetP = profile.getParallelism();
+            long residentBytes = resident == null ? 0 : (long) resident.getCurrent();
+            double requestedMiB = profile.getManagedMemoryMB();
+            long managedBytes = Double.isFinite(requestedMiB) && requestedMiB > 0
+                    ? MemorySize.ofMebiBytes(roundedManagedMemoryMiB(requestedMiB)).getBytes() : 0;
+            boolean validRatio = writeBufferRatio > 0 && writeBufferRatio < 1;
+            // Match the runtime's operation order, including conversion to whole native bytes.
+            long cacheBytes = managedCache && validRatio
+                    ? (long) ((3 - writeBufferRatio) * managedBytes / 3) : 0;
+            long writeBufferBytes = managedCache && validRatio
+                    ? (long) (2 * managedBytes * writeBufferRatio / 3) : 0;
+            if (residentBytes > 0 && residentP == targetP && targetP > 0
+                    && cacheBytes <= Long.MAX_VALUE / targetP && residentBytes == cacheBytes * targetP) {
+                return;
+            }
+            var roster = latest.getCacheCostSamples();
+            var samples = roster == null ? List.<CacheCostSample>of() : roster.getOrDefault(vertex, List.of());
+            long firstNativeMs = samples.stream().mapToLong(CacheCostSample::getObservedAtMillis).min().orElse(0);
+            long lastNativeMs = samples.stream().mapToLong(CacheCostSample::getObservedAtMillis).max().orElse(0);
+            String status;
+            MemoryParallelismCurve.CapacityPoint point = null;
+            if (pollStarted.isAfter(decisionTime) || lastNativeMs > decisionTime.toEpochMilli()) {
+                status = "OBSERVATION_AFTER_DECISION";
+            } else if (!managedCache) {
+                status = "UNSUPPORTED_CACHE_RESERVATION";
+            } else {
+                var estimate = MemoryParallelismCurve.estimateHomogeneousCapacity(
+                        ScalingMetricEvaluator.onlineCacheCost(history, vertex, residentP),
+                        fixedBaseline, mrc, residentBytes, targetP, cacheBytes);
+                status = estimate.getStatus().name();
+                point = estimate.getPoint().orElse(null);
+            }
+            LOG.info("A4S_TARGET_SERVICE_CAPACITY model=homogeneousAnchoredMissRate job={} vertex={} "
+                            + "decisionEpochMillis={} collectorPollStartedMillis={} "
+                            + "earliestNativeObservedMillis={} latestNativeObservedMillis={} "
+                            + "residentP={} residentNativeBytes={} targetP={} targetManagedBytesPerSlot={} "
+                            + "targetNativeBytesPerSlot={} targetWriteBufferBytesPerSlot={} status={} point={}",
+                    jobId, vertex, decisionTime.toEpochMilli(), pollStarted.toEpochMilli(), firstNativeMs,
+                    lastNativeMs, residentP, residentBytes, targetP, managedBytes, cacheBytes, writeBufferBytes,
+                    status, point);
+        });
     }
 
     @VisibleForTesting
@@ -627,7 +727,8 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
             Context context,
             EvaluatedMetrics evaluated,
             Map<JobVertexID, ScalingSummary> summaries,
-            Map<JobVertexID, Decision> decisions) throws Exception {
+            Map<JobVertexID, Decision> decisions,
+            Map<JobVertexID, ResourceProfile> currentProfiles) throws Exception {
         var candidates = new HashMap<JobVertexID, Integer>();
         evaluated.getVertexMetrics().forEach((id, metrics) -> {
             var curve = evaluated.getMemoryParallelismCurves().get(id);
@@ -646,41 +747,64 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
             return Optional.of(Map.of());
         }
 
+        var profiles = currentProfiles;
+        if (profiles.isEmpty()) {
+            var resolved = readResourceRequirements(context)
+                    .flatMap(requirements -> concreteProfiles(requirements, candidates.keySet()));
+            if (resolved.isEmpty()) {
+                LOG.warn("A4S: Deferring resize because live managed-memory profiles are unavailable");
+                return Optional.empty();
+            }
+            profiles = resolved.get();
+        }
+        var retained = new HashMap<JobVertexID, Double>();
+        for (var candidate : candidates.entrySet()) {
+            var id = candidate.getKey();
+            var profile = profiles.get(id);
+            if (profile == null || profile.getManagedMemory().getBytes() <= 0) {
+                LOG.warn("A4S: Deferring resize because vertex {} has no known managed-memory budget", id);
+                return Optional.empty();
+            }
+            int current = (int) evaluated.getVertexMetrics().get(id).get(PARALLELISM).getCurrent();
+            int requested = candidate.getValue();
+            long bytesPerSlot = profile.getManagedMemory().getBytes();
+            double memoryMb = Math.max(context.getConfiguration().get(A4S_MEMORY_BASE_MB),
+                    retainedManagedMemoryMiB(bytesPerSlot, current, requested));
+            if (Math.ceil(memoryMb) > A4S.MAX_MANAGED_MEMORY_MB) {
+                LOG.warn("A4S: Deferring resize for vertex {} because the retained budget needs {} MiB per slot", id, memoryMb);
+                return Optional.empty();
+            }
+            LOG.info("A4S: Retaining managed-memory budget for vertex {} ({} bytes × {} slots, {} MiB per new slot at parallelism {})",
+                    id, bytesPerSlot, current, memoryMb, requested);
+            retained.put(id, memoryMb);
+        }
+        return Optional.of(retained);
+    }
+
+    private Optional<JustinResourceRequirements> readResourceRequirements(Context context)
+            throws Exception {
         var headers = JustinResourceRequirementsHeaders.INSTANCE;
         var parameters = headers.getUnresolvedMessageParameters();
         parameters.jobPathParameter.resolve(context.getJobID());
         try (var client = context.getRestClusterClient()) {
-            var requirements = client.sendRequest(headers, parameters, EmptyRequestBody.getInstance())
+            return client.sendRequest(headers, parameters, EmptyRequestBody.getInstance())
                     .get(10, TimeUnit.SECONDS).asJobResourceRequirements();
-            if (requirements.isEmpty()) {
-                LOG.warn("A4S: Deferring resize because live managed-memory profiles are unavailable");
+        }
+    }
+
+    static Optional<Map<JobVertexID, ResourceProfile>> concreteProfiles(
+            JustinResourceRequirements requirements, Set<JobVertexID> vertices) {
+        var profiles = new HashMap<JobVertexID, ResourceProfile>();
+        for (var id : vertices) {
+            var requirement = requirements.getJobVertexParallelisms().get(id);
+            var profile = requirement == null ? null : requirement.getResourceProfile();
+            if (profile == null || profile.equals(ResourceProfile.UNKNOWN)
+                    || profile.equals(ResourceProfile.ANY)) {
                 return Optional.empty();
             }
-            var profiles = requirements.get();
-            var retained = new HashMap<JobVertexID, Double>();
-            for (var candidate : candidates.entrySet()) {
-                var id = candidate.getKey();
-                var profile = profiles.getJobVertices().contains(id) ? profiles.getResourceProfile(id) : null;
-                if (profile == null || profile.equals(ResourceProfile.UNKNOWN)
-                        || profile.equals(ResourceProfile.ANY) || profile.getManagedMemory().getBytes() <= 0) {
-                    LOG.warn("A4S: Deferring resize because vertex {} has no known managed-memory budget", id);
-                    return Optional.empty();
-                }
-                int current = (int) evaluated.getVertexMetrics().get(id).get(PARALLELISM).getCurrent();
-                int requested = candidate.getValue();
-                long bytesPerSlot = profile.getManagedMemory().getBytes();
-                double memoryMb = Math.max(context.getConfiguration().get(A4S_MEMORY_BASE_MB),
-                        retainedManagedMemoryMiB(bytesPerSlot, current, requested));
-                if (Math.ceil(memoryMb) > A4S.MAX_MANAGED_MEMORY_MB) {
-                    LOG.warn("A4S: Deferring resize for vertex {} because the retained budget needs {} MiB per slot", id, memoryMb);
-                    return Optional.empty();
-                }
-                LOG.info("A4S: Retaining managed-memory budget for vertex {} ({} bytes × {} slots, {} MiB per new slot at parallelism {})",
-                        id, bytesPerSlot, current, memoryMb, requested);
-                retained.put(id, memoryMb);
-            }
-            return Optional.of(retained);
+            profiles.put(id, profile);
         }
+        return Optional.of(profiles);
     }
 
     @VisibleForTesting
@@ -692,14 +816,19 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
             Configuration conf,
             ScalingConfigurations.ScalingConfiguration scaling,
             Map<JobVertexID, Decision> decisions,
-            Map<JobVertexID, Double> retainedMemory) {
+            Map<JobVertexID, Double> retainedMemory,
+            Map<JobVertexID, ResourceProfile> currentProfiles) {
         double base = conf.get(A4S_MEMORY_BASE_MB);
         scaling.getScaling().forEach((id, information) -> {
             var decision = decisions.get(id);
             if (decision != null) {
                 information.setParallelism(decision.getParallelism());
             }
-            double memory = retainedMemory.getOrDefault(id, (decision == null ? 0.0 : decision.getMemoryMB()) + base);
+            var current = currentProfiles.get(id);
+            double defaultMemory = decision == null && current != null
+                    ? current.getManagedMemory().getBytes() / (1024.0 * 1024.0)
+                    : (decision == null ? 0.0 : decision.getMemoryMB()) + base;
+            double memory = retainedMemory.getOrDefault(id, defaultMemory);
             if (conf.get(A4S_MANAGED_MEMORY_OVERRIDE_ENABLED)) {
                 memory = conf.get(A4S_MANAGED_MEMORY_OVERRIDE_MB);
             }
@@ -1036,17 +1165,36 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
 
     @VisibleForTesting
     public static Map<String, String> getVertexResourceProfileOverrides(JobID jobID, ScalingConfigurations scalingConfigurations, Configuration conf) {
+        return getVertexResourceProfileOverrides(jobID, scalingConfigurations, conf, Map.of());
+    }
+
+    private static Map<String, String> getVertexResourceProfileOverrides(
+            JobID jobID,
+            ScalingConfigurations scalingConfigurations,
+            Configuration conf,
+            Map<JobVertexID, ResourceProfile> currentProfiles) {
         var overrides = new HashMap<String, String>();
         scalingConfigurations.getCurrentConfiguration(jobID, periods.getOrDefault(jobID, 0)).getScaling().forEach((id, information) -> {
             var managedMemoryMB = information.getManagedMemoryMB();
-            overrides.put(
-                    id.toString(),
-                    managedMemoryMB >= 0
-                            ? String.valueOf(getResourceProfile(conf, managedMemoryMB))
-                            : String.valueOf(getResourceProfile(conf, information.getMemoryLevel()))
-            );
+            var existing = currentProfiles.get(id);
+            var profile = existing != null
+                    ? withManagedMemory(existing, managedMemoryMB)
+                    : managedMemoryMB >= 0
+                            ? getResourceProfile(conf, managedMemoryMB)
+                            : getResourceProfile(conf, information.getMemoryLevel());
+            overrides.put(id.toString(), profile.toString());
         } );
         return overrides;
+    }
+
+    static ResourceProfile withManagedMemory(ResourceProfile existing, double managedMemoryMiB) {
+        double currentMiB = existing.getManagedMemory().getBytes() / (1024.0 * 1024.0);
+        if (managedMemoryMiB == currentMiB) {
+            return existing;
+        }
+        return ResourceProfile.newBuilder(existing)
+                .setManagedMemory(MemorySize.ofMebiBytes(roundedManagedMemoryMiB(managedMemoryMiB)))
+                .build();
     }
 
 
@@ -1102,9 +1250,13 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
         }
     }
 
+    private static int roundedManagedMemoryMiB(double managedMemoryMiB) {
+        return (int) Math.ceil(Math.max(0.0, managedMemoryMiB));
+    }
+
     private static ResourceProfile getResourceProfile(Configuration conf, double managedMemoryMB) {
         var memory = conf.get(TaskManagerOptions.TOTAL_PROCESS_MEMORY);
-        int roundedManagedMemoryMB = (int) Math.ceil(Math.max(0.0, managedMemoryMB));
+        int roundedManagedMemoryMB = roundedManagedMemoryMiB(managedMemoryMB);
         if (memory.getGibiBytes() > 3) { // 4 GB
             return ResourceProfile.newBuilder()
                     .setCpuCores(1.0)

@@ -33,6 +33,7 @@ import org.apache.flink.client.deployment.application.cli.ApplicationClusterDepl
 import org.apache.flink.client.program.rest.RestClusterClient;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.configuration.JobManagerOptions;
+import org.apache.flink.configuration.MemorySize;
 import org.apache.flink.configuration.PipelineOptions;
 import org.apache.flink.kubernetes.operator.api.AbstractFlinkResource;
 import org.apache.flink.kubernetes.operator.api.FlinkDeployment;
@@ -418,10 +419,10 @@ public class NativeFlinkService extends AbstractFlinkService {
             String[] profiles = strings[1].split(", ");
             ResourceProfile.Builder resourceProfile = ResourceProfile.newBuilder()
                     .setCpuCores(Double.parseDouble(profiles[0].split("=")[1]))
-                    .setTaskHeapMemoryMB(parseMemoryFromResourceProfile(profiles[1]))
-                    .setTaskOffHeapMemoryMB(parseMemoryFromResourceProfile(profiles[2]))
-                    .setManagedMemoryMB(parseMemoryFromResourceProfile(profiles[3]))
-                    .setNetworkMemoryMB(parseMemoryFromResourceProfile(profiles[4]));
+                    .setTaskHeapMemory(parseMemoryFromResourceProfile(profiles[1]))
+                    .setTaskOffHeapMemory(parseMemoryFromResourceProfile(profiles[2]))
+                    .setManagedMemory(parseMemoryFromResourceProfile(profiles[3]))
+                    .setNetworkMemory(parseMemoryFromResourceProfile(profiles[4]));
             return resourceProfile.build();
 
         } else {
@@ -429,19 +430,12 @@ public class NativeFlinkService extends AbstractFlinkService {
         }
     }
 
-    private static int parseMemoryFromResourceProfile(String s) {
-        String parsed = s.substring(s.indexOf("=") + 1, s.indexOf(" "));
-        if (parsed.equals("0")) {
-            return 0;
+    private static MemorySize parseMemoryFromResourceProfile(String field) {
+        String value = field.substring(field.indexOf('=') + 1);
+        if (value.endsWith(" bytes)")) {
+            value = value.substring(value.lastIndexOf('(') + 1, value.length() - 1);
         }
-        System.out.println(parsed);
-        int value = Integer.parseInt(parsed.split("\\.")[0]);
-        if (parsed.contains("gb")) {
-            value *= 1024;
-        } else if (parsed.contains("kb")) {
-            value /= 1024;
-        }
-        return value;
+        return MemorySize.parse(value);
     }
 
     protected Map<JobVertexID, JustinVertexResourceRequirements> getJustinResources(

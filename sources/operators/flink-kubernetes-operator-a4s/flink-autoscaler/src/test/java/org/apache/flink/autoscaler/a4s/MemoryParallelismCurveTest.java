@@ -20,10 +20,13 @@ package org.apache.flink.autoscaler.a4s;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Optional;
+import java.util.OptionalDouble;
 
 import org.apache.flink.a4s.core.MissRateCurve;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.within;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /** Tests for {@link MemoryParallelismCurve#fromMissRateCurve}. */
@@ -283,5 +286,90 @@ public class MemoryParallelismCurveTest {
         assertThat(online.hasSupportedCacheSize(1)).isTrue();
         assertThat(online.hasSupportedCacheSize(2)).isFalse();
         assertThat(online.hasSupportedCacheSize(3)).isFalse();
+    }
+
+    @Test
+    void forwardCapacityUsesTheRoundedSlotBytesAndThePlannerKnot() {
+        long nativeBytesPerSlot = (2L << 20) * 5 / 6;
+        var mrc = new MissRateCurve(List.of(
+                new MissRateCurve.Point(1L << 20, 0.8),
+                new MissRateCurve.Point(2L << 20, 0.6),
+                new MissRateCurve.Point(2 * nativeBytesPerSlot + 1, 0.3),
+                new MissRateCurve.Point(4L << 20, 0.2)));
+        var cost = new OnlineCacheCost(0.001, 0.002, 0.5);
+        var estimate = MemoryParallelismCurve.estimateHomogeneousCapacity(
+                Optional.of(cost), OptionalDouble.empty(), mrc, 1L << 20, 2, nativeBytesPerSlot);
+
+        assertThat(estimate.getStatus()).isEqualTo(MemoryParallelismCurve.CapacityStatus.FITTED_BASELINE);
+        var point = estimate.getPoint().orElseThrow();
+        assertThat(point.getCandidateMissFraction()).isCloseTo(0.3, within(1e-12));
+        assertThat(point.getCandidateBusySecondsPerRecord()).isCloseTo(0.0016, within(1e-12));
+        assertThat(point.getCandidateRecordsPerSecond()).isCloseTo(1_250, within(1e-9));
+        assertThat(point.getResidentMissControlRecordsPerSecond()).isCloseTo(1_000, within(1e-9));
+
+        var inverse = MemoryParallelismCurve.fromAnchoredMissRateCurve(
+                point.getCandidateRecordsPerSecond(),
+                cost.getZeroMissSecondsPerRecord(), cost.getMissPenaltySecondsPerRecord(),
+                2, 2, mrc, Double.NaN, 1L << 20, cost.getResidentMissFraction());
+        assertThat(inverse.getMemoryMbForParallelism(2)).contains(2.0);
+    }
+
+    @Test
+    void forwardCapacityClampsTheTransferredMissFractionAndLabelsAFixedIntercept() {
+        var mrc = new MissRateCurve(List.of(
+                new MissRateCurve.Point(100, 0.9),
+                new MissRateCurve.Point(200, 0.5),
+                new MissRateCurve.Point(300, 0.1)));
+
+        var fixed = MemoryParallelismCurve.estimateHomogeneousCapacity(
+                Optional.of(new OnlineCacheCost(0.002, 0.004, 0.1)),
+                OptionalDouble.of(0.001), mrc, 200, 1, 300);
+        var point = fixed.getPoint().orElseThrow();
+        assertThat(fixed.getStatus()).isEqualTo(MemoryParallelismCurve.CapacityStatus.FIXED_BASELINE);
+        assertThat(point.getResidentBusySecondsPerRecord()).isCloseTo(0.0014, within(1e-12));
+        assertThat(point.getCandidateMissFraction()).isZero();
+        assertThat(point.getCandidateRecordsPerSecond()).isCloseTo(1_000, within(1e-9));
+        assertThat(point.getBaselineSecondsPerRecord()).isEqualTo(0.001);
+        assertThat(point.getMissPenaltySecondsPerRecord()).isEqualTo(0.004);
+        assertThat(point.getResidentMissFraction()).isEqualTo(0.1);
+        assertThat(point.getResidentMissControlRecordsPerSecond()).isCloseTo(1 / 0.0014, within(1e-9));
+
+        var contraction = MemoryParallelismCurve.estimateHomogeneousCapacity(
+                Optional.of(new OnlineCacheCost(0.002, 0.004, 0.95)),
+                OptionalDouble.empty(), mrc, 200, 1, 100);
+        assertThat(contraction.getPoint().orElseThrow().getCandidateMissFraction()).isEqualTo(1);
+    }
+
+    @Test
+    void forwardCapacityReportsWhichInputIsUnsupported() {
+        var mrc = new MissRateCurve(List.of(
+                new MissRateCurve.Point(100, 0.7),
+                new MissRateCurve.Point(200, 0.5)));
+        var malformed = new MissRateCurve(List.of(
+                new MissRateCurve.Point(100, 0.5),
+                new MissRateCurve.Point(200, 0.7)));
+        var cost = Optional.of(new OnlineCacheCost(0.002, 0.004, 0.6));
+        var noFixedBaseline = OptionalDouble.empty();
+
+        assertThat(MemoryParallelismCurve.estimateHomogeneousCapacity(
+                Optional.empty(), OptionalDouble.of(0.001), mrc, 100, 1, 100))
+                .isEqualTo(new MemoryParallelismCurve.CapacityEstimate(
+                        MemoryParallelismCurve.CapacityStatus.NO_QUALIFIED_COST, Optional.empty()));
+        assertThat(MemoryParallelismCurve.estimateHomogeneousCapacity(
+                cost, noFixedBaseline, mrc, 90, 1, 100).getStatus())
+                .isEqualTo(MemoryParallelismCurve.CapacityStatus.RESIDENT_MRC_UNSUPPORTED);
+        assertThat(MemoryParallelismCurve.estimateHomogeneousCapacity(
+                cost, noFixedBaseline, malformed, 100, 1, 100).getStatus())
+                .isEqualTo(MemoryParallelismCurve.CapacityStatus.RESIDENT_MRC_UNSUPPORTED);
+        assertThat(MemoryParallelismCurve.estimateHomogeneousCapacity(
+                cost, noFixedBaseline, mrc, 100, 2, 101))
+                .isEqualTo(new MemoryParallelismCurve.CapacityEstimate(
+                        MemoryParallelismCurve.CapacityStatus.CANDIDATE_MRC_UNSUPPORTED, Optional.empty()));
+        assertThat(MemoryParallelismCurve.estimateHomogeneousCapacity(
+                cost, noFixedBaseline, mrc, 100, 2, Long.MAX_VALUE).getStatus())
+                .isEqualTo(MemoryParallelismCurve.CapacityStatus.INVALID_ALLOCATION);
+        assertThat(MemoryParallelismCurve.estimateHomogeneousCapacity(
+                cost, OptionalDouble.of(Double.NaN), mrc, 100, 1, 100).getStatus())
+                .isEqualTo(MemoryParallelismCurve.CapacityStatus.INVALID_COST);
     }
 }

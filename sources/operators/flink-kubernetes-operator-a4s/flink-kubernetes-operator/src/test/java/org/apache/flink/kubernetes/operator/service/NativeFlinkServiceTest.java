@@ -22,6 +22,7 @@ import org.apache.flink.api.common.JobStatus;
 import org.apache.flink.client.program.rest.RestClusterClient;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.configuration.JobManagerOptions;
+import org.apache.flink.configuration.MemorySize;
 import org.apache.flink.configuration.PipelineOptions;
 import org.apache.flink.kubernetes.configuration.KubernetesConfigOptions;
 import org.apache.flink.kubernetes.operator.TestUtils;
@@ -40,6 +41,7 @@ import org.apache.flink.kubernetes.operator.utils.EventRecorder;
 import org.apache.flink.kubernetes.operator.utils.FlinkResourceEventCollector;
 import org.apache.flink.kubernetes.operator.utils.FlinkStateSnapshotEventCollector;
 import org.apache.flink.kubernetes.utils.KubernetesUtils;
+import org.apache.flink.runtime.clusterframework.types.ResourceProfile;
 import org.apache.flink.runtime.jobgraph.JobResourceRequirements;
 import org.apache.flink.runtime.jobgraph.JobVertexID;
 import org.apache.flink.runtime.jobgraph.JobVertexResourceRequirements;
@@ -83,6 +85,19 @@ import static org.junit.jupiter.api.Assertions.fail;
  */
 @EnableKubernetesMockClient(crud = true)
 public class NativeFlinkServiceTest {
+
+    @Test
+    void preservesExactBytesInNativeResourceProfiles() {
+        var profile = ResourceProfile.newBuilder()
+                .setCpuCores(0.375)
+                .setTaskHeapMemory(new MemorySize(469762049))
+                .setNetworkMemory(new MemorySize(67108865))
+                .setManagedMemoryMB(96)
+                .build();
+
+        assertEquals(profile, NativeFlinkService.parseResourceProfile(profile.toString()));
+    }
+
     KubernetesClient client;
     KubernetesMockServer mockServer;
     private final Configuration configuration = new Configuration();

@@ -98,8 +98,11 @@ public class TimerGaugeTest {
         TimerGauge gauge = new TimerGauge(clock);
         gauge.markStart();
         clock.advanceTime(5, TimeUnit.SECONDS);
+        assertEquals(5_000L, gauge.getAccumulatedCount());
         gauge.update();
         clock.advanceTime(3, TimeUnit.SECONDS);
+        assertEquals(8_000L, gauge.getAccumulatedCount());
+        assertEquals(0L, gauge.getCount());
         gauge.markEnd();
 
         assertEquals(8_000L, gauge.getAccumulatedCount());

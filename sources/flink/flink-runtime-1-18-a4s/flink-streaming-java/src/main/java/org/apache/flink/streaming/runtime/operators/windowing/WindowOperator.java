@@ -137,6 +137,7 @@ public class WindowOperator<K, IN, ACC, OUT, W extends Window>
     protected final OutputTag<IN> lateDataOutputTag;
 
     private static final String LATE_ELEMENTS_DROPPED_METRIC_NAME = "numLateRecordsDropped";
+    private transient TaggedWindowInputMetrics taggedInputMetrics;
 
     protected transient Counter numLateRecordsDropped;
 
@@ -211,6 +212,12 @@ public class WindowOperator<K, IN, ACC, OUT, W extends Window>
         super.open();
 
         this.numLateRecordsDropped = metrics.counter(LATE_ELEMENTS_DROPPED_METRIC_NAME);
+        if (TaggedWindowInputMetrics.shouldRegister(getExecutionConfig(), windowStateDescriptor)) {
+            taggedInputMetrics =
+                    TaggedWindowInputMetrics.register(
+                            metrics,
+                            getContainingTask().getEnvironment().getExecutionId().toString());
+        }
         timestampedCollector = new TimestampedCollector<>(output);
 
         internalTimerService = getInternalTimerService("window-timers", windowSerializer, this);
@@ -275,6 +282,9 @@ public class WindowOperator<K, IN, ACC, OUT, W extends Window>
 
     @Override
     public void processElement(StreamRecord<IN> element) throws Exception {
+        if (taggedInputMetrics != null) {
+            taggedInputMetrics.recordDelivery(element.getValue());
+        }
         final Collection<W> elementWindows =
                 windowAssigner.assignWindows(
                         element.getValue(), element.getTimestamp(), windowAssignerContext);

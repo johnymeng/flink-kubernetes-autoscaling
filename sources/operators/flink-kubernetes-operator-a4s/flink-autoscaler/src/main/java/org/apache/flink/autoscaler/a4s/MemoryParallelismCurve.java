@@ -18,6 +18,7 @@
 package org.apache.flink.autoscaler.a4s;
 
 import lombok.Getter;
+import lombok.Value;
 
 import org.apache.flink.a4s.core.MissRateCurve;
 import org.slf4j.Logger;
@@ -27,6 +28,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalDouble;
 
 public class MemoryParallelismCurve {
 
@@ -246,6 +248,100 @@ public class MemoryParallelismCurve {
     public static MemoryParallelismCurve fromAnchoredMissRateCurve(
             double target, double zeroMiss, double penalty, int minP, int maxP,
             MissRateCurve mrc, double fixedCacheMiB, long residentBytes, double residentMiss) {
+        double shortMiss = supportedShortMissAt(mrc, residentBytes);
+        if (!Double.isFinite(shortMiss) || !Double.isFinite(residentMiss)
+                || residentMiss < 0 || residentMiss > 1) {
+            return builder().targetThroughput(target).build();
+        }
+        return calibratedCurve(target, zeroMiss, penalty, minP, maxP, mrc, true, fixedCacheMiB,
+                shortMiss - residentMiss);
+    }
+
+    public enum CapacityStatus {
+        FITTED_BASELINE,
+        FIXED_BASELINE,
+        NO_QUALIFIED_COST,
+        INVALID_COST,
+        INVALID_ALLOCATION,
+        RESIDENT_MRC_UNSUPPORTED,
+        CANDIDATE_MRC_UNSUPPORTED
+    }
+
+    @Value
+    public static class CapacityEstimate {
+        CapacityStatus status;
+        Optional<CapacityPoint> point;
+    }
+
+    @Value
+    public static class CapacityPoint {
+        double baselineSecondsPerRecord;
+        double missPenaltySecondsPerRecord;
+        double residentMissFraction;
+        double residentBusySecondsPerRecord;
+        double candidateMissFraction;
+        double candidateBusySecondsPerRecord;
+        double candidateRecordsPerSecond;
+        double residentMissControlRecordsPerSecond;
+    }
+
+    /**
+     * Estimate full-busy input capacity under the MPC's homogeneous service and routing
+     * assumptions. The caller supplies the whole-vertex resident native capacity and the
+     * byte-exact native capacity per candidate slot after resolving the proposed profile.
+     * A fixed baseline can replace the fitted intercept while retaining the fitted slope and
+     * resident miss fraction. The control holds resident service cost constant at the same target
+     * parallelism. An unavailable fit or curve produces an explicit abstention.
+     */
+    public static CapacityEstimate estimateHomogeneousCapacity(
+            Optional<OnlineCacheCost> fittedCost,
+            OptionalDouble fixedBaselineSecondsPerRecord,
+            MissRateCurve mrc,
+            long residentNativeBytes,
+            int candidateParallelism,
+            long candidateNativeBytesPerSlot) {
+        if (residentNativeBytes <= 0 || candidateParallelism <= 0 || candidateNativeBytesPerSlot <= 0
+                || candidateNativeBytesPerSlot > Long.MAX_VALUE / candidateParallelism) {
+            return new CapacityEstimate(CapacityStatus.INVALID_ALLOCATION, Optional.empty());
+        }
+        if (fittedCost.isEmpty()) {
+            return new CapacityEstimate(CapacityStatus.NO_QUALIFIED_COST, Optional.empty());
+        }
+        var cost = fittedCost.orElseThrow();
+        double intercept = fixedBaselineSecondsPerRecord.orElse(cost.getZeroMissSecondsPerRecord());
+        double penalty = cost.getMissPenaltySecondsPerRecord();
+        double residentMiss = cost.getResidentMissFraction();
+        if (!Double.isFinite(intercept) || intercept <= 0 || !Double.isFinite(penalty)
+                || penalty <= 0 || !Double.isFinite(residentMiss) || residentMiss < 0 || residentMiss > 1) {
+            return new CapacityEstimate(CapacityStatus.INVALID_COST, Optional.empty());
+        }
+        double shortResidentMiss = mrc == null ? Double.NaN : supportedShortMissAt(mrc, residentNativeBytes);
+        if (!Double.isFinite(shortResidentMiss)) {
+            return new CapacityEstimate(CapacityStatus.RESIDENT_MRC_UNSUPPORTED, Optional.empty());
+        }
+        long candidateNativeBytes = candidateParallelism * candidateNativeBytesPerSlot;
+        double shortCandidateMiss = supportedShortMissAt(mrc, candidateNativeBytes);
+        if (!Double.isFinite(shortCandidateMiss)) {
+            return new CapacityEstimate(CapacityStatus.CANDIDATE_MRC_UNSUPPORTED, Optional.empty());
+        }
+        double candidateMiss = Math.max(0, Math.min(1, residentMiss + (shortCandidateMiss - shortResidentMiss)));
+        double residentService = intercept + penalty * residentMiss;
+        double candidateService = intercept + penalty * candidateMiss;
+        double capacity = candidateParallelism / candidateService;
+        double control = candidateParallelism / residentService;
+        if (!Double.isFinite(residentService) || !Double.isFinite(candidateService)
+                || !Double.isFinite(capacity) || !Double.isFinite(control) || capacity <= 0 || control <= 0) {
+            return new CapacityEstimate(CapacityStatus.INVALID_COST, Optional.empty());
+        }
+        CapacityStatus status = fixedBaselineSecondsPerRecord.isPresent()
+                ? CapacityStatus.FIXED_BASELINE : CapacityStatus.FITTED_BASELINE;
+        return new CapacityEstimate(status,
+                Optional.of(new CapacityPoint(intercept, penalty, residentMiss, residentService,
+                        candidateMiss, candidateService, capacity, control)));
+    }
+
+    /** Use the last knot at or below the allocation, within the observed curve domain. */
+    private static double supportedShortMissAt(MissRateCurve mrc, long nativeBytes) {
         double shortMiss = Double.NaN;
         boolean covered = false;
         long previousBytes = -1;
@@ -254,21 +350,16 @@ public class MemoryParallelismCurve {
             long bytes = point.getCacheSizeBytes();
             double miss = point.getMissRate();
             if (bytes < previousBytes || !Double.isFinite(miss) || miss < 0 || miss > previousMiss) {
-                return builder().targetThroughput(target).build();
+                return Double.NaN;
             }
             previousBytes = bytes;
             previousMiss = miss;
-            if (bytes <= residentBytes) {
+            if (bytes <= nativeBytes) {
                 shortMiss = miss;
             }
-            covered |= bytes >= residentBytes;
+            covered |= bytes >= nativeBytes;
         }
-        if (!covered || !Double.isFinite(shortMiss) || !Double.isFinite(residentMiss)
-                || residentMiss < 0 || residentMiss > 1) {
-            return builder().targetThroughput(target).build();
-        }
-        return calibratedCurve(target, zeroMiss, penalty, minP, maxP, mrc, true, fixedCacheMiB,
-                shortMiss - residentMiss);
+        return covered ? shortMiss : Double.NaN;
     }
 
     private static MemoryParallelismCurve calibratedCurve(

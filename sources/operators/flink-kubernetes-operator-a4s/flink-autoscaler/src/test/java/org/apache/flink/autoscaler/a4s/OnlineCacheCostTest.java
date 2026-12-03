@@ -17,9 +17,13 @@
 
 package org.apache.flink.autoscaler.a4s;
 
+import org.apache.flink.a4s.core.MissRateCurve;
+
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Optional;
+import java.util.OptionalDouble;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -32,6 +36,28 @@ class OnlineCacheCostTest {
 
         assertEquals(0.000100, costs.getZeroMissSecondsPerRecord(), 1e-12);
         assertEquals(0.000040, costs.getMissPenaltySecondsPerRecord(), 1e-12);
+    }
+
+    @Test
+    void residentForwardCapacityReconstructsTheMeasuredBusyCost() {
+        var before = start();
+        var after = end();
+        var fitted = OnlineCacheCost.from(List.of(before), List.of(after));
+        long residentBytes = after.getCapacityBytes();
+        // The short MRC sees a different miss fraction from the fit window.
+        var mrc = new MissRateCurve(List.of(
+                new MissRateCurve.Point(residentBytes / 2, 0.8),
+                new MissRateCurve.Point(residentBytes * 2, 0.3)));
+        var result = MemoryParallelismCurve.estimateHomogeneousCapacity(
+                fitted, OptionalDouble.empty(), mrc, residentBytes, 1, residentBytes);
+        var point = result.getPoint().orElseThrow();
+
+        double measuredBusyCost = (after.getBusyMillis() - before.getBusyMillis())
+                / 1_000 / (after.getRecordsIn() - before.getRecordsIn());
+        assertEquals(measuredBusyCost, point.getResidentBusySecondsPerRecord(), 1e-12);
+        assertEquals(measuredBusyCost, point.getCandidateBusySecondsPerRecord(), 1e-12);
+        assertEquals(1 / measuredBusyCost, point.getCandidateRecordsPerSecond(), 1e-9);
+        assertEquals(fitted.orElseThrow().getResidentMissFraction(), point.getCandidateMissFraction());
     }
 
     @Test

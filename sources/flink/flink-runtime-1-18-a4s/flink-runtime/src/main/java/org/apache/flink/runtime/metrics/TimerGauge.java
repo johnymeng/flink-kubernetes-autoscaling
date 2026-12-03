@@ -152,9 +152,14 @@ public class TimerGauge implements Gauge<Long>, View {
         return previousMaxSingleMeasurement;
     }
 
-    /** @return the accumulated period by the given * TimerGauge. */
+    /** @return the total elapsed time in the measured state, including an ongoing interval. */
     public synchronized long getAccumulatedCount() {
-        return accumulatedCount;
+        // Sample the unpublished tail without moving the periodic reporter's cursor.
+        long unpublished =
+                currentMeasurementStartTS == 0
+                        ? 0
+                        : Math.max(0, clock.absoluteTimeMillis() - currentUpdateTS);
+        return accumulatedCount + unpublished;
     }
 
     @VisibleForTesting
