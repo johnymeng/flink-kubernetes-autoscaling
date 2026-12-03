@@ -48,9 +48,6 @@ import static org.apache.flink.kubernetes.operator.autoscaler.state.KubernetesAu
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.spy;
-import static org.mockito.Mockito.verify;
 
 /** Test for {@link KubernetesAutoScalerStateStore}. */
 @EnableKubernetesMockClient(crud = true)
@@ -131,12 +128,18 @@ public class KubernetesAutoScalerStateStoreTest
 
     @Test
     void skipsDecodingHistoryThatFitsInTheConfigMap() {
-        var store = spy(new KubernetesAutoScalerStateStore(configMapStore));
+        var store =
+                new KubernetesAutoScalerStateStore(configMapStore) {
+                    @Override
+                    public SortedMap<Instant, CollectedMetrics> getCollectedMetrics(
+                            KubernetesJobAutoScalerContext context) {
+                        return Assertions.fail("Decoded metric history that fits in the ConfigMap");
+                    }
+                };
         var history = new TreeMap<Instant, CollectedMetrics>();
         history.put(Instant.EPOCH, new CollectedMetrics(Map.of(), Map.of()));
         store.storeCollectedMetrics(ctx, history);
         store.trimHistoryToMaxCmSize(ctx);
-        verify(store, never()).getCollectedMetrics(ctx);
     }
 
     @Test

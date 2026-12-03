@@ -35,6 +35,7 @@ operator:
     - MemoryParallelismCurveTest
     - CollectedMissRateCurvesTest
   flink-kubernetes-operator:
+    - KubernetesAutoScalerStateStoreTest
     - NativeMemoryScalingTest
     - NativeFlinkServiceTest
 native:
