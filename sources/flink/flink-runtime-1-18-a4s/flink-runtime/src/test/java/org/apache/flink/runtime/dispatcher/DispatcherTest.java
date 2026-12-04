@@ -1472,7 +1472,7 @@ public class DispatcherTest extends AbstractDispatcherTest {
         assertThatFuture(gateway.updateJustinResourceRequirements(jobId, guarded))
                 .eventuallyFailsWith(ExecutionException.class)
                 .withCauseInstanceOf(StaleJustinExecutionException.class);
-        assertThat(persistedRequirements).isNotDone();
+        assertFalse("Rejected requirements must not be persisted", persistedRequirements.isDone());
     }
 
     @Test
