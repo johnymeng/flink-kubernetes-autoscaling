@@ -31,6 +31,7 @@ import org.apache.flink.runtime.rest.messages.job.justin.JustinResourceRequireme
 import org.apache.flink.runtime.rest.messages.job.justin.JustinResourceRequirementsHeaders;
 import org.apache.flink.runtime.rest.util.RestMapperUtils;
 import org.apache.flink.runtime.webmonitor.RestfulGateway;
+import org.apache.flink.runtime.webmonitor.TestingRestfulGateway;
 
 import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.databind.JsonNode;
 import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.databind.ObjectMapper;
@@ -46,8 +47,6 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
 
 /** Tests compatibility of the Justin requirements response across client versions. */
 class JustinResourceRequirementsHandlerTest {
@@ -73,11 +72,26 @@ class JustinResourceRequirementsHandlerTest {
                                         applied)),
                         "execution-token",
                         statefulRescaleAvailable);
-        final RestfulGateway gateway = mock(RestfulGateway.class);
-        when(gateway.requestJustinResourceRequirements(jobId))
-                .thenReturn(CompletableFuture.completedFuture(requirements));
-        when(gateway.requestJustinResourceRequirements(jobId, true))
-                .thenReturn(CompletableFuture.completedFuture(requirements));
+        final RestfulGateway gateway =
+                new TestingRestfulGateway() {
+                    @Override
+                    public CompletableFuture<JustinResourceRequirements>
+                            requestJustinResourceRequirements(JobID requestedJobId) {
+                        assertThat(requestedJobId).isEqualTo(jobId);
+                        assertThat(includeToken).isFalse();
+                        return CompletableFuture.completedFuture(requirements);
+                    }
+
+                    @Override
+                    public CompletableFuture<JustinResourceRequirements>
+                            requestJustinResourceRequirements(
+                                    JobID requestedJobId, boolean includeExecutionToken) {
+                        assertThat(requestedJobId).isEqualTo(jobId);
+                        assertThat(includeToken).isTrue();
+                        assertThat(includeExecutionToken).isTrue();
+                        return CompletableFuture.completedFuture(requirements);
+                    }
+                };
         final JustinResourceRequirementsHandler handler =
                 new JustinResourceRequirementsHandler(
                         () -> CompletableFuture.completedFuture(gateway),

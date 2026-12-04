@@ -32,10 +32,14 @@ jobs:
         run: |
           scripts/ci/lint.sh "$PREVIOUS_SHA"
           scripts/ci/check-manifests.sh
-          scripts/ci/check-java-style.sh "$PREVIOUS_SHA"
           scripts/ci/test-tooling.sh
       - run: scripts/ci/test-native.sh default "$RUNNER_TEMP/native"
       - run: scripts/ci/test-java.sh "$RUNNER_TEMP/native"
+      - name: Enforce Java style on changed code
+        env:
+          PREVIOUS_SHA: ${{ github.event.before }}
+          MAVEN_OPTS: -Dmaven.repo.local=${{ runner.temp }}/native/maven-a4s
+        run: scripts/ci/check-java-style.sh "$PREVIOUS_SHA"
       - run: scripts/ci/package-stack.sh "$RUNNER_TEMP/native"
       - run: scripts/ci/stateful-smoke.sh "a4s-benchmark:$GITHUB_SHA" "a4s-operator:$GITHUB_SHA" "$RUNNER_TEMP/smoke"
       - name: Export exactly the tested images

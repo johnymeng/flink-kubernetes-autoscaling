@@ -157,11 +157,6 @@ import static org.junit.Assert.assertThat;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.spy;
-import static org.mockito.Mockito.verify;
 
 /** Test for the {@link Dispatcher} component. */
 public class DispatcherTest extends AbstractDispatcherTest {
@@ -1446,7 +1441,14 @@ public class DispatcherTest extends AbstractDispatcherTest {
     @Test
     public void rejectedConditionalJustinUpdateDoesNotPersistRequirements() throws Exception {
         configuration.set(JobManagerOptions.SCHEDULER, JobManagerOptions.SchedulerType.Adaptive);
-        final TestingJobGraphStore jobGraphStore = spy(TestingJobGraphStore.newBuilder().build());
+        final CompletableFuture<JustinResourceRequirements> persistedRequirements =
+                new CompletableFuture<>();
+        final TestingJobGraphStore jobGraphStore =
+                TestingJobGraphStore.newBuilder()
+                        .setPutJustinResourceRequirementsConsumer(
+                                (ignoredJobId, requirements) ->
+                                        persistedRequirements.complete(requirements))
+                        .build();
         haServices.setJobGraphStore(jobGraphStore);
         jobGraphStore.start(null);
         dispatcher =
@@ -1470,7 +1472,7 @@ public class DispatcherTest extends AbstractDispatcherTest {
         assertThatFuture(gateway.updateJustinResourceRequirements(jobId, guarded))
                 .eventuallyFailsWith(ExecutionException.class)
                 .withCauseInstanceOf(StaleJustinExecutionException.class);
-        verify(jobGraphStore, never()).putJustinResourceRequirements(eq(jobId), any());
+        assertThat(persistedRequirements).isNotDone();
     }
 
     @Test

@@ -96,10 +96,12 @@ jobs:
         with:
           name: a4s-native
           path: ${{ runner.temp }}/native
-      - name: Enforce Java style on changed code
-        run: scripts/ci/check-java-style.sh "$A4S_CI_BASE"
       - name: Build Flink and test runtime and operator
         run: scripts/ci/test-java.sh "$RUNNER_TEMP/native"
+      - name: Enforce Java style on changed code
+        env:
+          MAVEN_OPTS: -Dmaven.repo.local=${{ runner.temp }}/native/maven-a4s
+        run: scripts/ci/check-java-style.sh "$A4S_CI_BASE"
       - name: Package and inspect the tested build
         run: scripts/ci/package-stack.sh "$RUNNER_TEMP/native"
       - name: Export packaged images for cluster tests
