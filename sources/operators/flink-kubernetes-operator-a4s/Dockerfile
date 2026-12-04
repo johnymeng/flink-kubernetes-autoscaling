@@ -16,6 +16,7 @@
 # limitations under the License.
 ################################################################################
 # Build
+ARG ARTIFACT_STAGE=build
 ARG MAVEN_IMAGE=maven:3.8.8-eclipse-temurin-11@sha256:25d160c54fe5249795ffe4c4ab10fb0b305c746a7721d699b28d48de3e1347fd
 ARG JRE_IMAGE=eclipse-temurin:11-jre-jammy@sha256:c5995c158f8a12d78ba69a2d92ea784e57c5ddcaf458159df9a25ed4c9315cf7
 FROM ${MAVEN_IMAGE} AS build
@@ -40,7 +41,7 @@ RUN mvn -B -ntp -f /flink-src/pom.xml -T 4 \
     -am install -DskipTests -Dspotless.check.skip=true -Drat.skip=true -Dcheckstyle.skip
 RUN mvn -B -ntp clean install \
     -pl flink-kubernetes-standalone,flink-kubernetes-operator-api,flink-kubernetes-operator,flink-autoscaler,flink-kubernetes-webhook \
-    -Dspotless.check.skip=true -Dcheckstyle.skip -DskipTests -Drat.skip=true -Dfabric8.httpclient.impl="$HTTP_CLIENT"
+    -Dspotless.check.skip=true -Dcheckstyle.skip -DskipTests="$SKIP_TESTS" -Drat.skip=true -Dfabric8.httpclient.impl="$HTTP_CLIENT"
 
 RUN cd /app/tools/license; mkdir jars; cd jars; \
     cp /app/flink-kubernetes-operator/target/flink-kubernetes-operator-*-shaded.jar . && \
@@ -48,6 +49,11 @@ RUN cd /app/tools/license; mkdir jars; cd jars; \
     cp /app/flink-kubernetes-standalone/target/flink-kubernetes-standalone-*.jar . && \
     cp -r /app/flink-kubernetes-operator/target/plugins ./plugins && \
     cd ../ && ./collect_license_files.sh ./jars ./licenses-output
+
+FROM scratch AS checked-artifacts
+COPY --from=ci-artifacts / /
+
+FROM ${ARTIFACT_STAGE} AS artifacts
 
 # stage
 FROM ${JRE_IMAGE}
@@ -67,13 +73,13 @@ RUN groupadd --system --gid=9999 flink && \
 
 RUN chown -R flink:flink $FLINK_HOME
 
-COPY --chown=flink:flink --from=build /app/flink-kubernetes-operator/target/$OPERATOR_JAR .
-COPY --chown=flink:flink --from=build /app/flink-kubernetes-webhook/target/$WEBHOOK_JAR .
-COPY --chown=flink:flink --from=build /app/flink-kubernetes-standalone/target/$KUBERNETES_STANDALONE_JAR .
-COPY --chown=flink:flink --from=build /app/flink-kubernetes-operator/target/plugins $FLINK_HOME/plugins
-COPY --chown=flink:flink --from=build /app/tools/license/licenses-output/NOTICE .
-COPY --chown=flink:flink --from=build /app/tools/license/licenses-output/licenses ./licenses
-COPY --chown=flink:flink --from=build /app/LICENSE ./LICENSE
+COPY --chown=flink:flink --from=artifacts /app/flink-kubernetes-operator/target/$OPERATOR_JAR .
+COPY --chown=flink:flink --from=artifacts /app/flink-kubernetes-webhook/target/$WEBHOOK_JAR .
+COPY --chown=flink:flink --from=artifacts /app/flink-kubernetes-standalone/target/$KUBERNETES_STANDALONE_JAR .
+COPY --chown=flink:flink --from=artifacts /app/flink-kubernetes-operator/target/plugins $FLINK_HOME/plugins
+COPY --chown=flink:flink --from=artifacts /app/tools/license/licenses-output/NOTICE .
+COPY --chown=flink:flink --from=artifacts /app/tools/license/licenses-output/licenses ./licenses
+COPY --chown=flink:flink --from=artifacts /app/LICENSE ./LICENSE
 COPY --chown=flink:flink docker-entrypoint.sh /
 
 ARG SKIP_OS_UPDATE=true

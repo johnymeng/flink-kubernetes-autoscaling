@@ -24,35 +24,38 @@ import org.apache.flink.a4s.core.StackDistanceHistogram;
 import org.apache.flink.api.common.JobID;
 import org.apache.flink.api.common.time.Time;
 import org.apache.flink.configuration.MetricOptions;
+import org.apache.flink.runtime.clusterframework.types.ResourceProfile;
 import org.apache.flink.runtime.execution.ExecutionState;
 import org.apache.flink.runtime.executiongraph.ArchivedExecution;
 import org.apache.flink.runtime.executiongraph.ArchivedExecutionGraph;
 import org.apache.flink.runtime.executiongraph.ArchivedExecutionJobVertex;
 import org.apache.flink.runtime.executiongraph.ArchivedExecutionVertex;
+import org.apache.flink.runtime.executiongraph.ExecutionAttemptID;
+import org.apache.flink.runtime.executiongraph.ExecutionGraphID;
+import org.apache.flink.runtime.executiongraph.ExecutionHistory;
 import org.apache.flink.runtime.jobgraph.JobVertexID;
-import org.apache.flink.runtime.metrics.MetricNames;
 import org.apache.flink.runtime.metrics.dump.MetricDump;
 import org.apache.flink.runtime.metrics.dump.QueryScopeInfo;
 import org.apache.flink.runtime.rest.handler.HandlerRequest;
 import org.apache.flink.runtime.rest.handler.legacy.metrics.MetricFetcher;
 import org.apache.flink.runtime.rest.handler.legacy.metrics.MetricFetcherImpl;
 import org.apache.flink.runtime.rest.handler.legacy.metrics.MetricStore;
+import org.apache.flink.runtime.rest.handler.legacy.utils.ArchivedExecutionGraphBuilder;
 import org.apache.flink.runtime.rest.messages.EmptyRequestBody;
 import org.apache.flink.runtime.rest.messages.JobIDPathParameter;
 import org.apache.flink.runtime.rest.messages.JobVertexIdPathParameter;
 import org.apache.flink.runtime.rest.messages.job.metrics.A4SAggregatedMetricsResponseBody;
 import org.apache.flink.runtime.rest.util.RestMapperUtils;
+import org.apache.flink.runtime.scheduler.strategy.ExecutionVertexID;
 import org.apache.flink.runtime.webmonitor.RestfulGateway;
+import org.apache.flink.runtime.webmonitor.TestingRestfulGateway;
 import org.apache.flink.runtime.webmonitor.retriever.GatewayRetriever;
 import org.apache.flink.testutils.TestingUtils;
 import org.apache.flink.util.TestLogger;
 import org.apache.flink.util.concurrent.Executors;
 
-import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
-import org.mockito.Mock;
-import org.mockito.MockitoAnnotations;
 
 import java.util.Collections;
 import java.util.HashMap;
@@ -60,7 +63,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 
-import static org.apache.flink.runtime.executiongraph.ExecutionGraphTestUtils.createExecutionAttemptId;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.closeTo;
 import static org.hamcrest.Matchers.equalTo;
@@ -68,27 +70,23 @@ import static org.hamcrest.Matchers.hasSize;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
 
 /** Tests for {@link A4SAggregatingVertexMetricsHandler}. */
 public class A4SAggregatingVertexMetricsHandlerTest extends TestLogger {
 
     private static final Time TIMEOUT = Time.milliseconds(50L);
 
-    @Mock private RestfulGateway restfulGateway;
+    private RestfulGateway restfulGateway;
 
     private JobID jobId;
     private JobVertexID jobVertexId;
     private MetricFetcher metricFetcher;
     private MetricStore metricStore;
     private A4SAggregatingVertexMetricsHandler handler;
-    private AutoCloseable mocks;
 
     @Before
     public void setUp() {
-        mocks = MockitoAnnotations.openMocks(this);
-
+        restfulGateway = new TestingRestfulGateway.Builder().build();
         jobId = JobID.generate();
         jobVertexId = new JobVertexID();
         metricFetcher =
@@ -117,13 +115,6 @@ public class A4SAggregatingVertexMetricsHandlerTest extends TestLogger {
                         metricFetcher);
     }
 
-    @After
-    public void tearDown() throws Exception {
-        if (mocks != null) {
-            mocks.close();
-        }
-    }
-
     private HandlerRequest<EmptyRequestBody> createRequest(String jobId, String jobVertexId)
             throws Exception {
         Map<String, String> pathParameters = new HashMap<>();
@@ -140,23 +131,60 @@ public class A4SAggregatingVertexMetricsHandlerTest extends TestLogger {
 
     @Test
     public void testShardsRequiresTheCurrentAttemptAndClipsFinalCacheSize() throws Exception {
-        ArchivedExecutionGraph graph = mock(ArchivedExecutionGraph.class);
-        ArchivedExecutionJobVertex vertex = mock(ArchivedExecutionJobVertex.class);
-        ArchivedExecutionVertex task = mock(ArchivedExecutionVertex.class);
-        ArchivedExecution attempt = mock(ArchivedExecution.class);
-        when(restfulGateway.requestJob(jobId, TIMEOUT))
-                .thenReturn(CompletableFuture.completedFuture(graph));
-        when(graph.getJobVertex(jobVertexId)).thenReturn(vertex);
-        when(vertex.getParallelism()).thenReturn(1);
-        when(vertex.getTaskVertices()).thenReturn(new ArchivedExecutionVertex[] {task});
-        when(task.getExecutionState()).thenReturn(ExecutionState.RUNNING);
-        when(task.getCurrentExecutionAttempt()).thenReturn(attempt);
-        when(attempt.getAttemptNumber()).thenReturn(1);
+        ExecutionAttemptID attemptId =
+                new ExecutionAttemptID(
+                        new ExecutionGraphID(), new ExecutionVertexID(jobVertexId, 0), 1);
+        long[] timestamps = new long[ExecutionState.values().length];
+        ArchivedExecution attempt =
+                new ArchivedExecution(
+                        null,
+                        null,
+                        attemptId,
+                        ExecutionState.RUNNING,
+                        null,
+                        null,
+                        null,
+                        timestamps,
+                        timestamps);
+        ArchivedExecutionVertex task =
+                new ArchivedExecutionVertex(0, "join", attempt, new ExecutionHistory(1));
+        ArchivedExecutionJobVertex vertex =
+                new ArchivedExecutionJobVertex(
+                        new ArchivedExecutionVertex[] {task},
+                        jobVertexId,
+                        "join",
+                        1,
+                        1,
+                        ResourceProfile.UNKNOWN,
+                        null);
+        ArchivedExecutionGraph graph =
+                new ArchivedExecutionGraphBuilder()
+                        .setJobID(jobId)
+                        .setTasks(Collections.singletonMap(jobVertexId, vertex))
+                        .build();
+        restfulGateway =
+                new TestingRestfulGateway.Builder()
+                        .setRequestJobFunction(ignored -> CompletableFuture.completedFuture(graph))
+                        .build();
 
         String histogram =
                 StackDistanceHistogram.fromShardsMrcArray(
-                                new long[] {Double.doubleToRawLongBits(1.0), 7, 3, 8,
-                                    4, 4, 0, 0, 0, 0, 1, 0, 1, 2})
+                                new long[] {
+                                    Double.doubleToRawLongBits(1.0),
+                                    7,
+                                    3,
+                                    8,
+                                    4,
+                                    4,
+                                    0,
+                                    0,
+                                    0,
+                                    0,
+                                    1,
+                                    0,
+                                    1,
+                                    2
+                                })
                         .toMetricString();
         putShardsHistogram(0, histogram);
         HandlerRequest<EmptyRequestBody> request =
@@ -186,14 +214,7 @@ public class A4SAggregatingVertexMetricsHandlerTest extends TestLogger {
 
     @Test
     public void testSlotCacheCapacityRequiresDistinctCurrentAllocations() throws Exception {
-        ArchivedExecutionGraph graph = mock(ArchivedExecutionGraph.class);
-        ArchivedExecutionJobVertex vertex = mock(ArchivedExecutionJobVertex.class);
-        when(restfulGateway.requestJob(jobId, TIMEOUT))
-                .thenReturn(CompletableFuture.completedFuture(graph));
-        when(graph.getJobVertex(jobVertexId)).thenReturn(vertex);
-        when(vertex.getParallelism()).thenReturn(2);
-        ArchivedExecutionVertex[] tasks = {runningTask(0, 1), runningTask(1, 2)};
-        when(vertex.getTaskVertices()).thenReturn(tasks);
+        setRunningTasks(runningTask(0, 1), runningTask(1, 2));
         Map<String, String> paths = new HashMap<>();
         paths.put(JobIDPathParameter.KEY, jobId.toString());
         paths.put(JobVertexIdPathParameter.KEY, jobVertexId.toString());
@@ -263,14 +284,7 @@ public class A4SAggregatingVertexMetricsHandlerTest extends TestLogger {
 
     @Test
     public void testSlotCacheUsageUsesNewestSampleOncePerCurrentCache() throws Exception {
-        ArchivedExecutionGraph graph = mock(ArchivedExecutionGraph.class);
-        ArchivedExecutionJobVertex vertex = mock(ArchivedExecutionJobVertex.class);
-        when(restfulGateway.requestJob(jobId, TIMEOUT))
-                .thenReturn(CompletableFuture.completedFuture(graph));
-        when(graph.getJobVertex(jobVertexId)).thenReturn(vertex);
-        when(vertex.getParallelism()).thenReturn(2);
-        ArchivedExecutionVertex[] tasks = {runningTask(0, 1), runningTask(1, 2)};
-        when(vertex.getTaskVertices()).thenReturn(tasks);
+        setRunningTasks(runningTask(0, 1), runningTask(1, 2));
         Map<String, String> paths = new HashMap<>();
         paths.put(JobIDPathParameter.KEY, jobId.toString());
         paths.put(JobVertexIdPathParameter.KEY, jobVertexId.toString());
@@ -344,14 +358,7 @@ public class A4SAggregatingVertexMetricsHandlerTest extends TestLogger {
 
     @Test
     public void testCacheCountersUseLatestSampleOfEachCurrentDatabase() throws Exception {
-        ArchivedExecutionGraph graph = mock(ArchivedExecutionGraph.class);
-        ArchivedExecutionJobVertex vertex = mock(ArchivedExecutionJobVertex.class);
-        when(restfulGateway.requestJob(jobId, TIMEOUT))
-                .thenReturn(CompletableFuture.completedFuture(graph));
-        when(graph.getJobVertex(jobVertexId)).thenReturn(vertex);
-        when(vertex.getParallelism()).thenReturn(2);
-        ArchivedExecutionVertex[] tasks = {runningTask(0, 1), runningTask(1, 2)};
-        when(vertex.getTaskVertices()).thenReturn(tasks);
+        setRunningTasks(runningTask(0, 1), runningTask(1, 2));
         Map<String, String> paths = new HashMap<>();
         paths.put(JobIDPathParameter.KEY, jobId.toString());
         paths.put(JobVertexIdPathParameter.KEY, jobVertexId.toString());
@@ -428,14 +435,7 @@ public class A4SAggregatingVertexMetricsHandlerTest extends TestLogger {
 
     @Test
     public void testStateAccessTimingUsesOnlyCurrentCompleteDatabaseSamples() throws Exception {
-        ArchivedExecutionGraph graph = mock(ArchivedExecutionGraph.class);
-        ArchivedExecutionJobVertex vertex = mock(ArchivedExecutionJobVertex.class);
-        when(restfulGateway.requestJob(jobId, TIMEOUT))
-                .thenReturn(CompletableFuture.completedFuture(graph));
-        when(graph.getJobVertex(jobVertexId)).thenReturn(vertex);
-        when(vertex.getParallelism()).thenReturn(2);
-        ArchivedExecutionVertex[] tasks = {runningTask(0, 1), runningTask(1, 2)};
-        when(vertex.getTaskVertices()).thenReturn(tasks);
+        setRunningTasks(runningTask(0, 1), runningTask(1, 2));
         Map<String, String> paths = new HashMap<>();
         paths.put(JobIDPathParameter.KEY, jobId.toString());
         paths.put(JobVertexIdPathParameter.KEY, jobVertexId.toString());
@@ -476,14 +476,7 @@ public class A4SAggregatingVertexMetricsHandlerTest extends TestLogger {
 
     @Test
     public void testLiveStateSizeCountsDistinctDatabasesFromCurrentAttempts() throws Exception {
-        ArchivedExecutionGraph graph = mock(ArchivedExecutionGraph.class);
-        ArchivedExecutionJobVertex vertex = mock(ArchivedExecutionJobVertex.class);
-        when(restfulGateway.requestJob(jobId, TIMEOUT))
-                .thenReturn(CompletableFuture.completedFuture(graph));
-        when(graph.getJobVertex(jobVertexId)).thenReturn(vertex);
-        when(vertex.getParallelism()).thenReturn(2);
-        ArchivedExecutionVertex[] tasks = {runningTask(0, 1), runningTask(1, 2)};
-        when(vertex.getTaskVertices()).thenReturn(tasks);
+        setRunningTasks(runningTask(0, 1), runningTask(1, 2));
         Map<String, String> paths = new HashMap<>();
         paths.put(JobIDPathParameter.KEY, jobId.toString());
         paths.put(JobVertexIdPathParameter.KEY, jobVertexId.toString());
@@ -542,19 +535,9 @@ public class A4SAggregatingVertexMetricsHandlerTest extends TestLogger {
 
     @Test
     public void testTaskTimesRequireAllCountersAndTrackAttemptIdentity() throws Exception {
-        ArchivedExecutionGraph graph = mock(ArchivedExecutionGraph.class);
-        ArchivedExecutionJobVertex vertex = mock(ArchivedExecutionJobVertex.class);
-        when(restfulGateway.requestJob(jobId, TIMEOUT))
-                .thenReturn(CompletableFuture.completedFuture(graph));
-        when(graph.getJobVertex(jobVertexId)).thenReturn(vertex);
-        when(vertex.getParallelism()).thenReturn(2);
         ArchivedExecutionVertex first = runningTask(0, 1);
         ArchivedExecutionVertex second = runningTask(1, 2);
-        ArchivedExecution firstAttempt = first.getCurrentExecutionAttempt();
-        ArchivedExecution secondAttempt = second.getCurrentExecutionAttempt();
-        when(firstAttempt.getAttemptId()).thenReturn(createExecutionAttemptId());
-        when(secondAttempt.getAttemptId()).thenReturn(createExecutionAttemptId());
-        when(vertex.getTaskVertices()).thenReturn(new ArchivedExecutionVertex[] {first, second});
+        setRunningTasks(first, second);
         Map<String, String> paths = new HashMap<>();
         paths.put(JobIDPathParameter.KEY, jobId.toString());
         paths.put(JobVertexIdPathParameter.KEY, jobVertexId.toString());
@@ -580,14 +563,14 @@ public class A4SAggregatingVertexMetricsHandlerTest extends TestLogger {
         assertEquals(1500L, times.idleMillis);
         assertEquals(20L, times.backpressuredMillis);
 
-        when(vertex.getTaskVertices()).thenReturn(new ArchivedExecutionVertex[] {second, first});
+        setRunningTasks(second, first);
         assertEquals(
                 times.rosterId,
                 handler.handleRequest(request, restfulGateway)
                         .get()
                         .getObservedTaskTimes()
                         .rosterId);
-        when(secondAttempt.getAttemptId()).thenReturn(createExecutionAttemptId());
+        setRunningTasks(runningTask(1, 2), first);
         assertFalse(
                 times.rosterId.equals(
                         handler.handleRequest(request, restfulGateway)
@@ -616,14 +599,7 @@ public class A4SAggregatingVertexMetricsHandlerTest extends TestLogger {
 
     @Test
     public void testSourceBacklogRequiresEveryCurrentAttempt() throws Exception {
-        ArchivedExecutionGraph graph = mock(ArchivedExecutionGraph.class);
-        ArchivedExecutionJobVertex vertex = mock(ArchivedExecutionJobVertex.class);
-        when(restfulGateway.requestJob(jobId, TIMEOUT))
-                .thenReturn(CompletableFuture.completedFuture(graph));
-        when(graph.getJobVertex(jobVertexId)).thenReturn(vertex);
-        when(vertex.getParallelism()).thenReturn(2);
-        ArchivedExecutionVertex[] tasks = {runningTask(0, 1), runningTask(1, 2)};
-        when(vertex.getTaskVertices()).thenReturn(tasks);
+        setRunningTasks(runningTask(0, 1), runningTask(1, 2));
 
         Map<String, String> paths = new HashMap<>();
         paths.put(JobIDPathParameter.KEY, jobId.toString());
@@ -685,15 +661,46 @@ public class A4SAggregatingVertexMetricsHandlerTest extends TestLogger {
                         .getObservedSourceBacklogRecords());
     }
 
-    private static ArchivedExecutionVertex runningTask(int index, int attemptNumber) {
-        ArchivedExecutionVertex task = mock(ArchivedExecutionVertex.class);
-        ArchivedExecution attempt = mock(ArchivedExecution.class);
-        when(task.getExecutionState()).thenReturn(ExecutionState.RUNNING);
-        when(task.getParallelSubtaskIndex()).thenReturn(index);
-        when(task.getCurrentExecutionAttempt()).thenReturn(attempt);
-        when(task.getCurrentExecutions()).thenReturn(Collections.singletonList(attempt));
-        when(attempt.getAttemptNumber()).thenReturn(attemptNumber);
-        return task;
+    private ArchivedExecutionVertex runningTask(int index, int attemptNumber) {
+        ExecutionAttemptID attemptId =
+                new ExecutionAttemptID(
+                        new ExecutionGraphID(),
+                        new ExecutionVertexID(jobVertexId, index),
+                        attemptNumber);
+        long[] timestamps = new long[ExecutionState.values().length];
+        ArchivedExecution attempt =
+                new ArchivedExecution(
+                        null,
+                        null,
+                        attemptId,
+                        ExecutionState.RUNNING,
+                        null,
+                        null,
+                        null,
+                        timestamps,
+                        timestamps);
+        return new ArchivedExecutionVertex(index, "join", attempt, new ExecutionHistory(1));
+    }
+
+    private void setRunningTasks(ArchivedExecutionVertex... tasks) {
+        ArchivedExecutionJobVertex vertex =
+                new ArchivedExecutionJobVertex(
+                        tasks,
+                        jobVertexId,
+                        "join",
+                        tasks.length,
+                        tasks.length,
+                        ResourceProfile.UNKNOWN,
+                        null);
+        ArchivedExecutionGraph graph =
+                new ArchivedExecutionGraphBuilder()
+                        .setJobID(jobId)
+                        .setTasks(Collections.singletonMap(jobVertexId, vertex))
+                        .build();
+        restfulGateway =
+                new TestingRestfulGateway.Builder()
+                        .setRequestJobFunction(ignored -> CompletableFuture.completedFuture(graph))
+                        .build();
     }
 
     private void putPendingRecords(int index, int attempt, String scope, String value) {

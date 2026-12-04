@@ -13,6 +13,8 @@
 
   <properties>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <flink.version>1.18.1</flink.version>
+    <flink.scope>compile</flink.scope>
     <maven.compiler.release>11</maven.compiler.release>
     <maven.compiler.source>11</maven.compiler.source>
     <maven.compiler.target>11</maven.compiler.target>
@@ -22,12 +24,14 @@
     <dependency>
       <groupId>org.apache.flink</groupId>
       <artifactId>flink-streaming-java</artifactId>
-      <version>1.18.1</version>
+      <version>${flink.version}</version>
+      <scope>${flink.scope}</scope>
     </dependency>
       <dependency>
           <groupId>org.apache.flink</groupId>
           <artifactId>flink-statebackend-rocksdb</artifactId>
-          <version>1.18.1</version>
+          <version>${flink.version}</version>
+          <scope>${flink.scope}</scope>
       </dependency>
     <dependency>
       <groupId>org.apache.beam</groupId>
