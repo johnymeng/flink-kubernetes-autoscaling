@@ -77,8 +77,11 @@ def pair(run, operator_log, horizon):
         timestamp = issue["issue_epoch"]
         initial = min(observations, key=lambda row: abs(row["epoch"] - timestamp), default=None)
         identities = roster(initial, vertex) if initial is not None and abs(initial["epoch"] - timestamp) <= step / 2 else None
-        if identities and len(identities[1]) != issue["parallelism"]:
-            identities = None
+        expected = {tuple(attempt.rsplit("_", 3)[-3:]) for attempt in issue["runtime_attempts"].split(",")}
+        if identities:
+            observed = {(vertex, str(task[0]), str(task[1])) for task in identities[1]}
+            if len(observed) != issue["parallelism"] or observed != expected or not identities[2]:
+                identities = None
         if identities:
             bucket = min(samples, key=lambda row: abs(float(row["timestamp_epoch"]) - timestamp))
             predictions[bucket["timestamp_epoch"]] = issue["predicted_capacity_records_s"]
