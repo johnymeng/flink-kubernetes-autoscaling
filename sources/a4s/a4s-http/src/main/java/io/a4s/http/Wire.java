@@ -24,7 +24,9 @@ import com.fasterxml.jackson.databind.MapperFeature;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import io.a4s.api.EvaluationRequest;
+import io.a4s.api.CacheMemoryConversion;
 import io.a4s.api.OperatorTelemetry;
+import io.a4s.api.PolicyConfiguration;
 import java.io.IOException;
 
 public final class Wire {
@@ -43,11 +45,17 @@ public final class Wire {
                     .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
                     .enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
                     .addMixIn(OperatorTelemetry.class, OperatorTelemetryFields.class)
+                    .addMixIn(PolicyConfiguration.class, PolicyConfigurationFields.class)
                     .build();
 
     private abstract static class OperatorTelemetryFields {
         @JsonInclude(JsonInclude.Include.NON_NULL)
         public Long observedBlockCacheCapacityBytes;
+    }
+
+    private abstract static class PolicyConfigurationFields {
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        public CacheMemoryConversion cacheMemoryConversion;
     }
 
     private Wire() {}

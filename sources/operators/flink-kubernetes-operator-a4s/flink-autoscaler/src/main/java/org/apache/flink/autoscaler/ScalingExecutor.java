@@ -208,8 +208,12 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
         ScalingPlan plan = null;
         long evaluationStart = System.nanoTime();
         if (a4sEnabled && !standaloneA4s) {
+            var conversion = Flink118A4sAdapter.managedCacheConversion(conf);
             var decisions =
-                    new A4S(jobTopology, evaluatedMetrics, scalingSummaries).makeDecision(conf);
+                    conversion == null
+                            ? Map.<JobVertexID, A4S.Decision>of()
+                            : new A4S(jobTopology, evaluatedMetrics, scalingSummaries)
+                                    .makeDecision(conf);
             if (!decisions.isEmpty() || !scalingSummaries.isEmpty()) {
                 var currentRequirements =
                         currentLayout == null ? readResourceRequirements(context) : currentLayout;
@@ -226,7 +230,14 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
                     }
                     var profile = currentProfile;
                     var decision = decisions.get(id);
-                    if (decision != null && !excluded.contains(id.toHexString())) {
+                    if (decision != null
+                            && !excluded.contains(id.toHexString())
+                            && Flink118A4sAdapter.ownsManagedCache(
+                                    jobTopology,
+                                    id,
+                                    currentProfile,
+                                    evaluatedMetrics.getObservedBlockCacheCapacities().get(id),
+                                    conversion)) {
                         int currentParallelism = (int) metrics.get(PARALLELISM).getCurrent();
                         int targetParallelism = decision.getParallelism();
                         if (currentParallelism == targetParallelism) {
@@ -244,18 +255,26 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
                                     new ScalingSummary(
                                             currentParallelism, targetParallelism, metrics));
                         }
-                        double memoryMb =
+                        // The legacy MPC already returns a per-task cache size. Convert its
+                        // byte domain once, without applying another parallelism divisor.
+                        long managedBytes =
                                 conf.get(A4S_MANAGED_MEMORY_OVERRIDE_ENABLED)
-                                        ? conf.get(A4S_MANAGED_MEMORY_OVERRIDE_MB)
-                                        : decision.getMemoryMB() + conf.get(A4S_MEMORY_BASE_MB);
-                        if (!Double.isFinite(memoryMb) || memoryMb <= 0) {
+                                        ? MemorySize.ofMebiBytes(
+                                                        conf.get(A4S_MANAGED_MEMORY_OVERRIDE_MB))
+                                                .getBytes()
+                                        : Math.addExact(
+                                                conversion.managedBytesForCache(
+                                                        Flink118A4sAdapter.mibToBytesRoundedUp(
+                                                                decision.getMemoryMB())),
+                                                Flink118A4sAdapter.mibToBytesRoundedUp(
+                                                        conf.get(A4S_MEMORY_BASE_MB)));
+                        if (managedBytes <= 0) {
                             throw new IllegalArgumentException(
-                                    "Invalid A4S managed memory: " + memoryMb);
+                                    "Invalid A4S managed memory: " + managedBytes);
                         }
                         profile =
                                 ResourceProfile.newBuilder(currentProfile)
-                                        .setManagedMemory(
-                                                MemorySize.ofMebiBytes((long) Math.ceil(memoryMb)))
+                                        .setManagedMemory(new MemorySize(managedBytes))
                                         .build();
                     }
                     // Vertices without a usable A4S decision retain their deployed resources.

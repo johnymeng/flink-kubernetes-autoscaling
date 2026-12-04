@@ -408,7 +408,9 @@ public class ScalingExecutorTest {
                                 stateful,
                                 new MissRateCurve(
                                         java.util.List.of(
-                                                new MissRateCurve.Point(18L * 1024 * 1024, 0.1)))));
+                                                new MissRateCurve.Point(18L * 1024 * 1024, 0.1),
+                                                new MissRateCurve.Point(
+                                                        128L * 1024 * 1024, 0.05)))));
         if (!standalone) {
             metrics.setMemoryParallelismCurves(
                     Map.of(
@@ -548,7 +550,10 @@ public class ScalingExecutorTest {
                         now,
                         topology,
                         new DelayedScaleDown()));
-        var expected = ResourceProfile.newBuilder(original).setManagedMemoryMB(34).build();
+        var expected =
+                ResourceProfile.newBuilder(original)
+                        .setManagedMemory(new MemorySize(39_426_458L))
+                        .build();
         var expectedProfiles =
                 Map.of(
                         source.toString(),
@@ -795,7 +800,7 @@ public class ScalingExecutorTest {
                 .containsEntry(
                         vertex.toHexString(),
                         ResourceProfile.newBuilder(original)
-                                .setManagedMemoryMB(116)
+                                .setManagedMemoryMB(76)
                                 .build()
                                 .toString());
     }
@@ -962,7 +967,9 @@ public class ScalingExecutorTest {
                                 vertex,
                                 new MissRateCurve(
                                         java.util.List.of(
-                                                new MissRateCurve.Point(18L * 1024 * 1024, 0.1)))));
+                                                new MissRateCurve.Point(18L * 1024 * 1024, 0.1),
+                                                new MissRateCurve.Point(
+                                                        128L * 1024 * 1024, 0.05)))));
         var now = Instant.now();
         metrics.setWindowStart(now.minusSeconds(10));
         metrics.setWindowEnd(now);

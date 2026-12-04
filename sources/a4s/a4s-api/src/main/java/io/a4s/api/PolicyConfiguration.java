@@ -20,7 +20,7 @@ package io.a4s.api;
 import java.beans.ConstructorProperties;
 import java.util.Objects;
 
-/** Fixed-latency cost policy and optional legacy slot reservation conversion. */
+/** Fixed-latency cost policy and optional mapping from physical cache to managed memory. */
 public final class PolicyConfiguration {
     public final Mode mode;
     public final int maxAttempts;
@@ -28,15 +28,8 @@ public final class PolicyConfiguration {
     public final double missSeconds;
     public final long managedMemoryBaseBytes;
     public final Long managedMemoryOverrideBytes;
+    public final CacheMemoryConversion cacheMemoryConversion;
 
-    @ConstructorProperties({
-        "mode",
-        "maxAttempts",
-        "hitSeconds",
-        "missSeconds",
-        "managedMemoryBaseBytes",
-        "managedMemoryOverrideBytes"
-    })
     public PolicyConfiguration(
             Mode mode,
             int maxAttempts,
@@ -44,6 +37,33 @@ public final class PolicyConfiguration {
             double missSeconds,
             long managedMemoryBaseBytes,
             Long managedMemoryOverrideBytes) {
+        this(
+                mode,
+                maxAttempts,
+                hitSeconds,
+                missSeconds,
+                managedMemoryBaseBytes,
+                managedMemoryOverrideBytes,
+                null);
+    }
+
+    @ConstructorProperties({
+        "mode",
+        "maxAttempts",
+        "hitSeconds",
+        "missSeconds",
+        "managedMemoryBaseBytes",
+        "managedMemoryOverrideBytes",
+        "cacheMemoryConversion"
+    })
+    public PolicyConfiguration(
+            Mode mode,
+            int maxAttempts,
+            double hitSeconds,
+            double missSeconds,
+            long managedMemoryBaseBytes,
+            Long managedMemoryOverrideBytes,
+            CacheMemoryConversion cacheMemoryConversion) {
         Objects.requireNonNull(mode, "mode");
         Checks.require(maxAttempts > 0 && maxAttempts <= 10_000, "Invalid maxAttempts");
         Checks.require(
@@ -57,15 +77,20 @@ public final class PolicyConfiguration {
                 managedMemoryOverrideBytes == null || managedMemoryOverrideBytes > 0,
                 "Invalid managed memory override");
         Checks.require(
+                cacheMemoryConversion == null || mode == Mode.CACHE,
+                "Physical cache conversion requires CACHE mode");
+        Checks.require(
                 mode == Mode.LEGACY_SLOT_RESERVATION
+                        || cacheMemoryConversion != null
                         || (managedMemoryBaseBytes == 0 && managedMemoryOverrideBytes == null),
-                "Managed reservation options require the legacy policy");
+                "Managed reservation options require a managed memory policy");
         this.mode = mode;
         this.maxAttempts = maxAttempts;
         this.hitSeconds = hitSeconds;
         this.missSeconds = missSeconds;
         this.managedMemoryBaseBytes = managedMemoryBaseBytes;
         this.managedMemoryOverrideBytes = managedMemoryOverrideBytes;
+        this.cacheMemoryConversion = cacheMemoryConversion;
     }
 
     public enum Mode {

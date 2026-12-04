@@ -33,6 +33,7 @@ import org.apache.flink.configuration.Configuration;
 import org.apache.flink.runtime.clusterframework.types.ResourceProfile;
 import org.apache.flink.runtime.jobgraph.JobVertexID;
 
+import io.a4s.api.CacheMemoryConversion;
 import io.a4s.api.CachePoint;
 import io.a4s.api.ClusterSnapshot;
 import io.a4s.api.EvaluationRequest;
@@ -51,6 +52,8 @@ import io.a4s.http.DecisionClient;
 import io.a4s.http.SnapshotRecorder;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+
+import javax.annotation.Nullable;
 
 import java.io.IOException;
 import java.math.BigDecimal;
@@ -83,6 +86,7 @@ public final class Flink118A4sAdapter {
             Configuration conf,
             boolean statefulRescaleAvailable,
             Map<JobVertexID, Map<String, String>> taskPlacements) {
+        var conversion = managedCacheConversion(conf);
         var operators = new ArrayList<OperatorMetrics>();
         for (var id : topology.getVerticesInTopologicalOrder()) {
             var metrics = evaluated.getVertexMetrics().get(id);
@@ -94,14 +98,16 @@ public final class Flink118A4sAdapter {
                             || conf.get(AutoScalerOptions.VERTEX_EXCLUDE_IDS)
                                     .contains(id.toHexString());
             int start = frozen || summary == null ? current : summary.getNewParallelism();
+            var profile = profiles.get(id);
+            var observedCapacity = evaluated.getObservedBlockCacheCapacities().get(id);
             MissRateCurve curve = evaluated.getMissRateCurves().get(id);
             boolean useCache =
                     !frozen
                             && curve != null
                             && curve.isUsable()
-                            && conf.getBoolean("state.backend.rocksdb.memory.managed", true)
-                            && conf.getString("state.backend.rocksdb.memory.fixed-per-slot", null)
-                                    == null;
+                            && conversion != null
+                            && ownsManagedCache(
+                                    topology, id, profile, observedCapacity, conversion);
             var points =
                     useCache
                             ? curve.getPoints().stream()
@@ -131,11 +137,13 @@ public final class Flink118A4sAdapter {
                 divisions = vertex.getMaxParallelism();
             }
             var permitted = permittedParallelisms(min, max, current, start, divisions, conf);
-            var profile = profiles.get(id);
             var allocation =
                     new OperatorConfiguration(
                             current,
-                            null,
+                            useCache
+                                    ? conversion.cacheBytesForManaged(
+                                            profile.getManagedMemory().getBytes())
+                                    : null,
                             profile.getManagedMemory().getBytes(),
                             profile.getCpuCores().getValue().doubleValue());
             var upstream =
@@ -156,7 +164,8 @@ public final class Flink118A4sAdapter {
                             useCache,
                             finite(metrics.get(ScalingMetric.TARGET_DATA_RATE)),
                             upstream,
-                            useCache ? OperatorMetrics.CapacityAxis.LEGACY_AGGREGATE_BYTES : null,
+                            // Flink publishes the observed cache curve in whole-vertex bytes.
+                            useCache ? OperatorMetrics.CapacityAxis.MEASURED_CACHE_BYTES : null,
                             points,
                             null,
                             telemetry(
@@ -183,6 +192,8 @@ public final class Flink118A4sAdapter {
                                 Support.WITH_RESTART,
                                 Action.MANAGED_MEMORY_PER_TASK,
                                 Support.WITH_RESTART,
+                                Action.CACHE_PER_TASK,
+                                Support.WITH_RESTART,
                                 Action.STATEFUL_RECOVERY,
                                 statefulRescaleAvailable
                                         ? Support.WITH_RESTART
@@ -207,7 +218,7 @@ public final class Flink118A4sAdapter {
                         0,
                         Long.MAX_VALUE,
                         null,
-                        600 * BYTES_PER_MIB,
+                        conversion == null ? null : 600 * BYTES_PER_MIB,
                         exclusiveCpuBudget(conf, topology, operators),
                         0,
                         conf.get(AutoScalerOptions.A4S_SNAPSHOT_MAX_AGE).toMillis(),
@@ -221,12 +232,13 @@ public final class Flink118A4sAdapter {
                         : null;
         var policy =
                 new PolicyConfiguration(
-                        PolicyConfiguration.Mode.LEGACY_SLOT_RESERVATION,
+                        PolicyConfiguration.Mode.CACHE,
                         conf.get(AutoScalerOptions.A4S_MAX_ATTEMPTS),
                         conf.get(AutoScalerOptions.A4S_HIT_LATENCY_SEC),
                         conf.get(AutoScalerOptions.A4S_MISS_LATENCY_SEC),
-                        (long) Math.ceil(baseMiB * BYTES_PER_MIB),
-                        override);
+                        conversion == null ? 0 : mibToBytesRoundedUp(baseMiB),
+                        conversion == null ? null : override,
+                        conversion);
         return new EvaluationRequest(
                 EvaluationRequest.SCHEMA_VERSION,
                 snapshot,
@@ -234,6 +246,51 @@ public final class Flink118A4sAdapter {
                 policy,
                 new PolicyState(1, null),
                 now.toEpochMilli());
+    }
+
+    /** Converts the RocksDB-owned managed reservation into a physical block cache. */
+    @Nullable
+    public static CacheMemoryConversion managedCacheConversion(Configuration conf) {
+        if (!conf.getBoolean("state.backend.rocksdb.memory.managed", true)
+                || conf.getString("state.backend.rocksdb.memory.fixed-per-slot", null) != null
+                || conf.getString("state.backend.rocksdb.memory.fixed-per-tm", null) != null) {
+            return null;
+        }
+        double ratio = conf.getDouble("state.backend.rocksdb.memory.write-buffer-ratio", 0.5);
+        if (!(ratio > 0 && ratio < 1)) {
+            throw new IllegalArgumentException("Expected RocksDB write-buffer ratio in (0, 1)");
+        }
+        // See RocksDBMemoryControllerUtils.calculateActualCacheCapacity.
+        return new CacheMemoryConversion(BigDecimal.valueOf(3.0 - ratio), 3);
+    }
+
+    public static boolean ownsManagedCache(
+            JobTopology topology,
+            JobVertexID vertex,
+            ResourceProfile profile,
+            @Nullable Long observedCapacity,
+            CacheMemoryConversion conversion) {
+        long managed = profile.getManagedMemory().getBytes();
+        if (managed <= 0
+                || topology.getSlotSharingGroupMapping().values().stream()
+                        .anyMatch(group -> group.size() > 1 && group.contains(vertex))) {
+            return false;
+        }
+        int parallelism = topology.get(vertex).getParallelism();
+        long expectedTaskCache = conversion.cacheBytesForManaged(managed);
+        // A reported mismatch points to another memory consumer, shared cache, or override.
+        // Absent telemetry leaves the configured exclusive-slot mapping in effect.
+        return observedCapacity == null
+                || (observedCapacity % parallelism == 0
+                        && Math.abs(observedCapacity / parallelism - expectedTaskCache) <= 1);
+    }
+
+    public static long mibToBytesRoundedUp(double mib) {
+        double bytes = mib * BYTES_PER_MIB;
+        if (!(bytes >= 0) || bytes >= Long.MAX_VALUE) {
+            throw new IllegalArgumentException("Invalid managed or cache memory size: " + mib);
+        }
+        return (long) Math.ceil(bytes);
     }
 
     private static Double exclusiveCpuBudget(

@@ -322,6 +322,24 @@ class DecisionServerTest {
     }
 
     @Test
+    void roundTripsPhysicalCacheConversionAndOmitsItForOldRequests() throws Exception {
+        var oldRequest = decode(EXAMPLE_JSON);
+        assertFalse(
+                new String(Wire.encode(oldRequest), StandardCharsets.UTF_8)
+                        .contains("cacheMemoryConversion"));
+        var converted =
+                decode(
+                        EXAMPLE_JSON.replace(
+                                "\"mode\": \"CACHE\"",
+                                "\"mode\": \"CACHE\", \"cacheMemoryConversion\": {\"numerator\":"
+                                    + " 2.5, \"denominator\": 3}"));
+        var onWire = Wire.decode(Wire.encode(converted), EvaluationRequest.class);
+        assertEquals(
+                120L * 1024 * 1024,
+                onWire.policy.cacheMemoryConversion.managedBytesForCache(100L * 1024 * 1024));
+    }
+
+    @Test
     void refusesNominalCapacityAndHonorsAttestedWorkerBounds() throws Exception {
         var policy = new A4sPolicy();
         var nominal = decode(EXAMPLE_JSON.replace("MEASURED_CACHE_BYTES", "NOMINAL_BLOCK_BYTES"));

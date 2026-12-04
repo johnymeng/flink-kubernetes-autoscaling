@@ -97,13 +97,21 @@ public class A4S {
                                                                                     .getCurrent();
                                                                 })));
 
-        double maxManagedMemoryMB = 600 - conf.get(AutoScalerOptions.A4S_MEMORY_BASE_MB);
+        double baseMiB = conf.get(AutoScalerOptions.A4S_MEMORY_BASE_MB);
+        long managedBudget =
+                Flink118A4sAdapter.mibToBytesRoundedUp(600)
+                        - Flink118A4sAdapter.mibToBytesRoundedUp(baseMiB);
+        var conversion = Flink118A4sAdapter.managedCacheConversion(conf);
+        double maxCacheMiB =
+                conversion == null
+                        ? 600 - baseMiB
+                        : conversion.cacheBytesForManaged(Math.max(0, managedBudget)) / 1048576.0;
         int maxAttempts = conf.get(AutoScalerOptions.A4S_MAX_ATTEMPTS);
 
         for (int attempt = 0; attempt < maxAttempts; attempt++) {
             LOG.info("A4S: Attempt {} - Making decisions", attempt);
             Optional<Map<JobVertexID, Decision>> decisions =
-                    place(parallelismForVertex, mpcs, maxManagedMemoryMB);
+                    place(parallelismForVertex, mpcs, maxCacheMiB);
             if (decisions.isPresent()) {
                 LOG.info("A4S: Decisions: {}", decisions.get());
                 return decisions.get();
@@ -132,7 +140,7 @@ public class A4S {
     Optional<Map<JobVertexID, Decision>> place(
             Map<JobVertexID, Integer> parallelismForVertex,
             Map<JobVertexID, MemoryParallelismCurve> memoryParallelismCurves,
-            double maxManagedMemoryMB) {
+            double maxCacheMiB) {
         Map<JobVertexID, Decision> decisions = new HashMap<>();
 
         for (JobVertexID operator : operators) {
@@ -153,7 +161,7 @@ public class A4S {
                                                             + " found for operator "
                                                             + operator));
 
-            if (memoryMB > maxManagedMemoryMB) {
+            if (memoryMB > maxCacheMiB) {
                 return Optional.empty();
             }
 

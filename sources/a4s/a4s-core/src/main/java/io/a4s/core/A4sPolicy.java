@@ -293,8 +293,8 @@ public final class A4sPolicy implements ScalingPolicy {
         }
         boolean legacy = request.policy.mode == Mode.LEGACY_SLOT_RESERVATION;
         var minimum = decision.modeledMinimumTotalCacheBytes;
-        if (legacy && minimum == null) {
-            return true; // Legacy limit governs changed managed reservations only.
+        if ((legacy || request.policy.cacheMemoryConversion != null) && minimum == null) {
+            return true; // Flink's limit governs modeled managed reservations only.
         }
         var managed = decision.target.managedMemoryPerTaskBytes;
         return managed != null
@@ -324,7 +324,10 @@ public final class A4sPolicy implements ScalingPolicy {
                     growth(
                             operator.current.managedMemoryPerTaskBytes,
                             target.managedMemoryPerTaskBytes);
-            long cacheGrowth = growth(operator.current.cachePerTaskBytes, target.cachePerTaskBytes);
+            long cacheGrowth =
+                    request.policy.cacheMemoryConversion != null && operator.cacheSensitive
+                            ? 0L // Converted cache is part of the managed reservation.
+                            : growth(operator.current.cachePerTaskBytes, target.cachePerTaskBytes);
             if (managedGrowth > Long.MAX_VALUE - perTaskBytes
                     || cacheGrowth > Long.MAX_VALUE - perTaskBytes - managedGrowth) {
                 return false;
@@ -630,6 +633,24 @@ public final class A4sPolicy implements ScalingPolicy {
                 } else {
                     long perTask = minimum / parallelism + (minimum % parallelism == 0 ? 0 : 1);
                     cache = Math.max(perTask, request.constraints.minCachePerTaskBytes);
+                    var conversion = request.policy.cacheMemoryConversion;
+                    if (conversion != null) {
+                        try {
+                            managed =
+                                    request.policy.managedMemoryOverrideBytes != null
+                                            ? request.policy.managedMemoryOverrideBytes
+                                            : Math.addExact(
+                                                    conversion.managedBytesForCache(cache),
+                                                    request.policy.managedMemoryBaseBytes);
+                        } catch (ArithmeticException e) {
+                            return null;
+                        }
+                        long provisionedCache = conversion.cacheBytesForManaged(managed);
+                        if (managed == 0 || provisionedCache < cache) {
+                            return null;
+                        }
+                        cache = provisionedCache;
+                    }
                 }
             }
             if (cache != null && cache > Long.MAX_VALUE / parallelism) {
