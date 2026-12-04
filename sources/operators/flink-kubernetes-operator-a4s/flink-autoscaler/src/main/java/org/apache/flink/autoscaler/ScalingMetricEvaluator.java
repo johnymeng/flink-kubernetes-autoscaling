@@ -17,8 +17,10 @@
 
 package org.apache.flink.autoscaler;
 
+import org.apache.flink.a4s.core.CacheAccessSample;
 import org.apache.flink.a4s.core.MissRateCurve;
 import org.apache.flink.annotation.VisibleForTesting;
+import org.apache.flink.autoscaler.a4s.BlockAccessCost;
 import org.apache.flink.autoscaler.a4s.MemoryParallelismCurve;
 import org.apache.flink.autoscaler.config.AutoScalerOptions;
 import org.apache.flink.autoscaler.metrics.CollectedMetricHistory;
@@ -110,16 +112,41 @@ public class ScalingMetricEvaluator {
             if (missRateCurve == null) {
                 continue;
             }
-            memoryParallelismCurves.put(
-                    vertex,
-                    MemoryParallelismCurve.fromMissRateCurve(
-                            scalingOutput.get(vertex).get(TARGET_DATA_RATE).getAverage(),
-                            missLatencySec,
-                            hitLatencySec,
-                            vertexMinParallelism,
-                            vertexMaxParallelism,
-                            topology.get(vertex).getParallelism(),
-                            missRateCurve));
+            var samples = new java.util.ArrayList<CacheAccessSample>();
+            for (var metrics : metricsHistory.values()) {
+                samples.add(metrics.getCacheAccessSamples().get(vertex));
+            }
+            java.util.Collections.reverse(samples);
+            var frequency = BlockAccessCost.accessesPerRecord(samples);
+            if (frequency.isEmpty()) {
+                LOG.debug("A4S: No compatible cache access window for vertex {}", vertex);
+                continue;
+            }
+            double accesses = frequency.getAsDouble();
+            var cost = new BlockAccessCost(hitLatencySec, missLatencySec - hitLatencySec, accesses);
+            int parallelism = topology.get(vertex).getParallelism();
+            var latest = samples.get(0);
+            Long cacheBytes = latest.getUniformCacheBytesPerTask();
+            if (cacheBytes != null && cacheBytes <= Long.MAX_VALUE / parallelism) {
+                BlockAccessCost.missFractionAt(missRateCurve, cacheBytes * parallelism)
+                        .ifPresent(fraction -> {
+                            double prediction = cost.capacity(parallelism, fraction);
+                            scalingOutput.get(vertex).put(ScalingMetric.A4S_PREDICTED_CAPACITY,
+                                    EvaluatedScalingMetric.of(prediction));
+                            LOG.info("A4S_MODEL vertex={} parallelism={} capacity={} legacyCapacity={} accessesPerRecord={} missFraction={} cacheBytesPerTask={} attempts={}",
+                                    vertex, parallelism, prediction,
+                                    parallelism / (hitLatencySec + fraction * (missLatencySec - hitLatencySec)),
+                                    accesses, fraction, cacheBytes, latest.getAttempts());
+                        });
+            }
+            if (accesses > 0) {
+                var placement = MemoryParallelismCurve.forBlockAccessCost(
+                        scalingOutput.get(vertex).get(TARGET_DATA_RATE).getAverage(), cost,
+                        vertexMinParallelism, vertexMaxParallelism, parallelism, missRateCurve);
+                if (!placement.getPoints().isEmpty()) {
+                    memoryParallelismCurves.put(vertex, placement);
+                }
+            }
         }
 
         var globalMetrics = evaluateGlobalMetrics(metricsHistory);

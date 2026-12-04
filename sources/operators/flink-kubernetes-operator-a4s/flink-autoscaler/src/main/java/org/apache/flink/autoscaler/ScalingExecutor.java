@@ -197,21 +197,6 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
                     if (decision != null && !excluded.contains(id.toHexString())) {
                         int currentParallelism = (int) metrics.get(PARALLELISM).getCurrent();
                         int targetParallelism = decision.getParallelism();
-                        if (currentParallelism == targetParallelism) {
-                            scalingSummaries.remove(id);
-                        } else {
-                            metrics.put(
-                                    EXPECTED_PROCESSING_RATE,
-                                    EvaluatedScalingMetric.of(
-                                            evaluatedMetrics
-                                                    .getMemoryParallelismCurves()
-                                                    .get(id)
-                                                    .getTargetThroughput()));
-                            scalingSummaries.put(
-                                    id,
-                                    new ScalingSummary(
-                                            currentParallelism, targetParallelism, metrics));
-                        }
                         double memoryMb =
                                 conf.get(A4S_MANAGED_MEMORY_OVERRIDE_ENABLED)
                                         ? conf.get(A4S_MANAGED_MEMORY_OVERRIDE_MB)
@@ -225,6 +210,16 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
                                         .setManagedMemory(
                                                 MemorySize.ofMebiBytes((long) Math.ceil(memoryMb)))
                                         .build();
+                        if (currentParallelism == targetParallelism) {
+                            scalingSummaries.remove(id);
+                        } else {
+                            var livePrediction = metrics.get(ScalingMetric.A4S_PREDICTED_CAPACITY);
+                            double projectedCapacity = livePrediction != null && profile.equals(currentProfile)
+                                    ? livePrediction.getCurrent() * targetParallelism / currentParallelism
+                                    : Double.NaN;
+                            metrics.put(EXPECTED_PROCESSING_RATE, EvaluatedScalingMetric.of(projectedCapacity));
+                            scalingSummaries.put(id, new ScalingSummary(currentParallelism, targetParallelism, metrics));
+                        }
                     }
                     // Vertices without a usable A4S decision retain their deployed resources.
                     a4sProfiles.put(id, profile);

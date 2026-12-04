@@ -17,7 +17,7 @@
 
 package org.apache.flink.autoscaler;
 
-import org.apache.flink.a4s.core.MissRateCurve;
+import org.apache.flink.a4s.core.MissRateCurveObservation;
 import org.apache.flink.a4s.core.MissRateCurveObservation.Status;
 import org.apache.flink.api.common.JobID;
 import org.apache.flink.autoscaler.metrics.FlinkMetric;
@@ -89,14 +89,14 @@ public class RestApiMetricsCollector<KEY, Context extends JobAutoScalerContext<K
     }
 
     @Override
-    protected Map<JobVertexID, MissRateCurve> queryAllMissRateCurves(
+    protected Map<JobVertexID, MissRateCurveObservation> queryAllCacheObservations(
             Context ctx, Collection<JobVertexID> jobVertexIds, JobTopology topology) {
-        var curves = new HashMap<JobVertexID, MissRateCurve>();
+        var curves = new HashMap<JobVertexID, MissRateCurveObservation>();
         for (JobVertexID vertex : jobVertexIds) {
             var observation = queryVertexMissRateCurve(ctx, ctx.getJobID(), vertex);
             if (Integer.valueOf(topology.get(vertex).getParallelism())
                     .equals(observation.getObservedParallelism())) {
-                observation.getCurve().ifPresent(curve -> curves.put(vertex, curve));
+                observation.getCurve().ifPresent(curve -> curves.put(vertex, observation));
             } else {
                 LOG.debug(
                         "Skipping cache curve for job {}, vertex {} (status {}, observed parallelism {})",
@@ -152,7 +152,8 @@ public class RestApiMetricsCollector<KEY, Context extends JobAutoScalerContext<K
                 .resolve(
                         List.of(
                                 A4SAggregatedMetricsResponseBody.FIELD_NAME_SCALED_MRC,
-                                A4SAggregatedMetricsResponseBody.FIELD_NAME_OBSERVED_PARALLELISM));
+                                A4SAggregatedMetricsResponseBody.FIELD_NAME_OBSERVED_PARALLELISM,
+                                A4SAggregatedMetricsResponseBody.FIELD_NAME_CACHE_ACCESSES));
 
         try (var restClient = ctx.getRestClusterClient()) {
             A4SAggregatedMetricsResponseBody responseBody =

@@ -18,6 +18,8 @@
 package org.apache.flink.autoscaler;
 
 import org.apache.flink.a4s.core.MissRateCurve;
+import org.apache.flink.a4s.core.MissRateCurveObservation;
+import org.apache.flink.autoscaler.utils.a4s.A4SAggregatedMetricsResponseBody;
 import org.apache.flink.api.common.JobID;
 import org.apache.flink.api.common.JobStatus;
 import org.apache.flink.autoscaler.config.AutoScalerOptions;
@@ -87,7 +89,7 @@ public class ScalingMetricCollectorTest {
                     int requests;
 
                     @Override
-                    protected Map<JobVertexID, MissRateCurve> queryAllMissRateCurves(
+                    protected Map<JobVertexID, MissRateCurveObservation> queryAllCacheObservations(
                             JobAutoScalerContext<JobID> ctx,
                             Collection<JobVertexID> vertices,
                             JobTopology observed) {
@@ -127,11 +129,11 @@ public class ScalingMetricCollectorTest {
         var collector =
                 new TestingMetricsCollector<JobID, JobAutoScalerContext<JobID>>(topology) {
                     @Override
-                    protected Map<JobVertexID, MissRateCurve> queryAllMissRateCurves(
+                    protected Map<JobVertexID, MissRateCurveObservation> queryAllCacheObservations(
                             JobAutoScalerContext<JobID> ctx,
                             Collection<JobVertexID> vertices,
                             JobTopology observed) {
-                        return Map.of(id, curve);
+                        return Map.of(id, new A4SAggregatedMetricsResponseBody(null, curve, 1));
                     }
                 };
         Instant second = first.plusSeconds(1);

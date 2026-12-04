@@ -17,7 +17,9 @@
 
 package org.apache.flink.autoscaler;
 
+import org.apache.flink.a4s.core.CacheAccessSample;
 import org.apache.flink.a4s.core.MissRateCurve;
+import org.apache.flink.a4s.core.MissRateCurveObservation;
 import org.apache.flink.annotation.VisibleForTesting;
 import org.apache.flink.api.common.JobID;
 import org.apache.flink.api.common.JobStatus;
@@ -137,11 +139,19 @@ public abstract class ScalingMetricCollector<KEY, Context extends JobAutoScalerC
 
         // Aggregated job vertex metrics collected from Flink based on the filtered metric names
         var collectedVertexMetrics = queryAllAggregatedMetrics(ctx, filteredVertexMetricNames);
-        var collectedMissRateCurves =
+        var observations =
                 conf.get(AutoScalerOptions.JUSTIN_ENABLED)
                                 && conf.get(AutoScalerOptions.A4S_ENABLED)
-                        ? queryAllMissRateCurves(ctx, filteredVertexMetricNames.keySet(), topology)
-                        : Collections.<JobVertexID, MissRateCurve>emptyMap();
+                        ? queryAllCacheObservations(ctx, filteredVertexMetricNames.keySet(), topology)
+                        : Collections.<JobVertexID, MissRateCurveObservation>emptyMap();
+        var collectedMissRateCurves = new HashMap<JobVertexID, MissRateCurve>();
+        var cacheAccessSamples = new HashMap<JobVertexID, CacheAccessSample>();
+        observations.forEach((id, observation) -> {
+            observation.getCurve().ifPresent(curve -> collectedMissRateCurves.put(id, curve));
+            if (observation.getCacheAccessSample() != null) {
+                cacheAccessSamples.put(id, observation.getCacheAccessSample());
+            }
+        });
 
         var collectedJmMetrics = queryJmMetrics(ctx);
         var collectedTmMetrics = queryTmMetrics(ctx);
@@ -161,13 +171,12 @@ public abstract class ScalingMetricCollector<KEY, Context extends JobAutoScalerC
         boolean hasCurves =
                 scalingMetrics.getMissRateCurves() != null
                         && !scalingMetrics.getMissRateCurves().isEmpty();
-        metricHistory.put(
-                now,
-                hasCurves
-                        ? new CollectedMetrics(
-                                scalingMetrics.getVertexMetrics(),
-                                scalingMetrics.getGlobalMetrics())
-                        : scalingMetrics);
+        scalingMetrics.setCacheAccessSamples(cacheAccessSamples);
+        var persisted = hasCurves
+                ? new CollectedMetrics(scalingMetrics.getVertexMetrics(), scalingMetrics.getGlobalMetrics())
+                : scalingMetrics;
+        persisted.setCacheAccessSamples(cacheAccessSamples);
+        metricHistory.put(now, persisted);
 
         if (isStabilizing) {
             LOG.info("Stabilizing until {}", readable(stableTime));
@@ -542,7 +551,7 @@ public abstract class ScalingMetricCollector<KEY, Context extends JobAutoScalerC
                     Context ctx,
                     Map<JobVertexID, Map<String, FlinkMetric>> filteredVertexMetricNames);
 
-    protected Map<JobVertexID, MissRateCurve> queryAllMissRateCurves(
+    protected Map<JobVertexID, MissRateCurveObservation> queryAllCacheObservations(
             Context ctx, Collection<JobVertexID> jobVertexIds, JobTopology topology) {
         return Collections.emptyMap();
     }

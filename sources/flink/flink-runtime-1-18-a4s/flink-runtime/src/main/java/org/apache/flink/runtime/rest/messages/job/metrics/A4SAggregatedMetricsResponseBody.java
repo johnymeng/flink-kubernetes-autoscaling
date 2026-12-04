@@ -18,6 +18,7 @@
 
 package org.apache.flink.runtime.rest.messages.job.metrics;
 
+import org.apache.flink.a4s.core.CacheAccessSample;
 import org.apache.flink.a4s.core.MissRateCurve;
 import org.apache.flink.a4s.core.MissRateCurveObservation;
 import org.apache.flink.runtime.rest.messages.ResponseBody;
@@ -40,11 +41,19 @@ public class A4SAggregatedMetricsResponseBody extends MissRateCurveObservation
         this(status, scaledMrc, null);
     }
 
+    public A4SAggregatedMetricsResponseBody(
+            @Nullable Status status,
+            @Nullable MissRateCurve scaledMrc,
+            @Nullable Integer observedParallelism) {
+        this(status, scaledMrc, observedParallelism, null);
+    }
+
     @JsonCreator
     public A4SAggregatedMetricsResponseBody(
             @JsonProperty(FIELD_NAME_STATUS) @Nullable Status status,
             @JsonProperty(FIELD_NAME_SCALED_MRC) @Nullable MissRateCurve scaledMrc,
-            @JsonProperty(FIELD_NAME_OBSERVED_PARALLELISM) @Nullable Integer observedParallelism) {
-        super(status, scaledMrc, observedParallelism);
+            @JsonProperty(FIELD_NAME_OBSERVED_PARALLELISM) @Nullable Integer observedParallelism,
+            @JsonProperty(FIELD_NAME_CACHE_ACCESSES) @Nullable CacheAccessSample cacheAccessSample) {
+        super(status, scaledMrc, observedParallelism, cacheAccessSample);
     }
 }

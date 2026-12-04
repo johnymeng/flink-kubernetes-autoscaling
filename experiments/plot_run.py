@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
+PREDICTED_CAPACITY = "a4s_predicted_capacity_records_s"
 MEMORY_USED = "total_managed_memory_used_bytes"
 MEMORY_CAPACITY = "total_managed_memory_total_bytes"
 EXPORTED_METRICS = (
@@ -24,6 +25,7 @@ EXPORTED_METRICS = (
 )
 METRIC_LABELS = {
     "source_records_per_second": ("Source throughput", "records/s"),
+    PREDICTED_CAPACITY: ("Predicted join capacity", "records/s"),
     "throughput_total_source": ("Source throughput", "events/s"),
     "task_slots_used": ("Occupied task slots", ""),
     "tm_count": ("TaskManagers", ""),
@@ -212,6 +214,8 @@ def render(
     memory_panel = [MEMORY_USED, MEMORY_CAPACITY]
     combine_memory = all(metric in metrics for metric in memory_panel)
     for metric in metrics:
+        if metric == PREDICTED_CAPACITY and "source_records_per_second" in metrics:
+            continue
         if combine_memory and metric in memory_panel:
             panels[MEMORY_USED] = memory_panel
         else:
@@ -247,6 +251,8 @@ def render(
                     label = "Managed memory"
                 ax.set_ylabel(f"{label} ({unit})" if unit else label)
                 peak = 0.0
+                source_panel = panel[0] == "source_records_per_second"
+                has_prediction = source_panel and any(PREDICTED_CAPACITY in run.metrics for run in runs)
                 for run_number, (run, run_label) in enumerate(zip(runs, labels)):
                     for metric_number, metric in enumerate(panel):
                         series = run.metrics[metric]
@@ -255,6 +261,8 @@ def render(
                             values = [value / 1024**2 for value in values]
                         peak = max(peak, max((value for value in values if math.isfinite(value)), default=0))
                         suffix = {MEMORY_USED: "Used", MEMORY_CAPACITY: "Capacity"}.get(metric, "")
+                        if has_prediction:
+                            suffix = "realized source throughput"
                         legend = " ".join(part for part in (run_label if comparing else "", suffix) if part)
                         color = ("#1f77b4", "#d55e00")[run_number] if comparing else colors[
                             (panel_number + metric_number) % len(colors)
@@ -263,10 +271,20 @@ def render(
                             ax, series, values, color=color, marker=("o", "s")[run_number],
                             linestyle="--" if metric_number else "-", label=legend,
                         )
+                    if has_prediction and PREDICTED_CAPACITY in run.metrics:
+                        forecast = run.metrics[PREDICTED_CAPACITY]
+                        measured = [(t, v) for t, v in zip(forecast.seconds, forecast.values) if math.isfinite(v)]
+                        if measured:
+                            timestamps, capacities = zip(*measured)
+                            peak = max(peak, max(capacities))
+                            prediction_label = f"{run_label} predicted join capacity" if comparing else "Predicted join capacity"
+                            ax.plot(timestamps, capacities, linestyle="none", marker="D", markersize=3.5,
+                                    color=("#1f77b4", "#d55e00")[run_number] if comparing else "#9467bd",
+                                    label=prediction_label)
                 ax.set_ylim(0, peak * 1.08 if peak > 0 else 1)
                 if panel[0] == "task_slots_used":
                     ax.yaxis.set_major_locator(MaxNLocator(integer=True, min_n_ticks=1))
-                if comparing or len(panel) > 1:
+                if comparing or len(panel) > 1 or has_prediction:
                     ax.legend(loc="best")
 
             axes[-1, 0].set_xlim(0, duration * 1.02 if duration > 0 else 1)

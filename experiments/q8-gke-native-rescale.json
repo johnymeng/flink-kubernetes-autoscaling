@@ -87,7 +87,8 @@
       "job.autoscaler.memory.tuning.enabled": "false",
       "job.autoscaler.a4s.managed-memory-override.enabled": "true",
       "gs.outputstream.upload.chunk.size": "8388608",
-      "job.autoscaler.a4s.managed-memory-override.mb": "192"
+      "job.autoscaler.a4s.managed-memory-override.mb": "192",
+      "state.backend.rocksdb.metrics.block-cache-capacity": "true"
     },
     "flinkVersion": "v1_18",
     "image": "RENDER_RUNTIME_IMAGE",

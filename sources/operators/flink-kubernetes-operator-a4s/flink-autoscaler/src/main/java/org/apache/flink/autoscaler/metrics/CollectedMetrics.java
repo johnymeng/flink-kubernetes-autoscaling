@@ -17,6 +17,7 @@
 
 package org.apache.flink.autoscaler.metrics;
 
+import org.apache.flink.a4s.core.CacheAccessSample;
 import org.apache.flink.a4s.core.MissRateCurve;
 import org.apache.flink.runtime.jobgraph.JobVertexID;
 
@@ -33,6 +34,7 @@ public class CollectedMetrics {
     private Map<JobVertexID, Map<ScalingMetric, Double>> vertexMetrics;
     private Map<ScalingMetric, Double> globalMetrics;
     private Map<JobVertexID, MissRateCurve> missRateCurves;
+    private Map<JobVertexID, CacheAccessSample> cacheAccessSamples = Map.of();
 
     public CollectedMetrics(
             Map<JobVertexID, Map<ScalingMetric, Double>> vertexMetrics,

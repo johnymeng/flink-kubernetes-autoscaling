@@ -17,6 +17,7 @@
 
 package org.apache.flink.autoscaler;
 
+import org.apache.flink.a4s.core.CacheAccessSample;
 import org.apache.flink.a4s.core.MissRateCurve;
 import org.apache.flink.api.java.tuple.Tuple2;
 import org.apache.flink.autoscaler.config.AutoScalerOptions;
@@ -86,6 +87,8 @@ public class ScalingMetricEvaluatorTest {
                                     Map.of(ScalingMetric.NUM_RECORDS_IN, count)),
                             Map.of(),
                             curves));
+            history.get(Instant.ofEpochSecond(second)).setCacheAccessSamples(Map.of(downstream,
+                    new CacheAccessSample("same-attempt", 400L * second, 100L * second, 1048576L)));
         }
 
         var evaluated =

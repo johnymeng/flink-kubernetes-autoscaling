@@ -97,6 +97,8 @@ public enum ScalingMetric {
 
     NUM_TASK_SLOTS_USED(false),
 
+    A4S_PREDICTED_CAPACITY(false),
+
     ROCKS_DB_BLOCK_CACHE_HIT_RATE(true),
 
     ROCKS_DB_BLOCK_CACHE_HIT(true),

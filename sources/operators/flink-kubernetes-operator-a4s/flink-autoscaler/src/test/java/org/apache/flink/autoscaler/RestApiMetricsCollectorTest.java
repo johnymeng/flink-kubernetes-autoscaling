@@ -364,11 +364,11 @@ class RestApiMetricsCollectorTest {
 
         var vertex = new JobVertexID();
         var topology = new JobTopology(new VertexInfo(vertex, Map.of(), 2, 4));
-        assertThat(collector.queryAllMissRateCurves(context, List.of(vertex), topology)).isEmpty();
+        assertThat(collector.queryAllCacheObservations(context, List.of(vertex), topology)).isEmpty();
         responseBody.set(new A4SAggregatedMetricsResponseBody(null, mrc, 1));
-        assertThat(collector.queryAllMissRateCurves(context, List.of(vertex), topology)).isEmpty();
+        assertThat(collector.queryAllCacheObservations(context, List.of(vertex), topology)).isEmpty();
         responseBody.set(new A4SAggregatedMetricsResponseBody(null, mrc, 2));
-        assertThat(collector.queryAllMissRateCurves(context, List.of(vertex), topology))
+        assertThat(collector.queryAllCacheObservations(context, List.of(vertex), topology))
                 .containsOnlyKeys(vertex);
     }
 
