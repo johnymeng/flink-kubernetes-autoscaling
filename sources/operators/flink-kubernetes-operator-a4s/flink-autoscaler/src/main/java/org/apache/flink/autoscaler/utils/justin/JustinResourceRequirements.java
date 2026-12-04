@@ -19,6 +19,7 @@ import java.util.Set;
 
 import static org.apache.flink.util.Preconditions.checkNotNull;
 
+/** Resource requirements by job vertex for a Justin scaling request. */
 public class JustinResourceRequirements implements Serializable {
 
     private static final long serialVersionUID = 1L;
@@ -83,8 +84,9 @@ public class JustinResourceRequirements implements Serializable {
      *   <li>There are no unknown job vertex ids and that we're not missing any.
      * </ul>
      *
-     * In case any boundary is set to {@code -1}, it will be expanded to the default value ({@code
-     * 1} for the lower bound and the max parallelism for the upper bound), before the validation.
+     * <p>In case any boundary is set to {@code -1}, it will be expanded to the default value
+     * ({@code 1} for the lower bound and the max parallelism for the upper bound), before the
+     * validation.
      *
      * @param justinResourceRequirements contains the new resources requirements for the job
      *     vertices
@@ -156,6 +158,7 @@ public class JustinResourceRequirements implements Serializable {
         return new JustinResourceRequirements.Builder();
     }
 
+    /** Builds Justin resource requirements from the requested vertex allocations. */
     public static final class Builder {
 
         private final Map<JobVertexID, JustinVertexResourceRequirements> vertexResources =

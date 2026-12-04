@@ -51,9 +51,7 @@ public enum ScalingMetric {
     /** Recommended job vertex parallelism. */
     RECOMMENDED_PARALLELISM(false),
 
-    /**
-     * Recommended job vertex parallelism.
-     */
+    /** Recommended job vertex parallelism. */
     RECOMMENDED_RESOURCE_PROFILE(false),
 
     /** Job vertex max parallelism. */
@@ -113,81 +111,50 @@ public enum ScalingMetric {
 
     MAP_STATE_GET_MEAN_LATENCY(true),
 
-    /**
-     * Expected true processing rate after scale up.
-     */
+    /** Expected true processing rate after scale up. */
     VALUE_STATE_GET_MEAN_LATENCY(true),
 
-    /**
-     * Expected true processing rate after scale up.
-     */
+    /** Expected true processing rate after scale up. */
     AGGREGATE_STATE_GET_MEAN_LATENCY(true),
 
-
     REDUCING_STATE_GET_MEAN_LATENCY(true),
-    /**
-     * Expected true processing rate after scale up.
-     */
+    /** Expected true processing rate after scale up. */
     LIST_STATE_GET_COUNT(true),
 
-    /**
-     * Expected true processing rate after scale up.
-     */
+    /** Expected true processing rate after scale up. */
     MAP_STATE_GET_COUNT(true),
 
-    /**
-     * Expected true processing rate after scale up.
-     */
+    /** Expected true processing rate after scale up. */
     VALUE_STATE_GET_COUNT(true),
 
-    /**
-     * Expected true processing rate after scale up.
-     */
+    /** Expected true processing rate after scale up. */
     AGGREGATE_STATE_GET_COUNT(true),
 
     REDUCING_STATE_GET_COUNT(true),
 
-
-    /**
-     * Expected true processing rate after scale up.
-     */
+    /** Expected true processing rate after scale up. */
     LIST_STATE_ADD_MEAN_LATENCY(true),
 
-    /**
-     * Expected true processing rate after scale up.
-     */
+    /** Expected true processing rate after scale up. */
     MAP_STATE_PUT_MEAN_LATENCY(true),
 
-    /**
-     * Expected true processing rate after scale up.
-     */
+    /** Expected true processing rate after scale up. */
     VALUE_STATE_UPDATE_MEAN_LATENCY(true),
 
-    /**
-     * Expected true processing rate after scale up.
-     */
+    /** Expected true processing rate after scale up. */
     AGGREGATE_STATE_ADD_MEAN_LATENCY(true),
 
-
     REDUCING_STATE_ADD_MEAN_LATENCY(true),
-    /**
-     * Expected true processing rate after scale up.
-     */
+    /** Expected true processing rate after scale up. */
     LIST_STATE_ADD_COUNT(true),
 
-    /**
-     * Expected true processing rate after scale up.
-     */
+    /** Expected true processing rate after scale up. */
     MAP_STATE_PUT_COUNT(true),
 
-    /**
-     * Expected true processing rate after scale up.
-     */
+    /** Expected true processing rate after scale up. */
     VALUE_STATE_UPDATE_COUNT(true),
 
-    /**
-     * Expected true processing rate after scale up.
-     */
+    /** Expected true processing rate after scale up. */
     AGGREGATE_STATE_ADD_COUNT(true),
 
     REDUCING_STATE_ADD_COUNT(true),
@@ -216,7 +183,13 @@ public enum ScalingMetric {
 
     ABSOLUTE_ROCKSDB_BUSY_TIME(true),
 
-    INPUT_RATE(false);
+    INPUT_RATE(false),
+
+    /** Output counter observed with complete coverage in the Flink REST response. */
+    OBSERVED_NUM_RECORDS_OUT(false),
+
+    /** Observed output throughput over the complete autoscaler measurement window. */
+    OUTPUT_RATE(false);
 
     @Getter private final boolean calculateAverage;
 
@@ -245,100 +218,56 @@ public enum ScalingMetric {
                     LIST_STATE_GET_MEAN_LATENCY,
                     MAP_STATE_GET_MEAN_LATENCY,
                     VALUE_STATE_GET_MEAN_LATENCY,
-
                     AGGREGATE_STATE_GET_MEAN_LATENCY,
-
-
                     REDUCING_STATE_GET_MEAN_LATENCY,
-                    /**
-                     * Expected true processing rate after scale up.
-                     */
+                    /** Expected true processing rate after scale up. */
                     LIST_STATE_GET_COUNT,
 
-                    /**
-                     * Expected true processing rate after scale up.
-                     */
+                    /** Expected true processing rate after scale up. */
                     MAP_STATE_GET_COUNT,
 
-                    /**
-                     * Expected true processing rate after scale up.
-                     */
+                    /** Expected true processing rate after scale up. */
                     VALUE_STATE_GET_COUNT,
 
-                    /**
-                     * Expected true processing rate after scale up.
-                     */
+                    /** Expected true processing rate after scale up. */
                     AGGREGATE_STATE_GET_COUNT,
-
                     REDUCING_STATE_GET_COUNT,
 
-
-                    /**
-                     * Expected true processing rate after scale up.
-                     */
+                    /** Expected true processing rate after scale up. */
                     LIST_STATE_ADD_MEAN_LATENCY,
 
-                    /**
-                     * Expected true processing rate after scale up.
-                     */
+                    /** Expected true processing rate after scale up. */
                     MAP_STATE_PUT_MEAN_LATENCY,
 
-                    /**
-                     * Expected true processing rate after scale up.
-                     */
+                    /** Expected true processing rate after scale up. */
                     VALUE_STATE_UPDATE_MEAN_LATENCY,
 
-                    /**
-                     * Expected true processing rate after scale up.
-                     */
+                    /** Expected true processing rate after scale up. */
                     AGGREGATE_STATE_ADD_MEAN_LATENCY,
-
-
                     REDUCING_STATE_ADD_MEAN_LATENCY,
-                    /**
-                     * Expected true processing rate after scale up.
-                     */
+                    /** Expected true processing rate after scale up. */
                     LIST_STATE_ADD_COUNT,
 
-                    /**
-                     * Expected true processing rate after scale up.
-                     */
+                    /** Expected true processing rate after scale up. */
                     MAP_STATE_PUT_COUNT,
 
-                    /**
-                     * Expected true processing rate after scale up.
-                     */
+                    /** Expected true processing rate after scale up. */
                     VALUE_STATE_UPDATE_COUNT,
 
-                    /**
-                     * Expected true processing rate after scale up.
-                     */
+                    /** Expected true processing rate after scale up. */
                     AGGREGATE_STATE_ADD_COUNT,
-
                     REDUCING_STATE_ADD_COUNT,
-
                     VALUE_STATE_ABSOLUTE_BUSY_TIME,
-
                     LIST_STATE_ABSOLUTE_BUSY_TIME,
-
                     MAP_STATE_ABSOLUTE_BUSY_TIME,
-
                     AGGREGATE_STATE_ABSOLUTE_BUSY_TIME,
-
                     REDUCING_STATE_ABSOLUTE_BUSY_TIME,
-
                     VALUE_STATE_RELATIVE_BUSY_TIME,
-
                     LIST_STATE_RELATIVE_BUSY_TIME,
-
                     MAP_STATE_RELATIVE_BUSY_TIME,
-
                     AGGREGATE_STATE_RELATIVE_BUSY_TIME,
-
                     REDUCING_STATE_RELATIVE_BUSY_TIME,
-
                     RELATIVE_ROCKSDB_BUSY_TIME,
-
                     ABSOLUTE_ROCKSDB_BUSY_TIME);
 
     ScalingMetric(boolean calculateAverage) {

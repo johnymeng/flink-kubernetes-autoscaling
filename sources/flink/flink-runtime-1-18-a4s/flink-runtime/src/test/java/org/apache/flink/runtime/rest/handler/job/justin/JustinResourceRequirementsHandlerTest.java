@@ -43,6 +43,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -51,9 +52,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 class JustinResourceRequirementsHandlerTest {
 
     @ParameterizedTest
-    @CsvSource({"false,false", "true,false", "false,true", "true,true"})
-    void resourceMetadataIsIndependentlyOptIn(boolean includeApplied, boolean includeDefault)
-            throws Exception {
+    @CsvSource({
+        "false,false,false",
+        "false,false,true",
+        "false,true,false",
+        "false,true,true",
+        "true,false,false",
+        "true,false,true",
+        "true,true,false",
+        "true,true,true"
+    })
+    void resourceMetadataIsIndependentlyOptIn(
+            boolean includeApplied, boolean includeToken, boolean includeDefault) throws Exception {
         final JobID jobId = new JobID();
         final JobVertexID vertexId = new JobVertexID();
         final ResourceProfile requested =
@@ -68,13 +78,26 @@ class JustinResourceRequirementsHandlerTest {
                                         new JustinVertexResourceRequirements.Parallelism(1, 1),
                                         requested,
                                         applied,
-                                        true)));
+                                        true)),
+                        "execution-token",
+                        includeDefault);
         final RestfulGateway gateway =
                 new TestingRestfulGateway() {
                     @Override
                     public CompletableFuture<JustinResourceRequirements>
                             requestJustinResourceRequirements(JobID requestedJobId) {
                         assertThat(requestedJobId).isEqualTo(jobId);
+                        assertThat(includeToken).isFalse();
+                        return CompletableFuture.completedFuture(requirements);
+                    }
+
+                    @Override
+                    public CompletableFuture<JustinResourceRequirements>
+                            requestJustinResourceRequirements(
+                                    JobID requestedJobId, boolean includeExecutionToken) {
+                        assertThat(requestedJobId).isEqualTo(jobId);
+                        assertThat(includeToken).isTrue();
+                        assertThat(includeExecutionToken).isTrue();
                         return CompletableFuture.completedFuture(requirements);
                     }
                 };
@@ -86,6 +109,9 @@ class JustinResourceRequirementsHandlerTest {
         final Map<String, List<String>> query = new HashMap<>();
         if (includeApplied) {
             query.put("include-applied-profile", Collections.singletonList("true"));
+        }
+        if (includeToken) {
+            query.put("include-execution-token", Collections.singletonList("true"));
         }
         if (includeDefault) {
             query.put("include-default-slot", Collections.singletonList("true"));
@@ -103,14 +129,21 @@ class JustinResourceRequirementsHandlerTest {
                                 gateway)
                         .get();
         final ObjectMapper mapper = RestMapperUtils.getStrictObjectMapper();
-        final byte[] wire = mapper.writeValueAsBytes(response);
-        final JsonNode vertex = mapper.readTree(wire).path(vertexId.toString());
-        assertThat(vertex.has("defaultSlot")).isEqualTo(includeDefault);
-        assertThat(vertex.path("defaultSlot").asBoolean()).isEqualTo(includeDefault);
+        final byte[] json = mapper.writeValueAsBytes(response);
+        final JsonNode root = mapper.readTree(json);
+        final JsonNode vertex = root.path(vertexId.toString());
+        assertThat(root.has("executionToken")).isEqualTo(includeToken);
+        assertThat(root.has("statefulRescaleAvailable")).isEqualTo(includeToken);
+        if (includeToken) {
+            assertThat(root.path("statefulRescaleAvailable").asBoolean()).isEqualTo(includeDefault);
+        }
         final JustinResourceRequirements decoded =
-                mapper.readValue(wire, JustinResourceRequirementsBody.class)
+                mapper.readValue(json, JustinResourceRequirementsBody.class)
                         .asJobResourceRequirements()
                         .get();
+        assertThat(decoded.getExecutionToken())
+                .isEqualTo(includeToken ? Optional.of("execution-token") : Optional.empty());
+        assertThat(vertex.has("defaultSlot")).isEqualTo(includeDefault);
         assertThat(decoded.getResourceProfile(vertexId))
                 .isEqualTo(includeDefault ? ResourceProfile.UNKNOWN : requested);
         assertThat(vertex.at("/resourceProfile/managedMemory/bytes").asLong())
