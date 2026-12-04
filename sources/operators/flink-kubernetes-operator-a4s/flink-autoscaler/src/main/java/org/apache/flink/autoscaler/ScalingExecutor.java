@@ -76,12 +76,31 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
-import static org.apache.flink.autoscaler.config.AutoScalerOptions.*;
+import static org.apache.flink.autoscaler.config.AutoScalerOptions.A4S_CONDITIONAL_JUSTIN_ENABLED;
+import static org.apache.flink.autoscaler.config.AutoScalerOptions.A4S_ENABLED;
+import static org.apache.flink.autoscaler.config.AutoScalerOptions.A4S_MANAGED_MEMORY_OVERRIDE_ENABLED;
+import static org.apache.flink.autoscaler.config.AutoScalerOptions.A4S_MANAGED_MEMORY_OVERRIDE_MB;
+import static org.apache.flink.autoscaler.config.AutoScalerOptions.A4S_MEMORY_BASE_MB;
+import static org.apache.flink.autoscaler.config.AutoScalerOptions.EXCLUDED_PERIODS;
+import static org.apache.flink.autoscaler.config.AutoScalerOptions.FLINK_CLIENT_TIMEOUT;
+import static org.apache.flink.autoscaler.config.AutoScalerOptions.IMPROVED_CACHE_HIT_RATE_THRESHOLD;
+import static org.apache.flink.autoscaler.config.AutoScalerOptions.JUSTIN_ENABLED;
+import static org.apache.flink.autoscaler.config.AutoScalerOptions.MAX_CACHE_HIT_RATE_THRESHOLD;
+import static org.apache.flink.autoscaler.config.AutoScalerOptions.MIN_CACHE_HIT_RATE_THRESHOLD;
+import static org.apache.flink.autoscaler.config.AutoScalerOptions.MIN_IMPROVED_THROUGHPUT;
+import static org.apache.flink.autoscaler.config.AutoScalerOptions.SCALING_ENABLED;
+import static org.apache.flink.autoscaler.config.AutoScalerOptions.SCALING_EVENT_INTERVAL;
+import static org.apache.flink.autoscaler.config.AutoScalerOptions.STATE_ACCESS_LATENCY_THRESHOLD;
+import static org.apache.flink.autoscaler.config.AutoScalerOptions.VERTEX_EXCLUDE_IDS;
 import static org.apache.flink.autoscaler.event.AutoScalerEventHandler.SCALING_EXECUTION_DISABLED_REASON;
 import static org.apache.flink.autoscaler.event.AutoScalerEventHandler.SCALING_SUMMARY_HEADER_SCALING_EXECUTION_DISABLED;
 import static org.apache.flink.autoscaler.event.AutoScalerEventHandler.SCALING_SUMMARY_HEADER_SCALING_EXECUTION_ENABLED;
 import static org.apache.flink.autoscaler.metrics.ScalingHistoryUtils.addToScalingHistoryAndStore;
-import static org.apache.flink.autoscaler.metrics.ScalingMetric.*;
+import static org.apache.flink.autoscaler.metrics.ScalingMetric.EXPECTED_PROCESSING_RATE;
+import static org.apache.flink.autoscaler.metrics.ScalingMetric.PARALLELISM;
+import static org.apache.flink.autoscaler.metrics.ScalingMetric.SCALE_DOWN_RATE_THRESHOLD;
+import static org.apache.flink.autoscaler.metrics.ScalingMetric.SCALE_UP_RATE_THRESHOLD;
+import static org.apache.flink.autoscaler.metrics.ScalingMetric.TRUE_PROCESSING_RATE;
 
 /** Class responsible for executing scaling decisions. */
 public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
