@@ -316,6 +316,9 @@ class Cache {
 
   virtual std::string GetPrintableOptions() const { return ""; }
 
+  // The LRU cache exports finite bins in whole-cache capacity units. Bin i
+  // has upper bound (i + 1) * quick_mrc_histogram_bin_size * 4096 bytes.
+  // The last element counts complete misses and has no capacity bound.
   virtual std::vector<uint64_t> GetQuickMRCStackDistanceHistogram() const {
     return {};
   }

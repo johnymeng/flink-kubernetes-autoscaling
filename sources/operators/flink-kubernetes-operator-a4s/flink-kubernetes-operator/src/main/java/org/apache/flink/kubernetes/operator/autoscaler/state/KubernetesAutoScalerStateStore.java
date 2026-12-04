@@ -27,7 +27,6 @@ import org.apache.flink.autoscaler.tuning.ConfigChanges;
 import org.apache.flink.autoscaler.utils.AutoScalerSerDeModule;
 import org.apache.flink.configuration.ConfigurationUtils;
 import org.apache.flink.kubernetes.operator.autoscaler.KubernetesJobAutoScalerContext;
-import org.apache.flink.kubernetes.operator.autoscaler.KubernetesScalingRealizer;
 import org.apache.flink.runtime.jobgraph.JobVertexID;
 
 import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.annotation.JsonInclude;
@@ -75,6 +74,7 @@ public class KubernetesAutoScalerStateStore
     @VisibleForTesting
     /* Be careful with changing this field name or the internal structure. Otherwise the parallelism of all autoscaled pipelines might get reset! */
     protected static final String PARALLELISM_OVERRIDES_KEY = "parallelismOverrides";
+
     protected static final String RESOURCE_PROFILE_OVERRIDES_KEY = "resourceProfileOverrides";
     protected static final String PREVIOUS_SCALING_DECISION = "previousScalingDecision";
 
@@ -232,7 +232,9 @@ public class KubernetesAutoScalerStateStore
     }
 
     @Override
-    public void storeResourceProfileOverrides(KubernetesJobAutoScalerContext jobContext, Map<String, String> resourceProfileOverrides) throws Exception {
+    public void storeResourceProfileOverrides(
+            KubernetesJobAutoScalerContext jobContext, Map<String, String> resourceProfileOverrides)
+            throws Exception {
         configMapStore.putSerializedState(
                 jobContext,
                 RESOURCE_PROFILE_OVERRIDES_KEY,
@@ -241,7 +243,8 @@ public class KubernetesAutoScalerStateStore
 
     @NotNull
     @Override
-    public Map<String, String> getResourceProfileOverrides(KubernetesJobAutoScalerContext jobContext) throws Exception {
+    public Map<String, String> getResourceProfileOverrides(
+            KubernetesJobAutoScalerContext jobContext) throws Exception {
         return configMapStore
                 .getSerializedState(jobContext, RESOURCE_PROFILE_OVERRIDES_KEY)
                 .map(KubernetesAutoScalerStateStore::deserializeParallelismOverrides)
@@ -249,7 +252,8 @@ public class KubernetesAutoScalerStateStore
     }
 
     @Override
-    public void removeResourceProfileOverrides(KubernetesJobAutoScalerContext jobContext) throws Exception {
+    public void removeResourceProfileOverrides(KubernetesJobAutoScalerContext jobContext)
+            throws Exception {
         configMapStore.removeSerializedState(jobContext, RESOURCE_PROFILE_OVERRIDES_KEY);
     }
 
@@ -388,8 +392,12 @@ public class KubernetesAutoScalerStateStore
                         .map(String::length)
                         .orElse(0);
 
+        long availableBytes = (long) MAX_CM_BYTES - scalingHistorySize - scalingTrackingSize;
+        if (metricHistorySize <= availableBytes) {
+            return;
+        }
         SortedMap<Instant, CollectedMetrics> metricHistory = getCollectedMetrics(context);
-        while (scalingHistorySize + metricHistorySize + scalingTrackingSize > MAX_CM_BYTES) {
+        while (metricHistorySize > availableBytes) {
             if (metricHistory.isEmpty()) {
                 return;
             }

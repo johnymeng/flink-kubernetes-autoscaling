@@ -25,6 +25,9 @@ import org.apache.flink.util.InstantiationUtil;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.HashMap;
+import java.util.Map;
+
 import static org.assertj.core.api.Assertions.assertThat;
 
 class JustinResourceRequirementsSerializationTest {
@@ -44,8 +47,7 @@ class JustinResourceRequirementsSerializationTest {
                         .build();
 
         store.putJustinResourceRequirements(graph.getJobID(), requirements);
-        JobGraph recoveredGraph =
-                InstantiationUtil.clone(store.recoverJobGraph(graph.getJobID()));
+        JobGraph recoveredGraph = InstantiationUtil.clone(store.recoverJobGraph(graph.getJobID()));
         JustinResourceRequirements recovered =
                 JustinResourceRequirements.readFromJobGraph(recoveredGraph).get();
 
@@ -56,5 +58,25 @@ class JustinResourceRequirementsSerializationTest {
         assertThat(recovered.getParallelism(join).getLowerBound()).isEqualTo(3);
         assertThat(recovered.getParallelism(join).getUpperBound()).isEqualTo(8);
         assertThat(recovered.getResourceProfile(join)).isEqualTo(profile);
+    }
+
+    @Test
+    void restoresDefaultSlotAlongsideExplicitMemoryFromThePersistedJobGraph() throws Exception {
+        JobGraph graph = new JobGraph("shared slots");
+        JobVertexID source = new JobVertexID();
+        JobVertexID join = new JobVertexID();
+        ResourceProfile template = ResourceProfile.newBuilder().setManagedMemoryMB(343).build();
+        JustinVertexResourceRequirements.Parallelism parallelism =
+                new JustinVertexResourceRequirements.Parallelism(2, 2);
+        Map<JobVertexID, JustinVertexResourceRequirements> vertices = new HashMap<>();
+        vertices.put(
+                source, new JustinVertexResourceRequirements(parallelism, template, null, true));
+        vertices.put(join, new JustinVertexResourceRequirements(parallelism, template));
+        JustinResourceRequirements.writeToJobGraph(graph, new JustinResourceRequirements(vertices));
+        JustinResourceRequirements recovered =
+                JustinResourceRequirements.readFromJobGraph(InstantiationUtil.clone(graph)).get();
+        assertThat(recovered.getResourceProfile(source)).isEqualTo(ResourceProfile.UNKNOWN);
+        assertThat(recovered.getResourceProfile(join)).isEqualTo(template);
+        assertThat(recovered.getParallelism(source)).isEqualTo(parallelism);
     }
 }

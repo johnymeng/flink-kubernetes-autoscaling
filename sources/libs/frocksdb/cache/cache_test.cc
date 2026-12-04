@@ -9,11 +9,15 @@
 
 #include "rocksdb/cache.h"
 
+#include <algorithm>
+#include <array>
 #include <forward_list>
 #include <functional>
 #include <iostream>
+#include <numeric>
 #include <string>
 #include <vector>
+
 #include "cache/clock_cache.h"
 #include "cache/lru_cache.h"
 #include "test_util/testharness.h"
@@ -152,6 +156,80 @@ class CacheTest : public testing::TestWithParam<std::string> {
 CacheTest* CacheTest::current_;
 
 class LRUCacheTest : public CacheTest {};
+
+TEST_P(LRUCacheTest, QuickMRCWholeCacheCapacity) {
+  constexpr size_t charge = 4096;
+  constexpr int entries = 512;
+  // The 2 MiB working set fits in the observation cache and the larger
+  // reference cache. Read each key twice so the small cache also sees hits.
+  constexpr std::array<size_t, 2> capacities = {{1 << 20, 4 << 20}};
+
+  auto count_misses = [&](const std::shared_ptr<Cache>& cache) {
+    uint64_t misses = 0;
+    for (int pass = 0; pass < 2; ++pass) {
+      for (int i = 0; i < entries; ++i) {
+        const std::string key = EncodeKey(i);
+        for (int repeat = 0; repeat < 2; ++repeat) {
+          auto* handle = cache->Lookup(key);
+          if (handle != nullptr) {
+            cache->Release(handle);
+          } else {
+            ++misses;
+            EXPECT_OK(cache->Insert(key, nullptr, charge, dumbDeleter));
+          }
+        }
+      }
+    }
+    return misses;
+  };
+
+  for (int shard_bits : {0, 1, 4, -1}) {
+    for (uint32_t bin_size : {1, 8}) {
+      SCOPED_TRACE("shard_bits=" + std::to_string(shard_bits) +
+                   " bin_size=" + std::to_string(bin_size));
+      LRUCacheOptions options;
+      options.capacity = 8 << 20;
+      options.num_shard_bits = shard_bits;
+      options.high_pri_pool_ratio = 0;
+      options.metadata_charge_policy = kDontChargeCacheMetadata;
+      options.quick_mrc_enabled = true;
+      options.quick_mrc_max_bucket_size = 1;
+      options.quick_mrc_sampling_rate = 1;
+      options.quick_mrc_histogram_bin_size = bin_size;
+      auto measured = NewLRUCache(options);
+
+      ASSERT_EQ(entries, count_misses(measured));
+      const auto histogram = measured->GetQuickMRCStackDistanceHistogram();
+      ASSERT_FALSE(histogram.empty());
+      ASSERT_EQ(entries, histogram.back());  // First lookup of each key.
+      ASSERT_EQ(4 * entries, std::accumulate(histogram.begin(), histogram.end(),
+                                             uint64_t{0}));
+      const size_t num_shards =
+          size_t{1} << (shard_bits < 0
+                            ? GetDefaultCacheShardBits(options.capacity)
+                            : shard_bits);
+      for (size_t i = 0; i + 1 < histogram.size(); ++i) {
+        if (histogram[i] != 0) {
+          EXPECT_EQ(0U, (i + 1) % num_shards);
+        }
+      }
+
+      options.quick_mrc_enabled = false;
+      for (size_t capacity : capacities) {
+        SCOPED_TRACE("capacity=" + std::to_string(capacity));
+        options.capacity = capacity;
+        const uint64_t actual = count_misses(NewLRUCache(options));
+        ASSERT_EQ(capacity == capacities.front() ? 2 * entries : entries,
+                  actual);
+        const size_t fitting_bins =
+            std::min(histogram.size() - 1, capacity / (bin_size * charge));
+        const uint64_t predicted = std::accumulate(
+            histogram.begin() + fitting_bins, histogram.end(), uint64_t{0});
+        ASSERT_EQ(actual, predicted);
+      }
+    }
+  }
+}
 
 TEST_P(CacheTest, UsageTest) {
   // cache is std::shared_ptr and will be automatically cleaned up.

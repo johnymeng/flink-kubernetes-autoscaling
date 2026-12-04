@@ -364,7 +364,12 @@ public class BacklogBasedScalingTest {
                         new VertexInfo(source1, Map.of(), 4, 720),
                         new VertexInfo(sink, Map.of(source1, REBALANCE), 4, 720)));
 
-        var expectedEndTime = Instant.ofEpochMilli(10);
+        metricsCollector.setJobUpdateTs(Instant.ofEpochMilli(10));
+        autoscaler.scale(context);
+        assertLastTrackingEndTimeIs(null);
+
+        var expectedEndTime = now.plusMillis(10);
+        setClocksTo(expectedEndTime);
         metricsCollector.setJobUpdateTs(expectedEndTime);
         autoscaler.scale(context);
 

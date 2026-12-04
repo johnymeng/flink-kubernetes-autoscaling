@@ -382,27 +382,32 @@ public class AutoScalerOptions {
     public static final ConfigOption<Double> MIN_CACHE_HIT_RATE_THRESHOLD =
             autoScalerConfig("cache-hit-rate.min.threshold")
                     .doubleType()
-                    .defaultValue(0.7);
+                    .defaultValue(0.7)
+                    .withFallbackKeys(oldOperatorConfigKey("cache-hit-rate.min.threshold"));
 
     public static final ConfigOption<Double> MAX_CACHE_HIT_RATE_THRESHOLD =
             autoScalerConfig("cache-hit-rate.max.threshold")
                     .doubleType()
-                    .defaultValue(0.95);
+                    .defaultValue(0.95)
+                    .withFallbackKeys(oldOperatorConfigKey("cache-hit-rate.max.threshold"));
 
     public static final ConfigOption<Double> MIN_IMPROVED_THROUGHPUT =
             autoScalerConfig("min-improved-throughput")
                     .doubleType()
-                    .defaultValue(0.05);
+                    .defaultValue(0.05)
+                    .withFallbackKeys(oldOperatorConfigKey("min-improved-throughput"));
 
     public static final ConfigOption<Double> IMPROVED_CACHE_HIT_RATE_THRESHOLD =
             autoScalerConfig("cache-hit-rate.improved.threshold")
                     .doubleType()
-                    .defaultValue(0.05);
+                    .defaultValue(0.05)
+                    .withFallbackKeys(oldOperatorConfigKey("cache-hit-rate.improved.threshold"));
 
     public static final ConfigOption<Double> STATE_ACCESS_LATENCY_THRESHOLD =
             autoScalerConfig("state-latency.threshold")
                     .doubleType()
-                    .defaultValue(100000.0);
+                    .defaultValue(100000.0)
+                    .withFallbackKeys(oldOperatorConfigKey("state-latency.threshold"));
 
     // A4S Configuration Options
 
@@ -410,6 +415,7 @@ public class AutoScalerOptions {
             autoScalerConfig("a4s.enabled")
                     .booleanType()
                     .defaultValue(false)
+                    .withFallbackKeys(oldOperatorConfigKey("a4s.enabled"))
                     .withDescription(
                             "Enable A4S co-designed scaling and placement algorithm. "
                                     + "When enabled, the autoscaler will use memory-parallelism curves "
@@ -419,6 +425,7 @@ public class AutoScalerOptions {
             autoScalerConfig("a4s.max-attempts")
                     .intType()
                     .defaultValue(20)
+                    .withFallbackKeys(oldOperatorConfigKey("a4s.max-attempts"))
                     .withDescription(
                             "Maximum number of attempts to find a valid (memory, parallelism) configuration for a stateful operator.");
 
@@ -426,20 +433,21 @@ public class AutoScalerOptions {
             autoScalerConfig("a4s.hit-latency-sec")
                     .doubleType()
                     .defaultValue(5e-6)
-                    .withDescription(
-                            "Latency (in sec) for a cache hit operation.");
-                   
+                    .withFallbackKeys(oldOperatorConfigKey("a4s.hit-latency-sec"))
+                    .withDescription("Latency (in sec) for a cache hit operation.");
+
     public static final ConfigOption<Double> A4S_MISS_LATENCY_SEC =
             autoScalerConfig("a4s.miss-latency-sec")
                     .doubleType()
                     .defaultValue(5e-6 * 1000)
-                    .withDescription(
-                            "Latency (in sec) for a cache miss operation.");
+                    .withFallbackKeys(oldOperatorConfigKey("a4s.miss-latency-sec"))
+                    .withDescription("Latency (in sec) for a cache miss operation.");
 
     public static final ConfigOption<Boolean> A4S_MANAGED_MEMORY_OVERRIDE_ENABLED =
             autoScalerConfig("a4s.managed-memory-override.enabled")
                     .booleanType()
                     .defaultValue(false)
+                    .withFallbackKeys(oldOperatorConfigKey("a4s.managed-memory-override.enabled"))
                     .withDescription(
                             "Whether to override A4S-managed memory decisions with a constant value.");
 
@@ -447,6 +455,7 @@ public class AutoScalerOptions {
             autoScalerConfig("a4s.managed-memory-override.mb")
                     .intType()
                     .defaultValue(0)
+                    .withFallbackKeys(oldOperatorConfigKey("a4s.managed-memory-override.mb"))
                     .withDescription(
                             "Constant managed memory in MB used when a4s.managed-memory-override.enabled is true.");
 
@@ -454,6 +463,6 @@ public class AutoScalerOptions {
             autoScalerConfig("a4s.memory-base.mb")
                     .doubleType()
                     .defaultValue(0.0)
-                    .withDescription(
-                            "Base memory in MB used per operator for a4s.");
+                    .withFallbackKeys(oldOperatorConfigKey("a4s.memory-base.mb"))
+                    .withDescription("Base memory in MB used per operator for a4s.");
 }

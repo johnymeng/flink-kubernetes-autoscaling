@@ -35,10 +35,16 @@ public class A4SAggregatedMetricsResponseBody extends MissRateCurveObservation
         this(null, scaledMrc);
     }
 
+    public A4SAggregatedMetricsResponseBody(
+            @Nullable Status status, @Nullable MissRateCurve scaledMrc) {
+        this(status, scaledMrc, null);
+    }
+
     @JsonCreator
     public A4SAggregatedMetricsResponseBody(
             @JsonProperty(FIELD_NAME_STATUS) @Nullable Status status,
-            @JsonProperty(FIELD_NAME_SCALED_MRC) @Nullable MissRateCurve scaledMrc) {
-        super(status, scaledMrc);
+            @JsonProperty(FIELD_NAME_SCALED_MRC) @Nullable MissRateCurve scaledMrc,
+            @JsonProperty(FIELD_NAME_OBSERVED_PARALLELISM) @Nullable Integer observedParallelism) {
+        super(status, scaledMrc, observedParallelism);
     }
 }

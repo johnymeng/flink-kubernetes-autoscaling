@@ -73,6 +73,7 @@ import org.apache.flink.runtime.jobgraph.JobResourceRequirements;
 import org.apache.flink.runtime.jobgraph.JobType;
 import org.apache.flink.runtime.jobgraph.JobVertex;
 import org.apache.flink.runtime.jobgraph.JobVertexID;
+import org.apache.flink.runtime.jobgraph.JobVertexResourceRequirements;
 import org.apache.flink.runtime.jobgraph.OperatorID;
 import org.apache.flink.runtime.jobgraph.justin.JustinResourceRequirements;
 import org.apache.flink.runtime.jobgraph.justin.JustinVertexResourceRequirements;
@@ -834,27 +835,26 @@ public class AdaptiveScheduler
 
     @Override
     public void updateJobResourceRequirements(JobResourceRequirements jobResourceRequirements) {
-        JustinResourceRequirements.Builder builder = JustinResourceRequirements.newBuilder();
-        for (JobVertexID jobVertexID : jobResourceRequirements.getJobVertices()) {
-            builder.setParallelismForJobVertex(
-                    jobVertexID,
-                    jobResourceRequirements
-                            .getJobVertexParallelisms()
-                            .get(jobVertexID)
-                            .getParallelism()
-                            .getLowerBound(),
-                    jobResourceRequirements
-                            .getJobVertexParallelisms()
-                            .get(jobVertexID)
-                            .getParallelism()
-                            .getUpperBound(),
-                    ResourceProfile.UNKNOWN);
-        }
-        if (true) {
+        if (requiresFixedSchedulingPlan()) {
+            JustinResourceRequirements.Builder builder = JustinResourceRequirements.newBuilder();
+            jobResourceRequirements
+                    .getJobVertexParallelisms()
+                    .forEach(
+                            (id, requirement) -> {
+                                JobVertexResourceRequirements.Parallelism parallelism =
+                                        requirement.getParallelism();
+                                builder.setParallelismForJobVertex(
+                                        id,
+                                        parallelism.getLowerBound(),
+                                        parallelism.getUpperBound(),
+                                        jobInformation
+                                                .getVertexInformation(id)
+                                                .getSlotSharingGroup()
+                                                .getResourceProfile());
+                            });
             updateJustinResourceRequirements(builder.build());
             return;
         }
-        this.justinRescale = false;
         if (executionMode == SchedulerExecutionMode.REACTIVE) {
             throw new UnsupportedOperationException(
                     "Cannot change the parallelism of a job running in reactive mode.");
@@ -885,7 +885,8 @@ public class AdaptiveScheduler
         for (JobInformation.VertexInformation vertex : jobInformation.getVertices()) {
             final JobVertexID vertexId = vertex.getJobVertexID();
             ResourceProfile requestedProfile = vertex.getSlotSharingGroup().getResourceProfile();
-            if (requestedProfile.equals(ResourceProfile.UNKNOWN)) {
+            final boolean defaultSlot = requestedProfile.equals(ResourceProfile.UNKNOWN);
+            if (defaultSlot) {
                 requestedProfile = getLegacyFallbackResourceProfile(configuration);
             }
             final ResourceProfile appliedProfile =
@@ -899,7 +900,8 @@ public class AdaptiveScheduler
                             new JustinVertexResourceRequirements.Parallelism(
                                     vertex.getMinParallelism(), vertex.getParallelism()),
                             requestedProfile,
-                            appliedProfile));
+                            appliedProfile,
+                            defaultSlot));
         }
         return new JustinResourceRequirements(requirements);
     }
@@ -977,9 +979,15 @@ public class AdaptiveScheduler
             // A graph that is already waiting for resources will use the updated requirements.
             firstJustinRescale = !(state instanceof WaitingForResources);
             updateJustinGraphJobInformation(maybeUpdateVertexParallelismStore.get());
-            declareJustinDesiredResources();
+            final ResourceCounter target = calculateJustinDesiredResources();
             if (state instanceof WaitingForResources) {
-                releaseSlotsExceedingDesiredResources();
+                releaseSlotsExceedingDesiredResources(target);
+            }
+            // Preallocate additions immediately. Replacement slots can use the capacity
+            // held by the retiring graph once it has returned its incompatible allocations.
+            if (!(state instanceof Executing || state instanceof Restarting)
+                    || desiredResources.subtract(target).isEmpty()) {
+                declareDesiredResources(target);
             }
             state.tryRun(
                     ResourceListener.class,
@@ -1037,8 +1045,7 @@ public class AdaptiveScheduler
 
     @Override
     public boolean hasSufficientResources() {
-        if (justinRescale) {
-            // Justin builds a fixed target plan. A lower-bound allocation is not sufficient.
+        if (requiresFixedSchedulingPlan()) {
             return hasDesiredResources();
         }
         return slotAllocator
@@ -1049,7 +1056,7 @@ public class AdaptiveScheduler
     private JobSchedulingPlan determineParallelism(
             SlotAllocator slotAllocator, @Nullable ExecutionGraph previousExecutionGraph)
             throws NoResourceAvailableException {
-        if (true) {
+        if (requiresFixedSchedulingPlan()) {
             return createJustinSchedulingPlan(previousExecutionGraph);
         }
 
@@ -1062,6 +1069,15 @@ public class AdaptiveScheduler
                         () ->
                                 new NoResourceAvailableException(
                                         "Not enough resources available for scheduling."));
+    }
+
+    private boolean requiresFixedSchedulingPlan() {
+        return justinRescale
+                || jobInformation.getSlotSharingGroups().stream()
+                        .anyMatch(
+                                group ->
+                                        !ResourceProfile.UNKNOWN.equals(
+                                                group.getResourceProfile()));
     }
 
     private JobSchedulingPlan createJustinSchedulingPlan(ExecutionGraph previousExecutionGraph)
@@ -1106,9 +1122,14 @@ public class AdaptiveScheduler
 
     @Override
     public void goToWaitingForResources(@Nullable ExecutionGraph previousExecutionGraph) {
-        declareJustinDesiredResources();
-        firstJustinRescale = false;
-        releaseSlotsExceedingDesiredResources();
+        if (requiresFixedSchedulingPlan()) {
+            final ResourceCounter target = calculateJustinDesiredResources();
+            firstJustinRescale = false;
+            releaseSlotsExceedingDesiredResources(target);
+            declareDesiredResources(target);
+        } else {
+            declareDesiredResources();
+        }
 
         transitionToState(
                 new WaitingForResources.Factory(
@@ -1119,14 +1140,14 @@ public class AdaptiveScheduler
                         previousExecutionGraph));
     }
 
-    private void releaseSlotsExceedingDesiredResources() {
+    private void releaseSlotsExceedingDesiredResources(ResourceCounter target) {
         // Take a snapshot because returning an allocation changes the slot pool.
         final List<SlotInfo> slots = new ArrayList<>(declarativeSlotPool.getAllSlotsInformation());
         // Keep exact matches first, then use wildcard slots for remaining requirements.
         slots.sort(
                 Comparator.comparing(
                         slot -> slot.getResourceProfile().equals(ResourceProfile.ANY)));
-        ResourceCounter remaining = desiredResources;
+        ResourceCounter remaining = target;
         final FlinkException cause = new FlinkException("Slot is no longer needed after restart.");
         for (SlotInfo slot : slots) {
             final ResourceProfile profile = slot.getResourceProfile();
@@ -1143,8 +1164,10 @@ public class AdaptiveScheduler
     }
 
     private void declareDesiredResources() {
-        final ResourceCounter newDesiredResources = calculateDesiredResources();
+        declareDesiredResources(calculateDesiredResources());
+    }
 
+    private void declareDesiredResources(ResourceCounter newDesiredResources) {
         if (!newDesiredResources.equals(this.desiredResources)) {
             this.desiredResources = newDesiredResources;
             declarativeSlotPool.setResourceRequirements(this.desiredResources);
@@ -1153,15 +1176,6 @@ public class AdaptiveScheduler
 
     private ResourceCounter calculateDesiredResources() {
         return slotAllocator.calculateRequiredSlots(jobInformation.getVertices());
-    }
-
-    private void declareJustinDesiredResources() {
-        final ResourceCounter newDesiredResources = calculateJustinDesiredResources();
-
-        if (!newDesiredResources.equals(this.desiredResources)) {
-            this.desiredResources = newDesiredResources;
-            declarativeSlotPool.setResourceRequirements(this.desiredResources);
-        }
     }
 
     private ResourceCounter calculateJustinDesiredResources() {

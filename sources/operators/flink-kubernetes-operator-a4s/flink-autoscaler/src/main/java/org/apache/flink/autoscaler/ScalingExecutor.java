@@ -59,12 +59,30 @@ import java.util.SortedMap;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
-import static org.apache.flink.autoscaler.config.AutoScalerOptions.*;
+import static org.apache.flink.autoscaler.config.AutoScalerOptions.A4S_ENABLED;
+import static org.apache.flink.autoscaler.config.AutoScalerOptions.A4S_MANAGED_MEMORY_OVERRIDE_ENABLED;
+import static org.apache.flink.autoscaler.config.AutoScalerOptions.A4S_MANAGED_MEMORY_OVERRIDE_MB;
+import static org.apache.flink.autoscaler.config.AutoScalerOptions.A4S_MEMORY_BASE_MB;
+import static org.apache.flink.autoscaler.config.AutoScalerOptions.EXCLUDED_PERIODS;
+import static org.apache.flink.autoscaler.config.AutoScalerOptions.FLINK_CLIENT_TIMEOUT;
+import static org.apache.flink.autoscaler.config.AutoScalerOptions.IMPROVED_CACHE_HIT_RATE_THRESHOLD;
+import static org.apache.flink.autoscaler.config.AutoScalerOptions.JUSTIN_ENABLED;
+import static org.apache.flink.autoscaler.config.AutoScalerOptions.MAX_CACHE_HIT_RATE_THRESHOLD;
+import static org.apache.flink.autoscaler.config.AutoScalerOptions.MIN_CACHE_HIT_RATE_THRESHOLD;
+import static org.apache.flink.autoscaler.config.AutoScalerOptions.MIN_IMPROVED_THROUGHPUT;
+import static org.apache.flink.autoscaler.config.AutoScalerOptions.SCALING_ENABLED;
+import static org.apache.flink.autoscaler.config.AutoScalerOptions.SCALING_EVENT_INTERVAL;
+import static org.apache.flink.autoscaler.config.AutoScalerOptions.STATE_ACCESS_LATENCY_THRESHOLD;
+import static org.apache.flink.autoscaler.config.AutoScalerOptions.VERTEX_EXCLUDE_IDS;
 import static org.apache.flink.autoscaler.event.AutoScalerEventHandler.SCALING_EXECUTION_DISABLED_REASON;
 import static org.apache.flink.autoscaler.event.AutoScalerEventHandler.SCALING_SUMMARY_HEADER_SCALING_EXECUTION_DISABLED;
 import static org.apache.flink.autoscaler.event.AutoScalerEventHandler.SCALING_SUMMARY_HEADER_SCALING_EXECUTION_ENABLED;
 import static org.apache.flink.autoscaler.metrics.ScalingHistoryUtils.addToScalingHistoryAndStore;
-import static org.apache.flink.autoscaler.metrics.ScalingMetric.*;
+import static org.apache.flink.autoscaler.metrics.ScalingMetric.EXPECTED_PROCESSING_RATE;
+import static org.apache.flink.autoscaler.metrics.ScalingMetric.PARALLELISM;
+import static org.apache.flink.autoscaler.metrics.ScalingMetric.SCALE_DOWN_RATE_THRESHOLD;
+import static org.apache.flink.autoscaler.metrics.ScalingMetric.SCALE_UP_RATE_THRESHOLD;
+import static org.apache.flink.autoscaler.metrics.ScalingMetric.TRUE_PROCESSING_RATE;
 
 /** Class responsible for executing scaling decisions. */
 public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
@@ -115,6 +133,27 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
             JobTopology jobTopology,
             DelayedScaleDown delayedScaleDown)
             throws Exception {
+        return scaleResource(
+                context,
+                evaluatedMetrics,
+                scalingHistory,
+                scalingTracking,
+                now,
+                jobTopology,
+                delayedScaleDown,
+                null);
+    }
+
+    boolean scaleResource(
+            Context context,
+            EvaluatedMetrics evaluatedMetrics,
+            Map<JobVertexID, SortedMap<Instant, ScalingSummary>> scalingHistory,
+            ScalingTracking scalingTracking,
+            Instant now,
+            JobTopology jobTopology,
+            DelayedScaleDown delayedScaleDown,
+            @Nullable Map<JobVertexID, JustinVertexResourceRequirements> currentLayout)
+            throws Exception {
         var conf = context.getConfiguration();
         if (isJobUnderMemoryPressure(context, evaluatedMetrics.getGlobalMetrics())) {
             LOG.info("Skipping scaling due to memory pressure");
@@ -140,19 +179,14 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
             var decisions =
                     new A4S(jobTopology, evaluatedMetrics, scalingSummaries).makeDecision(conf);
             if (!decisions.isEmpty() || !scalingSummaries.isEmpty()) {
-                var currentRequirements = readResourceRequirements(context);
+                var currentRequirements =
+                        currentLayout == null ? readResourceRequirements(context) : currentLayout;
                 var excluded = conf.get(VERTEX_EXCLUDE_IDS);
                 for (var entry : evaluatedMetrics.getVertexMetrics().entrySet()) {
                     var id = entry.getKey();
                     var metrics = entry.getValue();
-                    var current = currentRequirements.get(id);
-                    var currentProfile =
-                            current == null ? null : current.getAppliedResourceProfile();
-                    if (currentProfile == null
-                            || currentProfile.equals(ResourceProfile.UNKNOWN)
-                            || currentProfile.equals(ResourceProfile.ANY)
-                            || !currentProfile.equals(
-                                    ResourceProfileParser.parse(currentProfile.toString()))) {
+                    var currentProfile = appliedProfile(currentRequirements.get(id));
+                    if (currentProfile == null) {
                         LOG.warn(
                                 "A4S: Deferring rescale because the applied resource profile for vertex {} cannot be preserved",
                                 id);
@@ -229,7 +263,8 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
         }
 
         var parallelismOverrides =
-                getVertexParallelismOverrides(evaluatedMetrics.getVertexMetrics(), scalingSummaries);
+                getVertexParallelismOverrides(
+                        evaluatedMetrics.getVertexMetrics(), scalingSummaries);
         Map<String, String> profileOverrides = Map.of();
         if (a4sEnabled) {
             profileOverrides =
@@ -250,10 +285,12 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
 
             LOG.info(scalingConfigurations.toString());
 
+            var profiles = getJustinResourceProfiles(context, currentScalingConf);
+            if (profiles.isEmpty()) {
+                return false;
+            }
+            profileOverrides = profiles.get();
             parallelismOverrides = getVertexParallelismOverrides(currentScalingConf);
-            profileOverrides =
-                    getVertexResourceProfileOverrides(
-                            context.getJobID(), scalingConfigurations, conf);
         }
 
         addToScalingHistoryAndStore(
@@ -275,10 +312,18 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
     @VisibleForTesting
     Map<JobVertexID, JustinVertexResourceRequirements> readResourceRequirements(Context context)
             throws Exception {
+        return readResourceRequirements(context, false);
+    }
+
+    private Map<JobVertexID, JustinVertexResourceRequirements> readResourceRequirements(
+            Context context, boolean includeDefaultSlot) throws Exception {
         var headers = JustinResourceRequirementsHeaders.INSTANCE;
         var parameters = headers.getUnresolvedMessageParameters();
         parameters.jobPathParameter.resolve(context.getJobID());
         parameters.includeAppliedProfile.resolve(Collections.singletonList(true));
+        if (includeDefaultSlot) {
+            parameters.includeDefaultSlot.resolve(Collections.singletonList(true));
+        }
         try (var client = context.getRestClusterClient()) {
             return client.sendRequest(headers, parameters, EmptyRequestBody.getInstance())
                     .get(
@@ -588,31 +633,78 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
     private static Map<String, String> getVertexParallelismOverrides(
             ScalingConfigurations.ScalingConfiguration scalingConfiguration) {
         var overrides = new HashMap<String, String>();
-        scalingConfiguration.getScaling().forEach((
-                (jobVertexID, scalingInformation) -> {
-                    overrides.put(
-                            jobVertexID.toString(),
-                            String.valueOf(scalingInformation.getParallelism()));
-        }));
+        scalingConfiguration
+                .getScaling()
+                .forEach(
+                        ((jobVertexID, scalingInformation) -> {
+                            overrides.put(
+                                    jobVertexID.toString(),
+                                    String.valueOf(scalingInformation.getParallelism()));
+                        }));
 
         return overrides;
     }
 
-    @VisibleForTesting
-    public static Map<String, String> getVertexResourceProfileOverrides(JobID jobID, ScalingConfigurations scalingConfigurations, Configuration conf) {
+    @Nullable
+    private static ResourceProfile appliedProfile(
+            @Nullable JustinVertexResourceRequirements current) {
+        var profile = current == null ? null : current.getAppliedResourceProfile();
+        if (profile == null
+                || profile.equals(ResourceProfile.UNKNOWN)
+                || profile.equals(ResourceProfile.ANY)
+                || !profile.equals(ResourceProfileParser.parse(profile.toString()))) {
+            return null;
+        }
+        return profile;
+    }
+
+    private Optional<Map<String, String>> getJustinResourceProfiles(
+            Context context, ScalingConfigurations.ScalingConfiguration scaling) throws Exception {
+        var conf = context.getConfiguration();
+        Map<JobVertexID, JustinVertexResourceRequirements> live = null;
         var overrides = new HashMap<String, String>();
-        scalingConfigurations.getCurrentConfiguration(jobID, periods.getOrDefault(jobID, 0)).getScaling().forEach((id, information) -> {
-            var managedMemoryMB = information.getManagedMemoryMB();
-            overrides.put(
-                    id.toString(),
-                    managedMemoryMB >= 0
-                            ? String.valueOf(getResourceProfile(conf, managedMemoryMB))
-                            : String.valueOf(getResourceProfile(conf, information.getMemoryLevel()))
-            );
-        } );
-        return overrides;
+        for (var entry : scaling.getScaling().entrySet()) {
+            var id = entry.getKey();
+            var information = entry.getValue();
+            ResourceProfile profile;
+            // Horizontal scaling and unchanged vertices retain the slot they were using.
+            // A rollback uses the policy's selected memory level just like a vertical resize.
+            boolean resizeMemory =
+                    hasCacheHits(information)
+                            && (information.isVerticalScaling()
+                                    || information.isStopVerticalScaling()
+                                    || information.getManagedMemoryMB() >= 0);
+            if (!resizeMemory) {
+                if (live == null) {
+                    live = readResourceRequirements(context, true);
+                }
+                var current = live.get(id);
+                profile =
+                        current != null && current.isDefaultSlot()
+                                ? ResourceProfile.UNKNOWN
+                                : appliedProfile(current);
+                if (profile == null) {
+                    LOG.warn(
+                            "Justin: Deferring rescale until the applied resource profile for {} is available",
+                            id);
+                    return Optional.empty();
+                }
+            } else {
+                var memoryMb = information.getManagedMemoryMB();
+                profile =
+                        memoryMb >= 0
+                                ? getResourceProfile(conf, memoryMb)
+                                : getResourceProfile(conf, information.getMemoryLevel());
+            }
+            overrides.put(id.toString(), profile.toString());
+        }
+        return Optional.of(overrides);
     }
 
+    private static boolean hasCacheHits(ScalingConfigurations.ScalingInformation information) {
+        double hitRate = information.getAvgCacheHitRate();
+        return Double.isFinite(hitRate) && hitRate > 0;
+    }
 
     private boolean checkIfBlockedAndTriggerScalingEvent(
             Context context,
@@ -652,15 +744,17 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
                     .setCpuCores(1.0)
                     .setTaskHeapMemoryMB(363)
                     .setTaskOffHeapMemoryMB(0)
-                    .setManagedMemoryMB(memoryLevel == -1 ? 0 : (int) (343 * Math.pow(2, memoryLevel)))
+                    .setManagedMemoryMB(
+                            memoryLevel == -1 ? 0 : (int) (343 * Math.pow(2, memoryLevel)))
                     .setNetworkMemoryMB(84)
                     .build();
         } else {
-            return  ResourceProfile.newBuilder()
+            return ResourceProfile.newBuilder()
                     .setCpuCores(1.0)
                     .setTaskHeapMemoryMB(134)
                     .setTaskOffHeapMemoryMB(0)
-                    .setManagedMemoryMB(memoryLevel == -1 ? 0 : (int) (158 * Math.pow(2, memoryLevel)))
+                    .setManagedMemoryMB(
+                            memoryLevel == -1 ? 0 : (int) (158 * Math.pow(2, memoryLevel)))
                     .setNetworkMemoryMB(39)
                     .build();
         }
@@ -678,7 +772,7 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
                     .setNetworkMemoryMB(84)
                     .build();
         } else {
-            return  ResourceProfile.newBuilder()
+            return ResourceProfile.newBuilder()
                     .setCpuCores(1.0)
                     .setTaskHeapMemoryMB(134)
                     .setTaskOffHeapMemoryMB(0)
@@ -688,96 +782,154 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
         }
     }
 
-    /**
-     * Original Justin scaling policy (fallback when A4S is disabled).
-     */
-    private void policy(Context context, ScalingConfigurations.ScalingConfiguration scaling, Configuration conf) {
+    /** Original Justin scaling policy (fallback when A4S is disabled). */
+    private void policy(
+            Context context,
+            ScalingConfigurations.ScalingConfiguration scaling,
+            Configuration conf) {
         LOG.info("Justin: Applying Justin scaling policy for job {}", context.getJobID());
-        scaling.getScaling().forEach((id, information) -> {
-            var previousInformation =
-                    scalingConfigurations.getPreviousScalingInformation(
-                            context.getJobID(),
-                            id,
-                            periods.getOrDefault(context.getJobID(), 0));
-            if (information.getAvgCacheHitRate() == 0.0) { // Stateless
-                information.setMemoryLevel(-1);
-            } else {
-                if (previousInformation != null) {
-                    if ( previousInformation.getParallelism() != information.getParallelism()) {
-                        if (previousInformation.isVerticalScaling()) { // Previous decision was elastic scaling
-                            LOG.info("Justin: Previous decision was elastic scaling");
-                            if (((information.getAvgCacheHitRate() - previousInformation.getAvgCacheHitRate() > conf.get(IMPROVED_CACHE_HIT_RATE_THRESHOLD))
-                                    || information.getAvgStateLatency() < previousInformation.getAvgStateLatency()) ) { // We see an improvement from vertical scaling
-
-                                LOG.info("Justin: We see an improvement from vertical scaling -> {} {}, {} {}"
-                                        , information.getAvgCacheHitRate()
-                                        , previousInformation.getAvgCacheHitRate()
-                                        , information.getAvgStateLatency()
-                                        , previousInformation.getAvgStateLatency());
-                                if (information.getAvgThroughput() > previousInformation.getAvgThroughput() * (1.0 + conf.get(MIN_IMPROVED_THROUGHPUT))
-                                    && information.getAvgCacheHitRate() < conf.get(MAX_CACHE_HIT_RATE_THRESHOLD)) { // Improved Tput and cache hit ratio below max thold
-                                    LOG.info("Justin: Improved Tput and cache hit ratio below max thold -> {} > {} "
-                                            , information.getAvgThroughput()
-                                            , previousInformation.getAvgThroughput() * (1.0 + conf.get(MIN_IMPROVED_THROUGHPUT)));
-                                    if (previousInformation.getMemoryLevel()+1 < ScalingConfigurations.MAX_MEMORY_LEVEL) { // Can scale up
-                                        LOG.info("Justin: Cant scale up");
-                                        information.setParallelism(previousInformation.getParallelism());
-                                        information.setMemoryLevel(previousInformation.getMemoryLevel()+1);
-                                        information.setVerticalScaling(true);
-                                    } else { // Max level
-                                        information.setMemoryLevel(previousInformation.getMemoryLevel());
-                                        information.setHorizontalScaling(true);
-                                    }
-
-                                } else { // Improvement not enough to increase tput
-                                    LOG.info("Justin: Improvement not enough to increase tput");
-                                    information.setMemoryLevel(previousInformation.getMemoryLevel());
-                                    information.setHorizontalScaling(true);
+        scaling.getScaling()
+                .forEach(
+                        (id, information) -> {
+                            var previousInformation =
+                                    scalingConfigurations.getPreviousScalingInformation(
+                                            context.getJobID(),
+                                            id,
+                                            periods.getOrDefault(context.getJobID(), 0));
+                            if (!hasCacheHits(information)) {
+                                if (previousInformation != null) {
+                                    information.setMemoryLevel(
+                                            previousInformation.getMemoryLevel());
                                 }
-                            } else { // We see no an improvement from vertical scaling, rollback
-                                LOG.info("Justin: We see no an improvement from vertical scaling, rollback");
-                                information.setMemoryLevel(previousInformation.getMemoryLevel()-1);
-                                information.setStopVerticalScaling(true);
-                                information.setHorizontalScaling(true);
-                            }
-                        } else {
-                            LOG.info("Justin: No previous vertical decision");
-                            if (((information.getAvgCacheHitRate() < conf.get(MIN_CACHE_HIT_RATE_THRESHOLD))
-                                    || information.getAvgStateLatency() > conf.get(STATE_ACCESS_LATENCY_THRESHOLD))
-                              && previousInformation.getMemoryLevel()+1 < ScalingConfigurations.MAX_MEMORY_LEVEL) {
-                                LOG.info("Justin: indicators show that we should scale up");
-                                information.setParallelism(previousInformation.getParallelism());
-                                information.setMemoryLevel(previousInformation.getMemoryLevel()+1);
-                                information.setVerticalScaling(true);
-
                             } else {
-                                information.setHorizontalScaling(true);
-                                information.setMemoryLevel(previousInformation.getMemoryLevel());
+                                if (previousInformation != null) {
+                                    if (previousInformation.getParallelism()
+                                            != information.getParallelism()) {
+                                        if (previousInformation
+                                                .isVerticalScaling()) { // Previous decision was
+                                            // elastic scaling
+                                            LOG.info(
+                                                    "Justin: Previous decision was elastic scaling");
+                                            if (((information.getAvgCacheHitRate()
+                                                                    - previousInformation
+                                                                            .getAvgCacheHitRate()
+                                                            > conf.get(
+                                                                    IMPROVED_CACHE_HIT_RATE_THRESHOLD))
+                                                    || information.getAvgStateLatency()
+                                                            < previousInformation
+                                                                    .getAvgStateLatency())) { // We
+                                                // see
+                                                // an
+                                                // improvement from vertical scaling
+
+                                                LOG.info(
+                                                        "Justin: We see an improvement from vertical scaling -> {} {}, {} {}",
+                                                        information.getAvgCacheHitRate(),
+                                                        previousInformation.getAvgCacheHitRate(),
+                                                        information.getAvgStateLatency(),
+                                                        previousInformation.getAvgStateLatency());
+                                                if (information.getAvgThroughput()
+                                                                > previousInformation
+                                                                                .getAvgThroughput()
+                                                                        * (1.0
+                                                                                + conf.get(
+                                                                                        MIN_IMPROVED_THROUGHPUT))
+                                                        && information.getAvgCacheHitRate()
+                                                                < conf.get(
+                                                                        MAX_CACHE_HIT_RATE_THRESHOLD)) { // Improved Tput and cache hit ratio below max thold
+                                                    LOG.info(
+                                                            "Justin: Improved Tput and cache hit ratio below max thold -> {} > {} ",
+                                                            information.getAvgThroughput(),
+                                                            previousInformation.getAvgThroughput()
+                                                                    * (1.0
+                                                                            + conf.get(
+                                                                                    MIN_IMPROVED_THROUGHPUT)));
+                                                    if (previousInformation.getMemoryLevel() + 1
+                                                            < ScalingConfigurations
+                                                                    .MAX_MEMORY_LEVEL) { // Can
+                                                        // scale up
+                                                        LOG.info("Justin: Cant scale up");
+                                                        information.setParallelism(
+                                                                previousInformation
+                                                                        .getParallelism());
+                                                        information.setMemoryLevel(
+                                                                previousInformation.getMemoryLevel()
+                                                                        + 1);
+                                                        information.setVerticalScaling(true);
+                                                    } else { // Max level
+                                                        information.setMemoryLevel(
+                                                                previousInformation
+                                                                        .getMemoryLevel());
+                                                        information.setHorizontalScaling(true);
+                                                    }
+
+                                                } else { // Improvement not enough to increase tput
+                                                    LOG.info(
+                                                            "Justin: Improvement not enough to increase tput");
+                                                    information.setMemoryLevel(
+                                                            previousInformation.getMemoryLevel());
+                                                    information.setHorizontalScaling(true);
+                                                }
+                                            } else { // We see no an improvement from vertical
+                                                // scaling, rollback
+                                                LOG.info(
+                                                        "Justin: We see no an improvement from vertical scaling, rollback");
+                                                information.setMemoryLevel(
+                                                        previousInformation.getMemoryLevel() - 1);
+                                                information.setStopVerticalScaling(true);
+                                                information.setHorizontalScaling(true);
+                                            }
+                                        } else {
+                                            LOG.info("Justin: No previous vertical decision");
+                                            if (((information.getAvgCacheHitRate()
+                                                                    < conf.get(
+                                                                            MIN_CACHE_HIT_RATE_THRESHOLD))
+                                                            || information.getAvgStateLatency()
+                                                                    > conf.get(
+                                                                            STATE_ACCESS_LATENCY_THRESHOLD))
+                                                    && previousInformation.getMemoryLevel() + 1
+                                                            < ScalingConfigurations
+                                                                    .MAX_MEMORY_LEVEL) {
+                                                LOG.info(
+                                                        "Justin: indicators show that we should scale up");
+                                                information.setParallelism(
+                                                        previousInformation.getParallelism());
+                                                information.setMemoryLevel(
+                                                        previousInformation.getMemoryLevel() + 1);
+                                                information.setVerticalScaling(true);
+
+                                            } else {
+                                                information.setHorizontalScaling(true);
+                                                information.setMemoryLevel(
+                                                        previousInformation.getMemoryLevel());
+                                            }
+                                        }
+                                    }
+                                } else { // First decision
+                                    LOG.info(
+                                            "Making first scaling decision for job {}",
+                                            context.getJobID());
+                                    if (information.getParallelism() != 1) { // Scale out decision
+                                        if (information.getAvgCacheHitRate()
+                                                        < conf.get(MIN_CACHE_HIT_RATE_THRESHOLD)
+                                                || information.getAvgStateLatency()
+                                                        > conf.get(
+                                                                STATE_ACCESS_LATENCY_THRESHOLD)) {
+                                            information.setParallelism(1);
+                                            information.setMemoryLevel(1);
+                                            information.setVerticalScaling(true);
+                                        } else {
+                                            information.setHorizontalScaling(true);
+                                        }
+                                    }
+                                }
                             }
-                        }
-                    }
-                } else { // First decision
-                    LOG.info("Making first scaling decision for job {}", context.getJobID());
-                    if (information.getParallelism() != 1) { // Scale out decision
-                        if (information.getAvgCacheHitRate() < conf.get(MIN_CACHE_HIT_RATE_THRESHOLD)
-                                || information.getAvgStateLatency() > conf.get(STATE_ACCESS_LATENCY_THRESHOLD)) {
-                            information.setParallelism(1);
-                            information.setMemoryLevel(1);
-                            information.setVerticalScaling(true);
-                        } else {
-                            information.setHorizontalScaling(true);
-                        }
-                    }
-                }
-            }
-        });
+                        });
     }
 
     public static void scalingTriggered(JobID jobID) {
         var newPeriod = periods.getOrDefault(jobID, 0) + 1;
         periods.put(jobID, newPeriod);
-        LOG.info("Incrementing scaling period for job {}. New period: {}",
-                jobID,
-                newPeriod);
+        LOG.info("Incrementing scaling period for job {}. New period: {}", jobID, newPeriod);
     }
 }

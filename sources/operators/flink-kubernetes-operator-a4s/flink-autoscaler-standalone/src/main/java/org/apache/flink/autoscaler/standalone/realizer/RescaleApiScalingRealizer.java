@@ -24,8 +24,13 @@ import org.apache.flink.autoscaler.JobAutoScalerContext;
 import org.apache.flink.autoscaler.config.AutoScalerOptions;
 import org.apache.flink.autoscaler.event.AutoScalerEventHandler;
 import org.apache.flink.autoscaler.realizer.ScalingRealizer;
-import org.apache.flink.autoscaler.utils.justin.*;
 import org.apache.flink.autoscaler.tuning.ConfigChanges;
+import org.apache.flink.autoscaler.utils.justin.JustinResourceRequirements;
+import org.apache.flink.autoscaler.utils.justin.JustinResourceRequirementsBody;
+import org.apache.flink.autoscaler.utils.justin.JustinResourceRequirementsHeaders;
+import org.apache.flink.autoscaler.utils.justin.JustinResourceRequirementsUpdateHeaders;
+import org.apache.flink.autoscaler.utils.justin.JustinVertexResourceRequirements;
+import org.apache.flink.autoscaler.utils.justin.ResourceProfileParser;
 import org.apache.flink.client.program.rest.RestClusterClient;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.configuration.JobManagerOptions;
@@ -43,6 +48,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -168,7 +174,10 @@ public class RescaleApiScalingRealizer<KEY, Context extends JobAutoScalerContext
 
     @Override
     public void realizeParallelismOverrides(
-            Context context, Map<String, String> parallelismOverrides, Map<String, String> justinOverrides) throws Exception {
+            Context context,
+            Map<String, String> parallelismOverrides,
+            Map<String, String> justinOverrides)
+            throws Exception {
         Configuration conf = context.getConfiguration();
         if (!conf.get(JobManagerOptions.SCHEDULER)
                 .equals(JobManagerOptions.SchedulerType.Adaptive)) {
@@ -207,11 +216,20 @@ public class RescaleApiScalingRealizer<KEY, Context extends JobAutoScalerContext
                 var newParallelism =
                         new JustinVertexResourceRequirements.Parallelism(
                                 Math.min(p, parallelism.getLowerBound()), p);
-                var newResourceProfile = parseResourceProfile(overrideResourceProfile);
+                boolean keepDefault =
+                        ResourceProfile.UNKNOWN.toString().equals(overrideResourceProfile);
+                var updated =
+                        new JustinVertexResourceRequirements(
+                                newParallelism,
+                                keepDefault
+                                        ? resourceProfile
+                                        : parseResourceProfile(overrideResourceProfile),
+                                null,
+                                keepDefault && entry.getValue().isDefaultSlot());
 
                 // If the requirements changed we mark this as scaling triggered
-                if (!parallelism.equals(newParallelism) || !resourceProfile.equals(newResourceProfile)) {
-                    entry.setValue(new JustinVertexResourceRequirements(newParallelism, newResourceProfile));
+                if (!entry.getValue().equals(updated)) {
+                    entry.setValue(updated);
                     parallelismUpdated = true;
                 }
             }
@@ -232,18 +250,16 @@ public class RescaleApiScalingRealizer<KEY, Context extends JobAutoScalerContext
         }
     }
 
-
     private Map<JobVertexID, JustinVertexResourceRequirements> getJustinResources(
             RestClusterClient<String> client, JobID jobID, Duration restClientTimeout)
             throws Exception {
-        var jobParameters = new JobMessageParameters();
+        var headers = JustinResourceRequirementsHeaders.INSTANCE;
+        var jobParameters = headers.getUnresolvedMessageParameters();
+        jobParameters.includeDefaultSlot.resolve(Collections.singletonList(true));
         jobParameters.jobPathParameter.resolve(jobID);
 
         var currentRequirements =
-                client.sendRequest(
-                                new JustinResourceRequirementsHeaders(),
-                                jobParameters,
-                                EmptyRequestBody.getInstance())
+                client.sendRequest(headers, jobParameters, EmptyRequestBody.getInstance())
                         .get(restClientTimeout.toSeconds(), TimeUnit.SECONDS);
 
         return currentRequirements.asJustinResourceRequirements().get().getJobVertexParallelisms();
@@ -258,9 +274,11 @@ public class RescaleApiScalingRealizer<KEY, Context extends JobAutoScalerContext
         var jobParameters = new JobMessageParameters();
         jobParameters.jobPathParameter.resolve(jobID);
 
-        var requestBody = new JustinResourceRequirementsBody(new JustinResourceRequirements(newReqs));
+        var requestBody =
+                new JustinResourceRequirementsBody(new JustinResourceRequirements(newReqs));
 
-        client.sendRequest(new JustinResourceRequirementsUpdateHeaders(), jobParameters, requestBody)
+        client.sendRequest(
+                        new JustinResourceRequirementsUpdateHeaders(), jobParameters, requestBody)
                 .get(restClientTimeout.toSeconds(), TimeUnit.SECONDS);
     }
 

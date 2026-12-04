@@ -34,6 +34,7 @@ import org.apache.flink.runtime.rest.messages.JobIDPathParameter;
 import org.apache.flink.runtime.rest.messages.JobVertexIdPathParameter;
 import org.apache.flink.runtime.rest.messages.job.metrics.A4SAggregatedMetricsResponseBody;
 import org.apache.flink.runtime.rest.util.RestMapperUtils;
+import org.apache.flink.runtime.webmonitor.RestfulGateway;
 
 import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.databind.JsonNode;
 import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.databind.ObjectMapper;
@@ -54,6 +55,7 @@ class A4SMissRateCurvePublicationTest {
     private final JobVertexID source = new JobVertexID();
     private final JobVertexID join = new JobVertexID();
     private final MetricStore store = new MetricStore();
+    private int parallelism = 1;
 
     private final A4SAggregatingVertexMetricsHandler handler =
             new A4SAggregatingVertexMetricsHandler(
@@ -152,6 +154,7 @@ class A4SMissRateCurvePublicationTest {
 
     @Test
     void rejectsAnObservedSubtaskMissingItsHistogram() throws Exception {
+        parallelism = 2;
         addHistogram(join, new long[] {3, 1}, 4);
         addGauge(join, 1, "other-metric", "1");
         assertUnavailable(join, "INCOMPLETE_HISTOGRAMS");
@@ -159,6 +162,7 @@ class A4SMissRateCurvePublicationTest {
 
     @Test
     void rejectsAnUnsampledSubtaskWithoutDiscardingCompleteMissSamples() throws Exception {
+        parallelism = 2;
         addHistogram(join, new long[] {3, 1}, 4);
         addGauge(
                 join,
@@ -172,7 +176,9 @@ class A4SMissRateCurvePublicationTest {
                 1,
                 "stack-distance-histogram",
                 new StackDistanceHistogram(new long[0], 2, 1, 1L, 4096L).toMetricString());
-        MissRateCurve curve = response(join).getCurve().orElseThrow();
+        A4SAggregatedMetricsResponseBody observation = response(join);
+        assertEquals(Integer.valueOf(2), observation.getObservedParallelism());
+        MissRateCurve curve = observation.getCurve().orElseThrow();
         assertEquals(8192L, curve.getPoints().get(0).getCacheSizeBytes());
         assertEquals(0.7, curve.getPoints().get(0).getMissRate(), 1.0e-9);
     }
@@ -213,6 +219,9 @@ class A4SMissRateCurvePublicationTest {
     }
 
     private A4SAggregatedMetricsResponseBody response(JobVertexID vertex) throws Exception {
+        RestfulGateway gateway =
+                A4SAggregatingVertexMetricsHandlerTest.gatewayWithRunningTasks(
+                        job, vertex, new int[parallelism]);
         Map<String, String> path = new HashMap<>();
         path.put(JobIDPathParameter.KEY, job.toString());
         path.put(JobVertexIdPathParameter.KEY, vertex.toString());
@@ -221,9 +230,11 @@ class A4SMissRateCurvePublicationTest {
                                 EmptyRequestBody.getInstance(),
                                 handler.getMessageHeaders().getUnresolvedMessageParameters(),
                                 path,
-                                Collections.emptyMap(),
+                                Collections.singletonMap(
+                                        "get",
+                                        Collections.singletonList("scaledMrc,observedParallelism")),
                                 Collections.emptyList()),
-                        null)
+                        gateway)
                 .get();
     }
 }
