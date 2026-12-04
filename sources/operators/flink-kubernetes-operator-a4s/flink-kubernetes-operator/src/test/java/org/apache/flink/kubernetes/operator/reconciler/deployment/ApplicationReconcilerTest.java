@@ -17,11 +17,11 @@
 
 package org.apache.flink.kubernetes.operator.reconciler.deployment;
 
-import org.apache.flink.autoscaler.config.AutoScalerOptions;
 import org.apache.flink.api.common.JobID;
 import org.apache.flink.api.java.tuple.Tuple3;
 import org.apache.flink.autoscaler.JobAutoScaler;
 import org.apache.flink.autoscaler.NoopJobAutoscaler;
+import org.apache.flink.autoscaler.config.AutoScalerOptions;
 import org.apache.flink.client.program.rest.RestClusterClient;
 import org.apache.flink.configuration.ConfigOption;
 import org.apache.flink.configuration.Configuration;
@@ -961,7 +961,8 @@ public class ApplicationReconcilerTest extends OperatorTestBase {
         var previous =
                 deployment.getStatus().getReconciliationStatus().deserializeLastReconciledSpec();
         assertFalse(
-                previous.getFlinkConfiguration().containsKey(PipelineOptions.PARALLELISM_OVERRIDES.key()));
+                previous.getFlinkConfiguration()
+                        .containsKey(PipelineOptions.PARALLELISM_OVERRIDES.key()));
 
         config.put(AutoScalerOptions.A4S_ENABLED.key(), "false");
         reconciler.reconcile(deployment, context);

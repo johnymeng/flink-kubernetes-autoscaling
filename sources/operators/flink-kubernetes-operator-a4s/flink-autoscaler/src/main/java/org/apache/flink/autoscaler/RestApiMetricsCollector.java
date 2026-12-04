@@ -17,13 +17,13 @@
 
 package org.apache.flink.autoscaler;
 
-import org.apache.flink.api.common.JobID;
 import org.apache.flink.a4s.core.MissRateCurveObservation.Status;
-import org.apache.flink.autoscaler.utils.a4s.A4SAggregatedMetricsResponseBody;
-import org.apache.flink.autoscaler.utils.a4s.A4SAggregatedVertexMetricsHeaders;
+import org.apache.flink.api.common.JobID;
 import org.apache.flink.autoscaler.config.AutoScalerOptions;
 import org.apache.flink.autoscaler.metrics.FlinkMetric;
 import org.apache.flink.autoscaler.topology.JobTopology;
+import org.apache.flink.autoscaler.utils.a4s.A4SAggregatedMetricsResponseBody;
+import org.apache.flink.autoscaler.utils.a4s.A4SAggregatedVertexMetricsHeaders;
 import org.apache.flink.client.program.rest.RestClusterClient;
 import org.apache.flink.runtime.jobgraph.JobVertexID;
 import org.apache.flink.runtime.rest.messages.EmptyRequestBody;

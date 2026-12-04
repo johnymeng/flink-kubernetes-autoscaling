@@ -112,8 +112,11 @@ class JustinResourceRequirementsHandlerTest {
             assertThat(root.path("statefulRescaleAvailable").asBoolean())
                     .isEqualTo(statefulRescaleAvailable);
         }
-        assertThat(mapper.readValue(json, JustinResourceRequirementsBody.class)
-                .asJobResourceRequirements().get().getExecutionToken())
+        assertThat(
+                        mapper.readValue(json, JustinResourceRequirementsBody.class)
+                                .asJobResourceRequirements()
+                                .get()
+                                .getExecutionToken())
                 .isEqualTo(includeToken ? Optional.of("execution-token") : Optional.empty());
         assertThat(vertex.at("/resourceProfile/managedMemory/bytes").asLong())
                 .isEqualTo(requested.getManagedMemory().getBytes());

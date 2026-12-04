@@ -1,6 +1,5 @@
 package org.apache.flink.autoscaler.utils.justin;
 
-
 import org.apache.flink.annotation.docs.FlinkJsonSchema;
 import org.apache.flink.runtime.jobgraph.JobVertexID;
 import org.apache.flink.runtime.rest.messages.RequestBody;
@@ -41,7 +40,8 @@ public class JustinResourceRequirementsBody implements RequestBody, ResponseBody
     @JsonAnyGetter
     @JsonSerialize(keyUsing = JobVertexIDKeySerializer.class)
     @JsonDeserialize(keyUsing = JobVertexIDKeyDeserializer.class)
-    private final Map<JobVertexID, JustinVertexResourceRequirements> justinVertexResourceRequirements;
+    private final Map<JobVertexID, JustinVertexResourceRequirements>
+            justinVertexResourceRequirements;
 
     public JustinResourceRequirementsBody() {
         this(null);
@@ -65,7 +65,8 @@ public class JustinResourceRequirementsBody implements RequestBody, ResponseBody
         this.executionToken = executionToken;
         this.statefulRescaleAvailable = statefulRescaleAvailable;
         if (justinVertexResourceRequirements != null) {
-            this.justinVertexResourceRequirements = justinVertexResourceRequirements.getJobVertexParallelisms();
+            this.justinVertexResourceRequirements =
+                    justinVertexResourceRequirements.getJobVertexParallelisms();
         } else {
             this.justinVertexResourceRequirements = new HashMap<>();
         }

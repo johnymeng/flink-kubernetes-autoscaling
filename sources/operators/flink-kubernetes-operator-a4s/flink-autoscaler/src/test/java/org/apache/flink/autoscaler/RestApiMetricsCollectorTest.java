@@ -17,17 +17,17 @@
 
 package org.apache.flink.autoscaler;
 
-import org.apache.flink.api.common.JobID;
-import org.apache.flink.api.common.JobStatus;
 import org.apache.flink.a4s.core.MissRateCurve;
 import org.apache.flink.a4s.core.MissRateCurveObservation.Status;
-import org.apache.flink.autoscaler.utils.a4s.A4SAggregatedMetricsResponseBody;
-import org.apache.flink.autoscaler.utils.a4s.A4SAggregatedVertexMetricsHeaders;
+import org.apache.flink.api.common.JobID;
+import org.apache.flink.api.common.JobStatus;
 import org.apache.flink.autoscaler.config.AutoScalerOptions;
 import org.apache.flink.autoscaler.metrics.FlinkMetric;
 import org.apache.flink.autoscaler.topology.JobTopology;
 import org.apache.flink.autoscaler.topology.ShipStrategy;
 import org.apache.flink.autoscaler.topology.VertexInfo;
+import org.apache.flink.autoscaler.utils.a4s.A4SAggregatedMetricsResponseBody;
+import org.apache.flink.autoscaler.utils.a4s.A4SAggregatedVertexMetricsHeaders;
 import org.apache.flink.client.program.rest.RestClusterClient;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.metrics.groups.UnregisteredMetricsGroup;
@@ -62,8 +62,8 @@ import java.util.stream.Collectors;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 /** Tests for {@link RestApiMetricsCollector}. */
@@ -312,9 +312,11 @@ class RestApiMetricsCollectorTest {
     @Test
     void testQueryVertexMissRateCurve() throws Exception {
         var conf = new Configuration();
-        MissRateCurve mrc = new MissRateCurve(List.of(
-                        new MissRateCurve.Point(1048576L, 0.5),
-                        new MissRateCurve.Point(2097152L, 0.25)));
+        MissRateCurve mrc =
+                new MissRateCurve(
+                        List.of(
+                                new MissRateCurve.Point(1048576L, 0.5),
+                                new MissRateCurve.Point(2097152L, 0.25)));
         var responseBody = new A4SAggregatedMetricsResponseBody(mrc);
         var client =
                 new RestClusterClient<>(
@@ -348,8 +350,11 @@ class RestApiMetricsCollectorTest {
                         () -> client);
 
         var collector = new RestApiMetricsCollector<JobID, JobAutoScalerContext<JobID>>();
-        var curve = collector.queryVertexMissRateCurve(context, jobID, new JobVertexID())
-                .getCurve().orElseThrow();
+        var curve =
+                collector
+                        .queryVertexMissRateCurve(context, jobID, new JobVertexID())
+                        .getCurve()
+                        .orElseThrow();
 
         assertThat(curve.getPoints()).hasSize(2);
         assertThat(curve.getPoints().get(0).getCacheSizeBytes()).isEqualTo(1048576L);

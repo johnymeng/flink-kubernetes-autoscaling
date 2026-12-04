@@ -32,10 +32,10 @@ import org.apache.flink.autoscaler.metrics.ScalingMetrics;
 import org.apache.flink.autoscaler.state.AutoScalerStateStore;
 import org.apache.flink.autoscaler.topology.IOMetrics;
 import org.apache.flink.autoscaler.topology.JobTopology;
+import org.apache.flink.autoscaler.utils.a4s.A4SAggregatedMetricsResponseBody;
 import org.apache.flink.autoscaler.utils.a4s.A4SAggregatedMetricsResponseBody.CacheCounters;
 import org.apache.flink.autoscaler.utils.a4s.A4SAggregatedMetricsResponseBody.StateAccessTiming;
 import org.apache.flink.autoscaler.utils.a4s.A4SAggregatedMetricsResponseBody.TaskTimeTotals;
-import org.apache.flink.autoscaler.utils.a4s.A4SAggregatedMetricsResponseBody;
 import org.apache.flink.client.program.rest.RestClusterClient;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.runtime.execution.ExecutionState;
@@ -421,13 +421,15 @@ public abstract class ScalingMetricCollector<KEY, Context extends JobAutoScalerC
                                     metricHistory,
                                     conf.get(
                                             AutoScalerOptions
-
                                                     .OBSERVED_TRUE_PROCESSING_RATE_MIN_OBSERVATIONS)));
 
-                    if (vertexFlinkMetrics.keySet().stream().anyMatch(flinkMetric -> flinkMetric.toString().contains("ROCKS_DB"))) {
+                    if (vertexFlinkMetrics.keySet().stream()
+                            .anyMatch(flinkMetric -> flinkMetric.toString().contains("ROCKS_DB"))) {
                         LOG.debug("Vertex {} is stateful. Collecting metrics", jobVertexID);
-                        ScalingMetrics.computeCacheRateMetrics(vertexFlinkMetrics, vertexScalingMetrics);
-                        ScalingMetrics.computeStateLatencyMetrics(vertexFlinkMetrics, vertexScalingMetrics, conf);
+                        ScalingMetrics.computeCacheRateMetrics(
+                                vertexFlinkMetrics, vertexScalingMetrics);
+                        ScalingMetrics.computeStateLatencyMetrics(
+                                vertexFlinkMetrics, vertexScalingMetrics, conf);
                     }
 
                     vertexScalingMetrics
@@ -555,7 +557,8 @@ public abstract class ScalingMetricCollector<KEY, Context extends JobAutoScalerC
                 // Add actual Flink metric name to list
                 filteredMetrics.put(flinkMetricName.get(), flinkMetric);
             } else {
-                if (!requiredMetrics.toString().contains("ROCKS_DB") || !requiredMetrics.toString().contains("MEAN_LATENCY")) {
+                if (!requiredMetrics.toString().contains("ROCKS_DB")
+                        || !requiredMetrics.toString().contains("MEAN_LATENCY")) {
                     throw new MetricNotFoundException(flinkMetric, jobVertexID);
                 }
             }

@@ -271,18 +271,22 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
         }
         if (usesStandaloneA4s(ctx.getConfiguration())
                 && !parallelismOverrides.keySet().equals(resourceProfileOverrides.keySet())) {
-            throw new IllegalStateException("Incomplete A4S parallelism and resource-profile overrides");
+            throw new IllegalStateException(
+                    "Incomplete A4S parallelism and resource-profile overrides");
         }
-        LOG.debug("Applying parallelism overrides: {}, {}", parallelismOverrides, resourceProfileOverrides);
+        LOG.debug(
+                "Applying parallelism overrides: {}, {}",
+                parallelismOverrides,
+                resourceProfileOverrides);
 
-        scalingRealizer.realizeParallelismOverrides(ctx, parallelismOverrides, resourceProfileOverrides);
+        scalingRealizer.realizeParallelismOverrides(
+                ctx, parallelismOverrides, resourceProfileOverrides);
     }
 
     @VisibleForTesting
     void applyConfigOverrides(Context ctx) throws Exception {
         var conf = ctx.getConfiguration();
-        if (!conf.get(AutoScalerOptions.MEMORY_TUNING_ENABLED)
-                || usesStandaloneA4s(conf)) {
+        if (!conf.get(AutoScalerOptions.MEMORY_TUNING_ENABLED) || usesStandaloneA4s(conf)) {
             return;
         }
 

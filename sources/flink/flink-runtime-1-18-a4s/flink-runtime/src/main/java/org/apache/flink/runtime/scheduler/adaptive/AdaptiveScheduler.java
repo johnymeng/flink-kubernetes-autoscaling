@@ -885,7 +885,8 @@ public class AdaptiveScheduler
     }
 
     @Override
-    public JustinResourceRequirements requestJustinResourceRequirements(boolean includeExecutionToken) {
+    public JustinResourceRequirements requestJustinResourceRequirements(
+            boolean includeExecutionToken) {
         final ExecutionGraph runningGraph =
                 state.as(Executing.class).map(Executing::getExecutionGraph).orElse(null);
         final Map<AllocationID, ResourceProfile> exclusiveSlots =
@@ -935,7 +936,9 @@ public class AdaptiveScheduler
                 return null;
             }
             attempts.add(
-                    task.getCurrentExecutionAttempt().getAttemptId() + "/" + slot.getAllocationId());
+                    task.getCurrentExecutionAttempt().getAttemptId()
+                            + "/"
+                            + slot.getAllocationId());
         }
         if (attempts.isEmpty()) {
             return null;

@@ -17,6 +17,7 @@
 
 package org.apache.flink.autoscaler;
 
+import org.apache.flink.a4s.core.MissRateCurve;
 import org.apache.flink.annotation.VisibleForTesting;
 import org.apache.flink.autoscaler.a4s.MemoryParallelismCurve;
 import org.apache.flink.autoscaler.config.AutoScalerOptions;
@@ -33,7 +34,6 @@ import org.apache.flink.autoscaler.utils.a4s.A4SAggregatedMetricsResponseBody.Ta
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.runtime.jobgraph.JobVertexID;
 
-import org.apache.flink.a4s.core.MissRateCurve;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -42,9 +42,7 @@ import javax.annotation.Nullable;
 
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.SortedMap;
@@ -220,9 +218,7 @@ public class ScalingMetricEvaluator {
                     ROCKS_DB_BLOCK_CACHE_HIT_RATE,
                     new EvaluatedScalingMetric(
                             latestVertexMetrics.get(ROCKS_DB_BLOCK_CACHE_HIT_RATE),
-                            getAverage(ROCKS_DB_BLOCK_CACHE_HIT_RATE, vertex, metricsHistory)
-                    )
-            );
+                            getAverage(ROCKS_DB_BLOCK_CACHE_HIT_RATE, vertex, metricsHistory)));
         }
 
         computeProcessingRateThresholds(evaluatedMetrics, conf, processingBacklog, restartTime);

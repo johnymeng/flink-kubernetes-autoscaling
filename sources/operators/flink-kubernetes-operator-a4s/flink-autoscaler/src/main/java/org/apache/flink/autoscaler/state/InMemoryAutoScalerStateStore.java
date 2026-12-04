@@ -24,6 +24,7 @@ import org.apache.flink.autoscaler.ScalingTracking;
 import org.apache.flink.autoscaler.metrics.CollectedMetrics;
 import org.apache.flink.autoscaler.tuning.ConfigChanges;
 import org.apache.flink.runtime.jobgraph.JobVertexID;
+
 import org.jetbrains.annotations.NotNull;
 
 import javax.annotation.Nonnull;
@@ -157,7 +158,8 @@ public class InMemoryAutoScalerStateStore<KEY, Context extends JobAutoScalerCont
     }
 
     @Override
-    public void storeResourceProfileOverrides(Context jobContext, Map<String, String> resourceProfileOverrides) throws Exception {
+    public void storeResourceProfileOverrides(
+            Context jobContext, Map<String, String> resourceProfileOverrides) throws Exception {
         resourceProfileOverridesStore.put(jobContext.getJobKey(), resourceProfileOverrides);
     }
 

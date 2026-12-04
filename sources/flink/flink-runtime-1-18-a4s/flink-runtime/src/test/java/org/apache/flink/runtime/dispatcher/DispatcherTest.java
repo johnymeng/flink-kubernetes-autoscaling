@@ -52,10 +52,10 @@ import org.apache.flink.runtime.jobgraph.JobGraph;
 import org.apache.flink.runtime.jobgraph.JobGraphBuilder;
 import org.apache.flink.runtime.jobgraph.JobGraphTestUtils;
 import org.apache.flink.runtime.jobgraph.JobResourceRequirements;
-import org.apache.flink.runtime.jobgraph.justin.JustinResourceRequirements;
-import org.apache.flink.runtime.jobgraph.justin.StaleJustinExecutionException;
 import org.apache.flink.runtime.jobgraph.JobVertex;
 import org.apache.flink.runtime.jobgraph.JobVertexID;
+import org.apache.flink.runtime.jobgraph.justin.JustinResourceRequirements;
+import org.apache.flink.runtime.jobgraph.justin.StaleJustinExecutionException;
 import org.apache.flink.runtime.jobmanager.scheduler.SlotSharingGroup;
 import org.apache.flink.runtime.jobmaster.JobManagerRunner;
 import org.apache.flink.runtime.jobmaster.JobManagerRunnerResult;
@@ -405,7 +405,8 @@ public class DispatcherTest extends AbstractDispatcherTest {
         Dispatcher.isolateDefaultSlotGroups(graph, clusterConfiguration);
         assertNotSame(first.getSlotSharingGroup(), second.getSlotSharingGroup());
         assertEquals(
-                Collections.singleton(first.getID()), first.getSlotSharingGroup().getJobVertexIds());
+                Collections.singleton(first.getID()),
+                first.getSlotSharingGroup().getJobVertexIds());
         assertEquals(
                 Collections.singleton(second.getID()),
                 second.getSlotSharingGroup().getJobVertexIds());
@@ -1448,18 +1449,24 @@ public class DispatcherTest extends AbstractDispatcherTest {
         final TestingJobGraphStore jobGraphStore = spy(TestingJobGraphStore.newBuilder().build());
         haServices.setJobGraphStore(jobGraphStore);
         jobGraphStore.start(null);
-        dispatcher = createAndStartDispatcher(
-                heartbeatServices, haServices, JobMasterServiceLeadershipRunnerFactory.INSTANCE);
+        dispatcher =
+                createAndStartDispatcher(
+                        heartbeatServices,
+                        haServices,
+                        JobMasterServiceLeadershipRunnerFactory.INSTANCE);
         final DispatcherGateway gateway = dispatcher.getSelfGateway(DispatcherGateway.class);
         jobMasterLeaderElection.isLeader(UUID.randomUUID());
         gateway.submitJob(jobGraph, TIMEOUT).get();
         awaitStatus(gateway, jobId, JobStatus.CREATED);
 
         final JobVertex vertex = jobGraph.getVertices().iterator().next();
-        final JustinResourceRequirements target = JustinResourceRequirements.newBuilder()
-                .setParallelismForJobVertex(vertex.getID(), 1, 1, ResourceProfile.UNKNOWN).build();
-        final JustinResourceRequirements guarded = new JustinResourceRequirements(
-                target.getJobVertexParallelisms(), "stale-execution");
+        final JustinResourceRequirements target =
+                JustinResourceRequirements.newBuilder()
+                        .setParallelismForJobVertex(vertex.getID(), 1, 1, ResourceProfile.UNKNOWN)
+                        .build();
+        final JustinResourceRequirements guarded =
+                new JustinResourceRequirements(
+                        target.getJobVertexParallelisms(), "stale-execution");
         assertThatFuture(gateway.updateJustinResourceRequirements(jobId, guarded))
                 .eventuallyFailsWith(ExecutionException.class)
                 .withCauseInstanceOf(StaleJustinExecutionException.class);

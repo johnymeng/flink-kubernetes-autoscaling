@@ -17,9 +17,9 @@
 
 package org.apache.flink.autoscaler;
 
+import org.apache.flink.a4s.core.MissRateCurve;
 import org.apache.flink.api.common.JobID;
 import org.apache.flink.api.common.JobStatus;
-import org.apache.flink.a4s.core.MissRateCurve;
 import org.apache.flink.autoscaler.ScalingExecutor.RuntimeObservation;
 import org.apache.flink.autoscaler.a4s.Flink118A4sAdapter;
 import org.apache.flink.autoscaler.a4s.MemoryParallelismCurve;
@@ -48,13 +48,13 @@ import org.apache.flink.runtime.highavailability.nonha.standalone.StandaloneClie
 import org.apache.flink.runtime.instance.SlotSharingGroupId;
 import org.apache.flink.runtime.jobgraph.JobVertexID;
 import org.apache.flink.runtime.rest.messages.EmptyRequestBody;
+import org.apache.flink.runtime.rest.messages.JobPlanInfo;
 import org.apache.flink.runtime.rest.messages.JobVertexDetailsHeaders;
 import org.apache.flink.runtime.rest.messages.JobVertexDetailsInfo;
 import org.apache.flink.runtime.rest.messages.MessageHeaders;
 import org.apache.flink.runtime.rest.messages.MessageParameters;
 import org.apache.flink.runtime.rest.messages.RequestBody;
 import org.apache.flink.runtime.rest.messages.ResponseBody;
-import org.apache.flink.runtime.rest.messages.JobPlanInfo;
 import org.apache.flink.runtime.rest.messages.job.JobDetailsInfo;
 import org.apache.flink.runtime.rest.messages.job.SubtaskExecutionAttemptDetailsInfo;
 import org.apache.flink.runtime.rest.messages.job.metrics.IOMetricsInfo;
@@ -221,8 +221,10 @@ public class ScalingExecutorTest {
         var metrics =
                 new EvaluatedMetrics(
                         Map.of(
-                                source, evaluated(1, scaleStateful ? 60 : 110, 100),
-                                stateful, statefulMetrics),
+                                source,
+                                evaluated(1, scaleStateful ? 60 : 110, 100),
+                                stateful,
+                                statefulMetrics),
                         globalMetrics,
                         Map.of());
 
@@ -345,8 +347,9 @@ public class ScalingExecutorTest {
                         dummyGlobalMetrics,
                         Map.of(
                                 stateful,
-                                new MissRateCurve(java.util.List.of(
-                                        new MissRateCurve.Point(18L * 1024 * 1024, 0.1)))));
+                                new MissRateCurve(
+                                        java.util.List.of(
+                                                new MissRateCurve.Point(18L * 1024 * 1024, 0.1)))));
         if (!standalone) {
             metrics.setMemoryParallelismCurves(
                     Map.of(
@@ -524,10 +527,17 @@ public class ScalingExecutorTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {
-        "embedded", "remote", "remote-observe-only", "stale", "unavailable", "timeout",
-        "unverified-migration", "missing-runner"
-    })
+    @ValueSource(
+            strings = {
+                "embedded",
+                "remote",
+                "remote-observe-only",
+                "stale",
+                "unavailable",
+                "timeout",
+                "unverified-migration",
+                "missing-runner"
+            })
     void storesA4sRecommendationsOnlyWhenValidAndScalingIsEnabled(String mode) throws Exception {
         conf.set(
                 AutoScalerOptions.A4S_ENGINE,
@@ -640,7 +650,9 @@ public class ScalingExecutorTest {
                             } else if (mode.equals("unverified-migration")) {
                                 body =
                                         new String(body, StandardCharsets.UTF_8)
-                                                .replace("\"migration\":null", "\"migration\":{\"downtimeMillis\":1}")
+                                                .replace(
+                                                        "\"migration\":null",
+                                                        "\"migration\":{\"downtimeMillis\":1}")
                                                 .getBytes(StandardCharsets.UTF_8);
                             }
                             exchange.getResponseHeaders().set("Content-Type", "application/json");
@@ -693,8 +705,12 @@ public class ScalingExecutorTest {
         }
 
         if (Set.of(
-                        "remote-observe-only", "stale", "unavailable", "timeout",
-                        "unverified-migration", "missing-runner")
+                        "remote-observe-only",
+                        "stale",
+                        "unavailable",
+                        "timeout",
+                        "unverified-migration",
+                        "missing-runner")
                 .contains(mode)) {
             assertFalse(scaled);
             assertThat(validated).isEmpty();
@@ -702,8 +718,12 @@ public class ScalingExecutorTest {
             assertThat(stateStore.getParallelismOverrides(context)).isEmpty();
             assertThat(stateStore.getResourceProfileOverrides(context)).isEmpty();
             if (mode.equals("remote-observe-only")) {
-                assertEquals(2.0, metrics.getVertexMetrics().get(vertex)
-                        .get(ScalingMetric.RECOMMENDED_PARALLELISM).getCurrent());
+                assertEquals(
+                        2.0,
+                        metrics.getVertexMetrics()
+                                .get(vertex)
+                                .get(ScalingMetric.RECOMMENDED_PARALLELISM)
+                                .getCurrent());
             }
             return;
         }
@@ -875,10 +895,15 @@ public class ScalingExecutorTest {
         conf.set(AutoScalerOptions.A4S_MEMORY_BASE_MB, 16.0);
         var vertex = new JobVertexID();
         var topology = new JobTopology(new VertexInfo(vertex, Map.of(), 1, MAX_PARALLELISM));
-        var metrics = new EvaluatedMetrics(Map.of(vertex, evaluated(1, 70, 100)),
-                dummyGlobalMetrics, Map.of(vertex,
-                        new MissRateCurve(java.util.List.of(
-                                new MissRateCurve.Point(18L * 1024 * 1024, 0.1)))));
+        var metrics =
+                new EvaluatedMetrics(
+                        Map.of(vertex, evaluated(1, 70, 100)),
+                        dummyGlobalMetrics,
+                        Map.of(
+                                vertex,
+                                new MissRateCurve(
+                                        java.util.List.of(
+                                                new MissRateCurve.Point(18L * 1024 * 1024, 0.1)))));
         var now = Instant.now();
         metrics.setWindowStart(now.minusSeconds(10));
         metrics.setWindowEnd(now);
@@ -913,16 +938,26 @@ public class ScalingExecutorTest {
                 };
         if (!restart && !profileChange) {
             // An earlier scaling decision is still waiting for its requested profile.
-            stateStore.storeResourceProfileOverrides(context,
-                    Map.of(vertex.toHexString(), changed.toString()));
+            stateStore.storeResourceProfileOverrides(
+                    context, Map.of(vertex.toHexString(), changed.toString()));
         }
         var history = new HashMap<JobVertexID, SortedMap<Instant, ScalingSummary>>();
-        assertFalse(scalingExecutor.scaleResource(context, metrics, history, scalingTracking,
-                now, topology, new DelayedScaleDown()));
+        assertFalse(
+                scalingExecutor.scaleResource(
+                        context,
+                        metrics,
+                        history,
+                        scalingTracking,
+                        now,
+                        topology,
+                        new DelayedScaleDown()));
         assertThat(history).isEmpty();
         assertThat(stateStore.getParallelismOverrides(context)).isEmpty();
-        assertThat(stateStore.getResourceProfileOverrides(context)).isEqualTo(
-                restart || profileChange ? Map.of() : Map.of(vertex.toHexString(), changed.toString()));
+        assertThat(stateStore.getResourceProfileOverrides(context))
+                .isEqualTo(
+                        restart || profileChange
+                                ? Map.of()
+                                : Map.of(vertex.toHexString(), changed.toString()));
     }
 
     @Test
@@ -1234,8 +1269,7 @@ public class ScalingExecutorTest {
         context.getConfiguration()
                 .set(AutoScalerOptions.MEMORY_TUNING_ENABLED, memoryTuningEnabled);
         // Allow the 32-task plan assumed by the memory expectations below.
-        context.getConfiguration()
-                .set(AutoScalerOptions.VERTEX_MAX_PARALLELISM, MAX_PARALLELISM);
+        context.getConfiguration().set(AutoScalerOptions.VERTEX_MAX_PARALLELISM, MAX_PARALLELISM);
         context.getConfiguration().set(TaskManagerOptions.NUM_TASK_SLOTS, 5);
         context.getConfiguration()
                 .set(TaskManagerOptions.TOTAL_PROCESS_MEMORY, MemorySize.parse("30 gb"));
@@ -1591,13 +1625,23 @@ public class ScalingExecutorTest {
                         new VertexInfo(bids, bidSlots, Map.of(), 6, 24, false, null),
                         new VertexInfo(auctions, auctionSlots, Map.of(), 3, 24, false, null),
                         new VertexInfo(
-                                join, joinSlots, Map.of(bids, HASH, auctions, HASH),
-                                1, 24, false, null));
+                                join,
+                                joinSlots,
+                                Map.of(bids, HASH, auctions, HASH),
+                                1,
+                                24,
+                                false,
+                                null));
         var joinMetrics = evaluated(1, 70, 100);
         var evaluation =
                 new EvaluatedMetrics(
-                        Map.of(bids, evaluated(6, 70, 100),
-                                auctions, evaluated(3, 70, 100), join, joinMetrics),
+                        Map.of(
+                                bids,
+                                evaluated(6, 70, 100),
+                                auctions,
+                                evaluated(3, 70, 100),
+                                join,
+                                joinMetrics),
                         dummyGlobalMetrics,
                         Map.of());
         var now = Instant.now();
@@ -1622,15 +1666,18 @@ public class ScalingExecutorTest {
                 .isEqualTo(publishBudget ? configuredQuota : null);
         long bytesPerSlot = profile.getTotalMemory().getBytes();
         assertThat(request.snapshot.operators)
-                .allSatisfy(operator -> {
-                    assertThat(operator.telemetry.allocatedMemoryPerTaskBytes).isEqualTo(bytesPerSlot);
-                    assertThat(operator.telemetry.allocatedTotalMemoryBytes)
-                            .isEqualTo(bytesPerSlot * operator.current.parallelism);
-                });
+                .allSatisfy(
+                        operator -> {
+                            assertThat(operator.telemetry.allocatedMemoryPerTaskBytes)
+                                    .isEqualTo(bytesPerSlot);
+                            assertThat(operator.telemetry.allocatedTotalMemoryBytes)
+                                    .isEqualTo(bytesPerSlot * operator.current.parallelism);
+                        });
         assertThat(new A4sPolicy().evaluate(request).action)
-                .isEqualTo(publishBudget
-                        ? ScalingPlan.Action.INFEASIBLE_CONFIGURATION
-                        : ScalingPlan.Action.RESCALE);
+                .isEqualTo(
+                        publishBudget
+                                ? ScalingPlan.Action.INFEASIBLE_CONFIGURATION
+                                : ScalingPlan.Action.RESCALE);
     }
 
     @ParameterizedTest

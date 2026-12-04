@@ -17,6 +17,22 @@
 
 package org.apache.flink.autoscaler.a4s;
 
+import org.apache.flink.a4s.core.MissRateCurve;
+import org.apache.flink.autoscaler.JobVertexScaler.KeyGroupOrPartitionsAdjustMode;
+import org.apache.flink.autoscaler.ScalingSummary;
+import org.apache.flink.autoscaler.config.AutoScalerOptions;
+import org.apache.flink.autoscaler.metrics.EvaluatedMetrics;
+import org.apache.flink.autoscaler.metrics.EvaluatedMetrics.TaskTimeFractions;
+import org.apache.flink.autoscaler.metrics.EvaluatedScalingMetric;
+import org.apache.flink.autoscaler.metrics.ScalingMetric;
+import org.apache.flink.autoscaler.topology.JobTopology;
+import org.apache.flink.autoscaler.topology.ShipStrategy;
+import org.apache.flink.autoscaler.utils.a4s.A4SAggregatedMetricsResponseBody.CacheCounters;
+import org.apache.flink.autoscaler.utils.a4s.A4SAggregatedMetricsResponseBody.StateAccessTiming;
+import org.apache.flink.configuration.Configuration;
+import org.apache.flink.runtime.clusterframework.types.ResourceProfile;
+import org.apache.flink.runtime.jobgraph.JobVertexID;
+
 import io.a4s.api.CachePoint;
 import io.a4s.api.ClusterSnapshot;
 import io.a4s.api.EvaluationRequest;
@@ -33,6 +49,9 @@ import io.a4s.api.ScalingPlan;
 import io.a4s.core.A4sPolicy;
 import io.a4s.http.DecisionClient;
 import io.a4s.http.SnapshotRecorder;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.net.URI;
@@ -45,23 +64,6 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
-import org.apache.flink.a4s.core.MissRateCurve;
-import org.apache.flink.autoscaler.JobVertexScaler.KeyGroupOrPartitionsAdjustMode;
-import org.apache.flink.autoscaler.ScalingSummary;
-import org.apache.flink.autoscaler.config.AutoScalerOptions;
-import org.apache.flink.autoscaler.metrics.EvaluatedMetrics;
-import org.apache.flink.autoscaler.metrics.EvaluatedMetrics.TaskTimeFractions;
-import org.apache.flink.autoscaler.metrics.EvaluatedScalingMetric;
-import org.apache.flink.autoscaler.metrics.ScalingMetric;
-import org.apache.flink.autoscaler.topology.JobTopology;
-import org.apache.flink.autoscaler.topology.ShipStrategy;
-import org.apache.flink.autoscaler.utils.a4s.A4SAggregatedMetricsResponseBody.CacheCounters;
-import org.apache.flink.autoscaler.utils.a4s.A4SAggregatedMetricsResponseBody.StateAccessTiming;
-import org.apache.flink.configuration.Configuration;
-import org.apache.flink.runtime.clusterframework.types.ResourceProfile;
-import org.apache.flink.runtime.jobgraph.JobVertexID;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /** Converts the operator's execution context and aggregate telemetry to the A4S v1 contract. */
 public final class Flink118A4sAdapter {
@@ -364,16 +366,17 @@ public final class Flink118A4sAdapter {
                 endpoint,
                 timeout,
                 request,
-                timing -> LOG.info(
-                        "A4S runner timing job={} snapshot={} requestBytes={} responseBytes={} "
-                                + "encodeNanos={} exchangeNanos={} decodeNanos={}",
-                        request.snapshot.jobId,
-                        request.snapshot.snapshotId,
-                        timing.requestBytes,
-                        timing.responseBytes,
-                        timing.encodeNanos,
-                        timing.exchangeNanos,
-                        timing.decodeNanos));
+                timing ->
+                        LOG.info(
+                                "A4S runner timing job={} snapshot={} requestBytes={} responseBytes={} "
+                                        + "encodeNanos={} exchangeNanos={} decodeNanos={}",
+                                request.snapshot.jobId,
+                                request.snapshot.snapshotId,
+                                timing.requestBytes,
+                                timing.responseBytes,
+                                timing.encodeNanos,
+                                timing.exchangeNanos,
+                                timing.decodeNanos));
     }
 
     public boolean accepts(EvaluationRequest request, ScalingPlan plan, Instant now) {

@@ -62,7 +62,8 @@ public class JustinResourceRequirementsMessageParameters extends JobMessageParam
     }
 
     /** Opt-in for the token used by conditional Justin updates. */
-    public static final class IncludeExecutionTokenParameter extends MessageQueryParameter<Boolean> {
+    public static final class IncludeExecutionTokenParameter
+            extends MessageQueryParameter<Boolean> {
         public IncludeExecutionTokenParameter() {
             super("include-execution-token", MessageParameterRequisiteness.OPTIONAL);
         }

@@ -211,9 +211,11 @@ public class JobAutoScalerImplTest {
                 realizeParallelismOverridesWithExceptionsScalingRealizer =
                         new ScalingRealizer<>() {
                             @Override
-                            public void realizeParallelismOverrides(JobAutoScalerContext<JobID> context, Map<String, String> parallelismOverrides, Map<String, String> justinOverrides) throws Exception {
-
-                            }
+                            public void realizeParallelismOverrides(
+                                    JobAutoScalerContext<JobID> context,
+                                    Map<String, String> parallelismOverrides,
+                                    Map<String, String> justinOverrides)
+                                    throws Exception {}
 
                             @Override
                             public void realizeConfigOverrides(
@@ -590,8 +592,8 @@ public class JobAutoScalerImplTest {
         stateStore.flush(context);
 
         context.getConfiguration().set(AutoScalerOptions.A4S_ENABLED, true);
-        context.getConfiguration().set(
-                AutoScalerOptions.A4S_ENGINE, AutoScalerOptions.A4sEngine.CORE_EMBEDDED);
+        context.getConfiguration()
+                .set(AutoScalerOptions.A4S_ENGINE, AutoScalerOptions.A4sEngine.CORE_EMBEDDED);
         context.getConfiguration().set(AutoScalerOptions.JUSTIN_ENABLED, true);
         autoscaler.applyConfigOverrides(context);
         assertThat(scalingRealizer.events).isEmpty();

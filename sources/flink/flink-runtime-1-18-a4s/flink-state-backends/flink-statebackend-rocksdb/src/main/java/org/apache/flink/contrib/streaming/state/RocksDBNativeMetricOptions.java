@@ -307,7 +307,8 @@ public class RocksDBNativeMetricOptions implements Serializable {
             ConfigOptions.key("state.backend.rocksdb.metrics.a4s-db-get-timing")
                     .booleanType()
                     .defaultValue(false)
-                    .withDescription("Expose the cumulative RocksDB DB_GET duration and count to A4S.");
+                    .withDescription(
+                            "Expose the cumulative RocksDB DB_GET duration and count to A4S.");
 
     // --------------------------------------------------------------------------------------------
     //  RocksDB stack distance histogram metrics

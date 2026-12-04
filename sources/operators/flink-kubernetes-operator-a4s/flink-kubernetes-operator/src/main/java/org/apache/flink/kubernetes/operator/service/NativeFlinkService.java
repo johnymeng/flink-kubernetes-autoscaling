@@ -269,9 +269,12 @@ public class NativeFlinkService extends AbstractFlinkService {
         var newOverrides = deployConfig.get(PipelineOptions.PARALLELISM_OVERRIDES);
         var previousOverrides = observeConfig.get(PipelineOptions.PARALLELISM_OVERRIDES);
         var newRPOverrides = deployConfig.get(KubernetesScalingRealizer.RESOURCE_PROFILE_OVERRIDES);
-        var previousRPOverrides = observeConfig.get(KubernetesScalingRealizer.RESOURCE_PROFILE_OVERRIDES);
-        if (newOverrides.isEmpty() && previousOverrides.isEmpty()
-            && newRPOverrides.isEmpty() && previousRPOverrides.isEmpty()) {
+        var previousRPOverrides =
+                observeConfig.get(KubernetesScalingRealizer.RESOURCE_PROFILE_OVERRIDES);
+        if (newOverrides.isEmpty()
+                && previousOverrides.isEmpty()
+                && newRPOverrides.isEmpty()
+                && previousRPOverrides.isEmpty()) {
             LOG.info("No overrides defined before or after. Cannot scale in-place.");
             return false;
         }
@@ -292,7 +295,8 @@ public class NativeFlinkService extends AbstractFlinkService {
                         JobID.fromHexString(resource.getStatus().getJobStatus().getJobId()),
                         new JustinResourceRequirements(newRequirements),
                         null);
-                ScalingExecutor.scalingTriggered(JobID.fromHexString(resource.getStatus().getJobStatus().getJobId()));
+                ScalingExecutor.scalingTriggered(
+                        JobID.fromHexString(resource.getStatus().getJobStatus().getJobId()));
                 eventRecorder.triggerEvent(
                         resource,
                         EventRecorder.Type.Normal,
@@ -557,7 +561,6 @@ public class NativeFlinkService extends AbstractFlinkService {
 
         return currentRequirements.asJustinResourceRequirements().get().getJobVertexParallelisms();
     }
-
 
     /**
      * Shut down JobManagers gracefully by scaling JM deployment to zero. This avoids race

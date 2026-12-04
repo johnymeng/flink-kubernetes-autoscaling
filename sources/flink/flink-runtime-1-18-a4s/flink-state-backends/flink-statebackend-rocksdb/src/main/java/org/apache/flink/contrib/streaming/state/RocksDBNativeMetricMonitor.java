@@ -18,13 +18,13 @@
 
 package org.apache.flink.contrib.streaming.state;
 
+import org.apache.flink.a4s.core.StackDistanceHistogram;
+import org.apache.flink.a4s.logging.A4SMetricsFlowStep;
 import org.apache.flink.annotation.Internal;
 import org.apache.flink.metrics.Gauge;
 import org.apache.flink.metrics.MetricGroup;
 import org.apache.flink.metrics.View;
 import org.apache.flink.runtime.metrics.MetricNames;
-import org.apache.flink.a4s.core.StackDistanceHistogram;
-import org.apache.flink.a4s.logging.A4SMetricsFlowStep;
 
 import org.rocksdb.Cache;
 import org.rocksdb.ColumnFamilyHandle;
@@ -104,8 +104,7 @@ public class RocksDBNativeMetricMonitor implements Closeable {
         this.shardsEnabled = lruCache != null && lruCache.getShardsMrcHistogram().length > 0;
         if (shardsEnabled) {
             synchronized (SHARDS_CACHE_OWNERSHIP) {
-                SHARDS_CACHE_OWNERSHIP.put(
-                        lruCache, SHARDS_CACHE_OWNERSHIP.containsKey(lruCache));
+                SHARDS_CACHE_OWNERSHIP.put(lruCache, SHARDS_CACHE_OWNERSHIP.containsKey(lruCache));
             }
         }
         registerStatistics();
@@ -176,7 +175,9 @@ public class RocksDBNativeMetricMonitor implements Closeable {
             HistogramData histogram = statistics.getHistogramData(HistogramType.DB_GET);
             long micros = histogram.getSum();
             long count = histogram.getCount();
-            if (micros < 0 || micros > Long.MAX_VALUE / 1_000 || count < 0
+            if (micros < 0
+                    || micros > Long.MAX_VALUE / 1_000
+                    || count < 0
                     || count == 0 && micros != 0) {
                 return "";
             }
@@ -447,11 +448,14 @@ public class RocksDBNativeMetricMonitor implements Closeable {
                     }
 
                     long completeMisses =
-                            histogramCounts.length == 0 ? 0L : histogramCounts[histogramCounts.length - 1];
+                            histogramCounts.length == 0
+                                    ? 0L
+                                    : histogramCounts[histogramCounts.length - 1];
                     long[] finiteBucketCounts =
                             histogramCounts.length == 0
                                     ? new long[0]
-                                    : java.util.Arrays.copyOf(histogramCounts, histogramCounts.length - 1);
+                                    : java.util.Arrays.copyOf(
+                                            histogramCounts, histogramCounts.length - 1);
                     latestHistogram =
                             new StackDistanceHistogram(
                                     finiteBucketCounts,
@@ -488,7 +492,9 @@ public class RocksDBNativeMetricMonitor implements Closeable {
             StackDistanceHistogram histogram;
             synchronized (lock) {
                 if (shardsEnabled
-                        && (rocksDB == null || isClosed() || isSharedShardsCache()
+                        && (rocksDB == null
+                                || isClosed()
+                                || isSharedShardsCache()
                                 || latestHistogram == null)) {
                     return "";
                 }

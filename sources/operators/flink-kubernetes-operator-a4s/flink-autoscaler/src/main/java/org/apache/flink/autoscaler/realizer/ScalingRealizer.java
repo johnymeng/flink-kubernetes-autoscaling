@@ -48,7 +48,10 @@ public interface ScalingRealizer<KEY, Context extends JobAutoScalerContext<KEY>>
      *
      * @throws Exception Error during realize parallelism overrides.
      */
-    void realizeParallelismOverrides(Context context, Map<String, String> parallelismOverrides, Map<String, String> justinOverrides)
+    void realizeParallelismOverrides(
+            Context context,
+            Map<String, String> parallelismOverrides,
+            Map<String, String> justinOverrides)
             throws Exception;
 
     /** Reuse confirmed overrides when they are already recorded in deployment status. */

@@ -151,9 +151,7 @@ public abstract class Dispatcher extends FencedRpcEndpoint<DispatcherId>
     private static final int INITIAL_JOB_MANAGER_RUNNER_REGISTRY_CAPACITY = 16;
 
     private static final ConfigOption<Boolean> EXCLUSIVE_VERTEX_SLOTS =
-            ConfigOptions.key("pipeline.exclusive-vertex-slots")
-                    .booleanType()
-                    .defaultValue(false);
+            ConfigOptions.key("pipeline.exclusive-vertex-slots").booleanType().defaultValue(false);
 
     private final Configuration configuration;
 
@@ -1286,9 +1284,11 @@ public abstract class Dispatcher extends FencedRpcEndpoint<DispatcherId>
                                     final Map<JobVertexID, Integer> maxParallelismPerJobVertex =
                                             new HashMap<>();
                                     for (ArchivedExecutionJobVertex vertex :
-                                            job.getArchivedExecutionGraph().getVerticesTopologically()) {
+                                            job.getArchivedExecutionGraph()
+                                                    .getVerticesTopologically()) {
                                         maxParallelismPerJobVertex.put(
-                                                vertex.getJobVertexId(), vertex.getMaxParallelism());
+                                                vertex.getJobVertexId(),
+                                                vertex.getMaxParallelism());
                                     }
                                     validateMaxParallelism(
                                             justinResourceRequirements, maxParallelismPerJobVertex);
@@ -1298,19 +1298,23 @@ public abstract class Dispatcher extends FencedRpcEndpoint<DispatcherId>
         if (justinResourceRequirements.getExecutionToken().isPresent()) {
             // A rejected guard must not leave the speculative target in the JobGraph store.
             final JustinResourceRequirements accepted =
-                    new JustinResourceRequirements(justinResourceRequirements.getJobVertexParallelisms());
+                    new JustinResourceRequirements(
+                            justinResourceRequirements.getJobVertexParallelisms());
             updated =
                     applyJustinRequirements(jobId, justinResourceRequirements, validated)
                             .thenCompose(
-                                    ack -> persistJustinRequirements(jobId, accepted, true)
-                                            .thenApply(ignored -> ack));
+                                    ack ->
+                                            persistJustinRequirements(jobId, accepted, true)
+                                                    .thenApply(ignored -> ack));
         } else {
             updated =
                     applyJustinRequirements(
                             jobId,
                             justinResourceRequirements,
-                            validated.thenCompose(ignored -> persistJustinRequirements(
-                                    jobId, justinResourceRequirements, false)));
+                            validated.thenCompose(
+                                    ignored ->
+                                            persistJustinRequirements(
+                                                    jobId, justinResourceRequirements, false)));
         }
 
         return updated.whenComplete(
@@ -1325,8 +1329,10 @@ public abstract class Dispatcher extends FencedRpcEndpoint<DispatcherId>
     private CompletableFuture<Acknowledge> applyJustinRequirements(
             JobID jobId, JustinResourceRequirements requirements, CompletableFuture<Void> ready) {
         return ready.thenComposeAsync(
-                ignored -> performOperationOnJobMasterGateway(
-                        jobId, gateway -> gateway.updateJustinResourceRequirements(requirements)),
+                ignored ->
+                        performOperationOnJobMasterGateway(
+                                jobId,
+                                gateway -> gateway.updateJustinResourceRequirements(requirements)),
                 getMainThreadExecutor());
     }
 
@@ -1337,12 +1343,13 @@ public abstract class Dispatcher extends FencedRpcEndpoint<DispatcherId>
                     try {
                         jobGraphWriter.putJustinResourceRequirements(jobId, requirements);
                     } catch (Exception error) {
-                        throw new CompletionException(new RestHandlerException(
-                                applied
-                                        ? "The resource requirements were accepted by the scheduler but could not be persisted."
-                                        : "The resource requirements could not be persisted and have not been applied. Please retry.",
-                                HttpResponseStatus.INTERNAL_SERVER_ERROR,
-                                error));
+                        throw new CompletionException(
+                                new RestHandlerException(
+                                        applied
+                                                ? "The resource requirements were accepted by the scheduler but could not be persisted."
+                                                : "The resource requirements could not be persisted and have not been applied. Please retry.",
+                                        HttpResponseStatus.INTERNAL_SERVER_ERROR,
+                                        error));
                     }
                 },
                 ioExecutor);

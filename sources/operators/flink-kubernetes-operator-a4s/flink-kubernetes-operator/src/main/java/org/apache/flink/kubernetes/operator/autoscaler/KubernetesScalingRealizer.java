@@ -74,11 +74,12 @@ public class KubernetesScalingRealizer
     }
 
     @Override
-    public void realizeParallelismOverrides(KubernetesJobAutoScalerContext context, Map<String, String> parallelismOverrides, Map<String, String> justinOverrides) {
+    public void realizeParallelismOverrides(
+            KubernetesJobAutoScalerContext context,
+            Map<String, String> parallelismOverrides,
+            Map<String, String> justinOverrides) {
         LOG.debug("We are in KubernetesScalingRealizer");
-        var config = context.getResource()
-                .getSpec()
-                .getFlinkConfiguration();
+        var config = context.getResource().getSpec().getFlinkConfiguration();
         config.put(
                 PipelineOptions.PARALLELISM_OVERRIDES.key(),
                 getOverrideString(

@@ -56,8 +56,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
-import static org.apache.flink.autoscaler.config.AutoScalerOptions.usesStandaloneA4s;
 import static org.apache.flink.autoscaler.config.AutoScalerOptions.AUTOSCALER_ENABLED;
+import static org.apache.flink.autoscaler.config.AutoScalerOptions.usesStandaloneA4s;
 
 /**
  * Base class for all Flink resource reconcilers. It contains the general flow of reconciling Flink

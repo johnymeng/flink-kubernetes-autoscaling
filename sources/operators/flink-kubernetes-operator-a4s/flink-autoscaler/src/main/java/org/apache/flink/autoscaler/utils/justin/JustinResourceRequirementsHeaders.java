@@ -17,7 +17,7 @@ import java.util.concurrent.TimeUnit;
 /** Headers for REST request to get details on job's resources. */
 public class JustinResourceRequirementsHeaders
         implements RuntimeMessageHeaders<
-        EmptyRequestBody, JustinResourceRequirementsBody, JobMessageParameters> {
+                EmptyRequestBody, JustinResourceRequirementsBody, JobMessageParameters> {
 
     public static final JustinResourceRequirementsHeaders INSTANCE =
             new JustinResourceRequirementsHeaders();

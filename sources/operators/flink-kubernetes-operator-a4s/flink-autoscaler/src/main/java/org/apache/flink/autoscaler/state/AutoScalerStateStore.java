@@ -72,8 +72,8 @@ public interface AutoScalerStateStore<KEY, Context extends JobAutoScalerContext<
 
     void removeParallelismOverrides(Context jobContext) throws Exception;
 
-    void storeResourceProfileOverrides(Context jobContext, Map<String, String> resourceProfileOverrides)
-            throws Exception;
+    void storeResourceProfileOverrides(
+            Context jobContext, Map<String, String> resourceProfileOverrides) throws Exception;
 
     @Nonnull
     Map<String, String> getResourceProfileOverrides(Context jobContext) throws Exception;

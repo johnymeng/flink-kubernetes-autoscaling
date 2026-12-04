@@ -35,6 +35,7 @@ public class CollectedMetricHistory {
     final JobTopology jobTopology;
     final SortedMap<Instant, CollectedMetrics> metricHistory;
     final Instant jobRunningTs;
+
     /** Latest verified source counters. These do not belong to the persisted rate history. */
     @Setter private Map<JobVertexID, Long> observedSourceBacklogs = Map.of();
 

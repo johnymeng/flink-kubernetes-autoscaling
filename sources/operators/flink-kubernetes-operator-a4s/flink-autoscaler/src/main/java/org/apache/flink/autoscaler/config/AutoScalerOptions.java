@@ -381,29 +381,19 @@ public class AutoScalerOptions {
                                     "How to adjust the parallelism of Source vertex or upstream shuffle is keyBy");
 
     public static final ConfigOption<Double> MIN_CACHE_HIT_RATE_THRESHOLD =
-            autoScalerConfig("cache-hit-rate.min.threshold")
-                    .doubleType()
-                    .defaultValue(0.7);
+            autoScalerConfig("cache-hit-rate.min.threshold").doubleType().defaultValue(0.7);
 
     public static final ConfigOption<Double> MAX_CACHE_HIT_RATE_THRESHOLD =
-            autoScalerConfig("cache-hit-rate.max.threshold")
-                    .doubleType()
-                    .defaultValue(0.95);
+            autoScalerConfig("cache-hit-rate.max.threshold").doubleType().defaultValue(0.95);
 
     public static final ConfigOption<Double> MIN_IMPROVED_THROUGHPUT =
-            autoScalerConfig("min-improved-throughput")
-                    .doubleType()
-                    .defaultValue(0.05);
+            autoScalerConfig("min-improved-throughput").doubleType().defaultValue(0.05);
 
     public static final ConfigOption<Double> IMPROVED_CACHE_HIT_RATE_THRESHOLD =
-            autoScalerConfig("cache-hit-rate.improved.threshold")
-                    .doubleType()
-                    .defaultValue(0.05);
+            autoScalerConfig("cache-hit-rate.improved.threshold").doubleType().defaultValue(0.05);
 
     public static final ConfigOption<Double> STATE_ACCESS_LATENCY_THRESHOLD =
-            autoScalerConfig("state-latency.threshold")
-                    .doubleType()
-                    .defaultValue(100000.0);
+            autoScalerConfig("state-latency.threshold").doubleType().defaultValue(100000.0);
 
     // A4S Configuration Options
 
@@ -439,9 +429,12 @@ public class AutoScalerOptions {
     }
 
     public static final ConfigOption<String> A4S_RUNNER_URL =
-            autoScalerConfig("a4s.runner.url").stringType().noDefaultValue()
+            autoScalerConfig("a4s.runner.url")
+                    .stringType()
+                    .noDefaultValue()
                     .withFallbackKeys(oldOperatorConfigKey("a4s.runner.url"))
-                    .withDescription("HTTP(S) origin of the A4S decision service. Required for CORE_REMOTE.");
+                    .withDescription(
+                            "HTTP(S) origin of the A4S decision service. Required for CORE_REMOTE.");
 
     public static final ConfigOption<Boolean> A4S_CONDITIONAL_JUSTIN_ENABLED =
             ConfigOptions.key("job.autoscaler.a4s.conditional-justin.enabled")
@@ -451,19 +444,27 @@ public class AutoScalerOptions {
                             "Bind A4S requests to the execution token of the patched Flink runtime.");
 
     public static final ConfigOption<Duration> A4S_RUNNER_TIMEOUT =
-            autoScalerConfig("a4s.runner.timeout").durationType().defaultValue(Duration.ofSeconds(3))
+            autoScalerConfig("a4s.runner.timeout")
+                    .durationType()
+                    .defaultValue(Duration.ofSeconds(3))
                     .withFallbackKeys(oldOperatorConfigKey("a4s.runner.timeout"))
                     .withDescription("Maximum time to wait for the remote A4S recommendation.");
 
     public static final ConfigOption<Duration> A4S_SNAPSHOT_MAX_AGE =
-            autoScalerConfig("a4s.snapshot.max-age").durationType().defaultValue(Duration.ofSeconds(60))
+            autoScalerConfig("a4s.snapshot.max-age")
+                    .durationType()
+                    .defaultValue(Duration.ofSeconds(60))
                     .withFallbackKeys(oldOperatorConfigKey("a4s.snapshot.max-age"))
-                    .withDescription("Maximum age of the metrics when applying an A4S recommendation.");
+                    .withDescription(
+                            "Maximum age of the metrics when applying an A4S recommendation.");
 
     public static final ConfigOption<String> A4S_SNAPSHOT_RECORD_FILE =
-            autoScalerConfig("a4s.snapshot.record-file").stringType().noDefaultValue()
+            autoScalerConfig("a4s.snapshot.record-file")
+                    .stringType()
+                    .noDefaultValue()
                     .withFallbackKeys(oldOperatorConfigKey("a4s.snapshot.record-file"))
-                    .withDescription("Optional JSONL basename in the operator's A4S_SNAPSHOT_DIR for recording requests.");
+                    .withDescription(
+                            "Optional JSONL basename in the operator's A4S_SNAPSHOT_DIR for recording requests.");
 
     public static final ConfigOption<Integer> A4S_MAX_ATTEMPTS =
             autoScalerConfig("a4s.max-attempts")
@@ -476,15 +477,13 @@ public class AutoScalerOptions {
             autoScalerConfig("a4s.hit-latency-sec")
                     .doubleType()
                     .defaultValue(5e-6)
-                    .withDescription(
-                            "Latency (in sec) for a cache hit operation.");
-                   
+                    .withDescription("Latency (in sec) for a cache hit operation.");
+
     public static final ConfigOption<Double> A4S_MISS_LATENCY_SEC =
             autoScalerConfig("a4s.miss-latency-sec")
                     .doubleType()
                     .defaultValue(5e-6 * 1000)
-                    .withDescription(
-                            "Latency (in sec) for a cache miss operation.");
+                    .withDescription("Latency (in sec) for a cache miss operation.");
 
     public static final ConfigOption<Boolean> A4S_MANAGED_MEMORY_OVERRIDE_ENABLED =
             autoScalerConfig("a4s.managed-memory-override.enabled")
@@ -504,6 +503,5 @@ public class AutoScalerOptions {
             autoScalerConfig("a4s.memory-base.mb")
                     .doubleType()
                     .defaultValue(0.0)
-                    .withDescription(
-                            "Base memory in MB used per operator for a4s.");
+                    .withDescription("Base memory in MB used per operator for a4s.");
 }

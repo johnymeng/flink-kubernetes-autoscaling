@@ -23,8 +23,8 @@ import org.apache.flink.a4s.core.MissRateCurveObservation.Status;
 import org.apache.flink.a4s.core.StackDistanceHistogram;
 import org.apache.flink.a4s.logging.A4SMetricsFlowStep;
 import org.apache.flink.api.common.JobID;
-import org.apache.flink.api.java.tuple.Tuple2;
 import org.apache.flink.api.common.time.Time;
+import org.apache.flink.api.java.tuple.Tuple2;
 import org.apache.flink.runtime.execution.ExecutionState;
 import org.apache.flink.runtime.executiongraph.AccessExecutionJobVertex;
 import org.apache.flink.runtime.executiongraph.AccessExecutionVertex;
@@ -222,13 +222,15 @@ public class A4SAggregatingVertexMetricsHandler
         MetricStore.TaskMetricStore taskMetricStore =
                 store.getTaskMetricStore(jobId.toString(), vertexID.toString());
         if (taskMetricStore == null) {
-            return completedFuture(new A4SAggregatedMetricsResponseBody(Status.TASK_METRICS_UNAVAILABLE, null));
+            return completedFuture(
+                    new A4SAggregatedMetricsResponseBody(Status.TASK_METRICS_UNAVAILABLE, null));
         }
 
         Map<Integer, MetricStore.SubtaskMetricStore> subtasks =
                 taskMetricStore.getAllSubtaskMetricStores();
         if (subtasks.isEmpty()) {
-            return completedFuture(new A4SAggregatedMetricsResponseBody(Status.TASK_METRICS_UNAVAILABLE, null));
+            return completedFuture(
+                    new A4SAggregatedMetricsResponseBody(Status.TASK_METRICS_UNAVAILABLE, null));
         }
 
         try {
@@ -239,17 +241,20 @@ public class A4SAggregatingVertexMetricsHandler
                     StackDistanceHistogram histogram =
                             StackDistanceHistogram.fromMetricString(histogramRaw);
                     if (histogram.getNumPartitions() <= 0) {
-                        throw new IllegalArgumentException("Histogram has no positive partition count");
+                        throw new IllegalArgumentException(
+                                "Histogram has no positive partition count");
                     }
                     subtaskHistograms.add(histogram);
                 }
             }
 
             if (subtaskHistograms.isEmpty()) {
-                return completedFuture(new A4SAggregatedMetricsResponseBody(Status.HISTOGRAM_UNAVAILABLE, null));
+                return completedFuture(
+                        new A4SAggregatedMetricsResponseBody(Status.HISTOGRAM_UNAVAILABLE, null));
             }
             if (subtaskHistograms.size() != subtasks.size()) {
-                return completedFuture(new A4SAggregatedMetricsResponseBody(Status.INCOMPLETE_HISTOGRAMS, null));
+                return completedFuture(
+                        new A4SAggregatedMetricsResponseBody(Status.INCOMPLETE_HISTOGRAMS, null));
             }
 
             if (subtaskHistograms.stream().anyMatch(histogram -> histogram.getShards() != null)) {
@@ -447,16 +452,16 @@ public class A4SAggregatingVertexMetricsHandler
     @Nullable
     private static CacheCounters aggregateCacheCounters(
             @Nullable List<Map<String, String>> attempts) {
-        Tuple2<Long, Long> totals = aggregateDatabaseCounters(
-                attempts, MetricNames.A4S_BLOCK_CACHE_COUNTERS, false);
+        Tuple2<Long, Long> totals =
+                aggregateDatabaseCounters(attempts, MetricNames.A4S_BLOCK_CACHE_COUNTERS, false);
         return totals == null ? null : new CacheCounters(totals.f0, totals.f1);
     }
 
     @Nullable
     private static StateAccessTiming aggregateStateAccessTiming(
             @Nullable List<Map<String, String>> attempts) {
-        Tuple2<Long, Long> totals = aggregateDatabaseCounters(
-                attempts, MetricNames.A4S_ROCKSDB_GET_TIMING, true);
+        Tuple2<Long, Long> totals =
+                aggregateDatabaseCounters(attempts, MetricNames.A4S_ROCKSDB_GET_TIMING, true);
         return totals == null ? null : new StateAccessTiming(totals.f0, totals.f1);
     }
 
@@ -475,8 +480,7 @@ public class A4SAggregatingVertexMetricsHandler
             Map<UUID, TreeMap<Long, Tuple2<Long, Long>>> samplesByDatabase = new HashMap<>();
             for (Map.Entry<String, String> metric : attempt.entrySet()) {
                 String name = metric.getKey();
-                if (!metricName.equals(name)
-                        && !name.endsWith("." + metricName)) {
+                if (!metricName.equals(name) && !name.endsWith("." + metricName)) {
                     continue;
                 }
                 String value = metric.getValue();
@@ -489,17 +493,17 @@ public class A4SAggregatingVertexMetricsHandler
                     long sequence = Long.parseLong(parts[1]);
                     long first = Long.parseLong(parts[2]);
                     long second = Long.parseLong(parts[3]);
-                    if (sequence <= 0 || first < 0 || second < 0
+                    if (sequence <= 0
+                            || first < 0
+                            || second < 0
                             || durationAndCount && second == 0 && first != 0) {
                         return null;
                     }
                     Tuple2<Long, Long> previous =
                             samplesByDatabase
                                     .computeIfAbsent(database, ignored -> new TreeMap<>())
-                                    .putIfAbsent(
-                                            sequence, Tuple2.of(first, second));
-                    if (previous != null
-                            && (previous.f0 != first || previous.f1 != second)) {
+                                    .putIfAbsent(sequence, Tuple2.of(first, second));
+                    if (previous != null && (previous.f0 != first || previous.f1 != second)) {
                         return null;
                     }
                 } catch (IllegalArgumentException e) {
@@ -516,8 +520,7 @@ public class A4SAggregatingVertexMetricsHandler
                 }
                 Tuple2<Long, Long> latest = null;
                 for (Tuple2<Long, Long> sample : database.getValue().values()) {
-                    if (latest != null
-                            && (sample.f0 < latest.f0 || sample.f1 < latest.f1)) {
+                    if (latest != null && (sample.f0 < latest.f0 || sample.f1 < latest.f1)) {
                         return null;
                     }
                     latest = sample;
@@ -637,7 +640,8 @@ public class A4SAggregatingVertexMetricsHandler
                     || metricKey.equals(ROCKSDB_SANITIZED_HISTOGRAM_METRIC_NAME)
                     || metricKey.endsWith("." + ROCKSDB_SANITIZED_HISTOGRAM_METRIC_NAME)) {
                 if (histogram != null) {
-                    throw new IllegalArgumentException("Expected one RocksDB histogram per subtask");
+                    throw new IllegalArgumentException(
+                            "Expected one RocksDB histogram per subtask");
                 }
                 histogram = metricValue;
             }

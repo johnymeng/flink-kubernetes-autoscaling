@@ -109,8 +109,14 @@ public class ScalingMetricEvaluatorTest {
                 EvaluatedScalingMetric.avg(100),
                 evaluated.getVertexMetrics().get(source).get(ScalingMetric.TARGET_DATA_RATE));
         assertEquals(Set.of(downstream), evaluated.getMissRateCurves().keySet());
-        assertEquals(1024 * 1024,
-                evaluated.getMissRateCurves().get(downstream).getPoints().get(0).getCacheSizeBytes());
+        assertEquals(
+                1024 * 1024,
+                evaluated
+                        .getMissRateCurves()
+                        .get(downstream)
+                        .getPoints()
+                        .get(0)
+                        .getCacheSizeBytes());
     }
 
     @ParameterizedTest
