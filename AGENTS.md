@@ -185,13 +185,13 @@ Current defaults and semantics:
 | Selection | Default `quickmrc` | Explicit `shards` |
 | Observation history | Read/reset on metric updates, including ghost-history reset | Cumulative physical-cache-lifetime snapshots |
 | Sampling | Configurable; default 0.01 | Configurable; default 0.01, seed 0 |
-| Capacity representation | Bucket/item metadata converted to bytes | Byte-distance bins; default 1 MiB, maximum distance 4 GiB |
+| Capacity representation | Shard-local bin upper bounds scale by the physical shard count to represent the whole RocksDB cache. Coarse recency buckets limit resolution at small capacities. | Byte-distance bins; default 1 MiB, maximum distance 4 GiB |
 | Native coexistence | QuickMRC hook active when enabled | Selecting SHARDS disables the QuickMRC hook on that cache |
 | Freshness implication | A sampled interval can be empty | Old access patterns persist until a new cache or explicit future windowing |
 
 For the online SHARDS byte-LRU convention, a sampled reuse's minimum hitting capacity is **newer sampled bytes / sampling rate + the accessed block's own charge**. The own charge is not divided by the sampling rate. Apply the same convention to cap eviction and the final partial bin. Current main contains the sampled-hit cap correction and admission/accounting repairs; the port plan's earlier “still reproduces” statement is historical. Mixed no-fill/lookup-only admissions can violate the ordinary LRU stack monotonicity assumption; use independent per-capacity replay to check actual behavior. The distance cap bounds represented reuse distance, not estimator RSS.
 
-Native SHARDS snapshots carry sampling/seed/bin/cap settings, total and sampled references, cap evictions, tracked entries/bytes and estimator time, followed by sampled-count bins. Preserve cumulative counters versus instantaneous gauges. Current QuickMRC also prints `quick_mrc_sampled_charge` to stderr on sampled hits; account for that instrumentation in overhead and cost-calibration studies.
+Native SHARDS snapshots carry sampling/seed/bin/cap settings, total and sampled references, cap evictions, tracked entries/bytes and estimator time, followed by sampled-count bins. Preserve cumulative counters versus instantaneous gauges. Older QuickMRC builds print `quick_mrc_sampled_charge` to stderr on every sampled hit while holding the cache shard mutex. Record the native revision when comparing estimator overhead across builds.
 
 `LRUCache.java` and its JNI implementation expose configuration/snapshots. `RocksDBSharedResourcesFactory`, `RocksDBMemoryControllerUtils` and `RocksDBSharedResources` create/manage the shared cache; `RocksDBNativeMetricMonitor` publishes the histogram. Once a second monitor has used the same Java `LRUCache`, the SHARDS ownership guard keeps its gauge unavailable because cache-lifetime history is mixed.
 
@@ -211,7 +211,7 @@ GET /jobs/:jobid/vertices/:vertexid/a4s-metrics
 
 The response carries `mrcStatus` and, when usable, `scaledMrc`. Statuses include `AVAILABLE`, `TASK_METRICS_UNAVAILABLE`, `HISTOGRAM_UNAVAILABLE`, `INCOMPLETE_HISTOGRAMS`, `NO_SAMPLES`, `NO_FINITE_BUCKETS`, `INVALID_HISTOGRAM`, `INVALID_RESPONSE`, `REQUEST_FAILED` and `UNAVAILABLE`. Some arise on the client side. A missing curve is an explicit observation outcome.
 
-The handler recognizes raw/sanitized histogram names, including `rocksdb_stack-distance-histogram`, and rejects ambiguous multiple histograms per subtask. It validates histogram compatibility, completeness and finite samples. The SHARDS path additionally checks the current execution graph, all expected running subtasks and their current attempt numbers. Do not assume equivalent generation/freshness protection across every estimator path.
+The handler recognizes raw/sanitized histogram names, including `rocksdb_stack-distance-histogram`, and rejects ambiguous multiple histograms per subtask. It validates histogram compatibility, completeness and finite samples. Both estimators require one histogram from the current attempt of every running subtask. A missing attempt or a partial collection withholds the curve.
 
 `StackDistanceHistogram` merges compatible frequencies; `MissRateCurve` converts their cumulative finite mass into miss fractions. SHARDS' infinite bin remains in the denominator, representing misses at every supported capacity. The runtime scales the **capacity axis** by vertex parallelism; the miss fraction remains in [0,1].
 
@@ -223,7 +223,7 @@ The operator path is:
 
 `JobAutoScalerImpl` → `RestApiMetricsCollector` / `ScalingMetricCollector` → `ScalingMetricEvaluator` → `MemoryParallelismCurve` → `A4S` → `ScalingExecutor`.
 
-The ordinary autoscaler derives processing capacity, observed demand, backlog and topology/selectivity information. `RestApiMetricsCollector` also fetches usable vertex MRCs. `ScalingMetricEvaluator` builds MPCs from the usable curves in the latest metrics collection and `TARGET_DATA_RATE`. If the latest collection has no usable curve for a vertex, the evaluator skips its MPC.
+The ordinary autoscaler derives processing capacity, observed demand, backlog and topology/selectivity information. `RestApiMetricsCollector` also fetches usable vertex MRCs. `ScalingMetricEvaluator` builds MPCs from the usable curves in the latest metrics collection and `TARGET_DATA_RATE`. If the latest collection has no usable curve for a vertex, the evaluator skips its MPC. When A4S is allowed to apply changes, the autoscaler checks the requested and applied resources again after collecting and evaluating metrics. If either changed during that window, it clears the samples and collects a new window.
 
 Conceptually, for an operator:
 
@@ -309,7 +309,7 @@ A native resource update is not a promise of a fresh savepoint, restart-free cac
 | Operator-total memory / per-task memory | Related through task partitioning and model assumptions; never interchangeable without conversion. |
 | Requested / acknowledged / applied | Policy intention, accepted control request, and independently observed running allocation. |
 
-The runtime's MRC byte axis is scaled by partition count. SHARDS validates the execution graph's current parallelism; QuickMRC uses merged histogram `numPartitions` from the metric-store roster without the same graph/attempt checks. Current MPC code converts the scaled bytes to MiB, and the executor uses the result as a per-slot managed-memory request plus base memory. Validate that boundary explicitly; it is not a calibrated cache-to-managed-memory conversion for a new candidate parallelism.
+The runtime pools QuickMRC and SHARDS at equal per-task cache sizes and multiplies the byte axis by the number of running subtasks. Each subtask must supply one histogram from its current attempt. The autoscaler requests `get=scaledMrc,observedParallelism`, checks the count against the topology and divides the selected capacity by the observed count before adding the per-task base. Candidate parallelism determines demand per task. Predicting locality after repartitioning still assumes that the measured task distribution is representative. During an upgrade, deploy the runtime first. An older operator can read the original response. An updated operator skips cache-based sizing when an older runtime omits the count.
 
 For managed RocksDB budget `B` and write-buffer ratio `w`, the current allocator sets cache capacity to `(3-w)B/3` and write-buffer-manager capacity to `2Bw/3`. The write-buffer manager charges against the shared cache, so these values cannot be added as independent available data-cache budgets. Index/filter blocks are kept outside this shared cache by the current resource-container configuration; measure their memory separately.
 

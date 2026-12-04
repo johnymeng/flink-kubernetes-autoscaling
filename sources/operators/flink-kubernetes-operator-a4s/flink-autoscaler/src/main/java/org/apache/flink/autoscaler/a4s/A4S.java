@@ -17,15 +17,16 @@
 
 package org.apache.flink.autoscaler.a4s;
 
-import lombok.Getter;
 import org.apache.flink.annotation.VisibleForTesting;
-import org.apache.flink.autoscaler.config.AutoScalerOptions;
-import org.apache.flink.autoscaler.metrics.ScalingMetric;
 import org.apache.flink.autoscaler.ScalingSummary;
+import org.apache.flink.autoscaler.config.AutoScalerOptions;
 import org.apache.flink.autoscaler.metrics.EvaluatedMetrics;
+import org.apache.flink.autoscaler.metrics.ScalingMetric;
 import org.apache.flink.autoscaler.topology.JobTopology;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.runtime.jobgraph.JobVertexID;
+
+import lombok.Getter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -35,9 +36,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Collectors;
 
-/**
- * A4S Scaling Policy implementation.
- */
+/** A4S Scaling Policy implementation. */
 public class A4S {
 
     private static final Logger LOG = LoggerFactory.getLogger(A4S.class);
@@ -49,21 +48,19 @@ public class A4S {
     private final Map<JobVertexID, ScalingSummary> scalingSummaries;
 
     public A4S(
-        JobTopology jobTopology, 
-        EvaluatedMetrics evaluatedMetrics, 
-        Map<JobVertexID, ScalingSummary> scalingSummaries) {
+            JobTopology jobTopology,
+            EvaluatedMetrics evaluatedMetrics,
+            Map<JobVertexID, ScalingSummary> scalingSummaries) {
         this.evaluatedMetrics = evaluatedMetrics;
         this.operators = jobTopology.getVerticesInTopologicalOrder();
         this.scalingSummaries = scalingSummaries;
     }
 
+    /** Parallelism and managed memory selected for a vertex. */
     public static class Decision {
-        @Getter
-        private final int parallelism;
-        
-        @Getter
-        private final double memoryMB;
-        
+        @Getter private final int parallelism;
+
+        @Getter private final double memoryMB;
 
         public Decision(int parallelism, double memoryMB) {
             this.parallelism = parallelism;
@@ -72,37 +69,41 @@ public class A4S {
 
         @Override
         public String toString() {
-            return String.format("A4SDecision[p=%d, mem=%.2fMB]",
-                    parallelism, memoryMB);
+            return String.format("A4SDecision[p=%d, mem=%.2fMB]", parallelism, memoryMB);
         }
     }
 
-    /**
-     * Make a scaling decision using the A4S algorithm.
-     */
+    /** Make a scaling decision using the A4S algorithm. */
     public Map<JobVertexID, Decision> makeDecision(Configuration conf) {
-        Map<JobVertexID, MemoryParallelismCurve> mpcs = this.evaluatedMetrics.getMemoryParallelismCurves();
-        Map<JobVertexID, Integer> parallelismForVertex = operators.
-            stream().collect(Collectors.toMap(
-                operator -> operator,
-                operator -> 
-                    Optional.ofNullable(scalingSummaries.get(operator)).
-                        map(ScalingSummary::getNewParallelism).orElseGet(() -> {
-                        return (int) evaluatedMetrics.
-                            getVertexMetrics().
-                            get(operator).
-                            get(ScalingMetric.PARALLELISM).
-                            getCurrent();
-                    })
-        ));
-        
-        
+        Map<JobVertexID, MemoryParallelismCurve> mpcs =
+                this.evaluatedMetrics.getMemoryParallelismCurves();
+        Map<JobVertexID, Integer> parallelismForVertex =
+                operators.stream()
+                        .collect(
+                                Collectors.toMap(
+                                        operator -> operator,
+                                        operator ->
+                                                Optional.ofNullable(scalingSummaries.get(operator))
+                                                        .map(ScalingSummary::getNewParallelism)
+                                                        .orElseGet(
+                                                                () -> {
+                                                                    return (int)
+                                                                            evaluatedMetrics
+                                                                                    .getVertexMetrics()
+                                                                                    .get(operator)
+                                                                                    .get(
+                                                                                            ScalingMetric
+                                                                                                    .PARALLELISM)
+                                                                                    .getCurrent();
+                                                                })));
+
         double maxManagedMemoryMB = 600 - conf.get(AutoScalerOptions.A4S_MEMORY_BASE_MB);
         int maxAttempts = conf.get(AutoScalerOptions.A4S_MAX_ATTEMPTS);
 
         for (int attempt = 0; attempt < maxAttempts; attempt++) {
             LOG.info("A4S: Attempt {} - Making decisions", attempt);
-            Optional<Map<JobVertexID, Decision>> decisions = place(parallelismForVertex, mpcs, maxManagedMemoryMB);
+            Optional<Map<JobVertexID, Decision>> decisions =
+                    place(parallelismForVertex, mpcs, maxManagedMemoryMB);
             if (decisions.isPresent()) {
                 LOG.info("A4S: Decisions: {}", decisions.get());
                 return decisions.get();
@@ -113,7 +114,10 @@ public class A4S {
             if (operator.isPresent()) {
                 int newParallelism = parallelismForVertex.get(operator.get()) + 1;
                 parallelismForVertex.put(operator.get(), newParallelism);
-                LOG.info("A4S: Increasing parallelism for operator {} to {}", operator.get(), newParallelism);
+                LOG.info(
+                        "A4S: Increasing parallelism for operator {} to {}",
+                        operator.get(),
+                        newParallelism);
             } else {
                 LOG.warn("A4S: No operator can increase parallelism");
                 break;
@@ -126,9 +130,9 @@ public class A4S {
 
     @VisibleForTesting
     Optional<Map<JobVertexID, Decision>> place(
-        Map<JobVertexID, Integer> parallelismForVertex,
-        Map<JobVertexID, MemoryParallelismCurve> memoryParallelismCurves,
-        double maxManagedMemoryMB) {
+            Map<JobVertexID, Integer> parallelismForVertex,
+            Map<JobVertexID, MemoryParallelismCurve> memoryParallelismCurves,
+            double maxManagedMemoryMB) {
         Map<JobVertexID, Decision> decisions = new HashMap<>();
 
         for (JobVertexID operator : operators) {
@@ -139,13 +143,25 @@ public class A4S {
             }
 
             int parallelism = Math.max(parallelismForVertex.get(operator), mpc.getMinParallelism());
-            double memoryMB = mpc.getMemoryMbForParallelism(parallelism).orElseThrow(() -> new IllegalStateException("No memory for parallelism " + parallelism + " found for operator " + operator));
+            double memoryMB =
+                    mpc.getMemoryMbForParallelism(parallelism)
+                            .orElseThrow(
+                                    () ->
+                                            new IllegalStateException(
+                                                    "No memory for parallelism "
+                                                            + parallelism
+                                                            + " found for operator "
+                                                            + operator));
 
             if (memoryMB > maxManagedMemoryMB) {
                 return Optional.empty();
             }
-            
-            LOG.info("A4S: Operator {} placed with parallelism {} and memory {}MB", operator, parallelism, memoryMB);
+
+            LOG.info(
+                    "A4S: Operator {} placed with parallelism {} and memory {}MB",
+                    operator,
+                    parallelism,
+                    memoryMB);
             Decision decision = new Decision(parallelism, memoryMB);
             decisions.put(operator, decision);
         }
@@ -153,13 +169,11 @@ public class A4S {
         return Optional.of(decisions);
     }
 
-    /**
-     * Find an operator whose memory needs decrease most when its parallelism is increased by 1.
-     */
+    /** Find an operator whose memory needs decrease most when its parallelism is increased by 1. */
     @VisibleForTesting
     Optional<JobVertexID> increaseParallelism(
-        Map<JobVertexID, Integer> parallelismForVertex,
-        Map<JobVertexID, MemoryParallelismCurve> mpcs) {
+            Map<JobVertexID, Integer> parallelismForVertex,
+            Map<JobVertexID, MemoryParallelismCurve> mpcs) {
 
         double minMemoryDiff = Double.MAX_VALUE;
         JobVertexID minMemoryDiffOperator = null;
@@ -175,8 +189,9 @@ public class A4S {
             if (parallelism + 1 > mpc.getMaxParallelism()) {
                 continue;
             }
-            double memoryDiff = mpc.getMemoryMbForParallelism(parallelism + 1).get() - 
-                mpc.getMemoryMbForParallelism(parallelism).get();
+            double memoryDiff =
+                    mpc.getMemoryMbForParallelism(parallelism + 1).get()
+                            - mpc.getMemoryMbForParallelism(parallelism).get();
             if (memoryDiff < minMemoryDiff) {
                 minMemoryDiff = memoryDiff;
                 minMemoryDiffOperator = operator;
@@ -185,5 +200,4 @@ public class A4S {
 
         return Optional.ofNullable(minMemoryDiffOperator);
     }
-
 }

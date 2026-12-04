@@ -59,14 +59,15 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.Set;
 import java.util.SortedMap;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
@@ -105,7 +106,10 @@ public abstract class ScalingMetricCollector<KEY, Context extends JobAutoScalerC
                         jobKey,
                         (k) -> {
                             try {
-                                return stateStore.getCollectedMetrics(ctx);
+                                var restored = stateStore.getCollectedMetrics(ctx);
+                                // Older operators persisted curves with every scalar observation.
+                                restored.values().forEach(sample -> sample.setMissRateCurves(null));
+                                return restored;
                             } catch (Exception exception) {
                                 throw new RuntimeException(
                                         "Get evaluated metrics failed.", exception);
@@ -137,12 +141,19 @@ public abstract class ScalingMetricCollector<KEY, Context extends JobAutoScalerC
 
         // Aggregated job vertex metrics collected from Flink based on the filtered metric names
         var collectedVertexMetrics = queryAllAggregatedMetrics(ctx, filteredVertexMetricNames);
-        var a4sObservations = queryAllA4sMetrics(ctx, topology, filteredVertexMetricNames.keySet());
-        var collectedMissRateCurves = new HashMap<JobVertexID, MissRateCurve>();
-        a4sObservations.forEach(
-                (vertex, response) ->
-                        response.getCurve()
-                                .ifPresent(curve -> collectedMissRateCurves.put(vertex, curve)));
+        boolean standaloneA4s = AutoScalerOptions.usesStandaloneA4s(conf);
+        var a4sObservations =
+                standaloneA4s
+                        ? queryAllA4sMetrics(ctx, topology, filteredVertexMetricNames.keySet())
+                        : Collections.<JobVertexID, A4SAggregatedMetricsResponseBody>emptyMap();
+        Map<JobVertexID, MissRateCurve> collectedMissRateCurves = Collections.emptyMap();
+        if (standaloneA4s) {
+            collectedMissRateCurves = qualifiedCurves(topology, a4sObservations);
+        } else if (conf.get(AutoScalerOptions.JUSTIN_ENABLED)
+                && conf.get(AutoScalerOptions.A4S_ENABLED)) {
+            collectedMissRateCurves =
+                    queryAllMissRateCurves(ctx, filteredVertexMetricNames.keySet(), topology);
+        }
 
         var collectedJmMetrics = queryJmMetrics(ctx);
         var collectedTmMetrics = queryTmMetrics(ctx);
@@ -168,8 +179,19 @@ public abstract class ScalingMetricCollector<KEY, Context extends JobAutoScalerC
                 });
         scalingMetrics.setTaskTimeTotals(Map.copyOf(taskTimeTotals));
 
-        // Add scaling metrics to history if they were computed successfully
-        metricHistory.put(now, scalingMetrics);
+        // Keep the current curve available for this evaluation only.
+        boolean hasCurves =
+                scalingMetrics.getMissRateCurves() != null
+                        && !scalingMetrics.getMissRateCurves().isEmpty();
+        if (hasCurves) {
+            var historySample =
+                    new CollectedMetrics(
+                            scalingMetrics.getVertexMetrics(), scalingMetrics.getGlobalMetrics());
+            historySample.setTaskTimeTotals(scalingMetrics.getTaskTimeTotals());
+            metricHistory.put(now, historySample);
+        } else {
+            metricHistory.put(now, scalingMetrics);
+        }
 
         if (isStabilizing) {
             LOG.info("Stabilizing until {}", readable(stableTime));
@@ -177,7 +199,21 @@ public abstract class ScalingMetricCollector<KEY, Context extends JobAutoScalerC
             return new CollectedMetricHistory(topology, Collections.emptySortedMap(), jobRunningTs);
         }
 
-        var collectedMetrics = new CollectedMetricHistory(topology, metricHistory, jobRunningTs);
+        boolean windowFull = !now.isBefore(windowFullTime);
+        if (!windowFull) {
+            LOG.info("Metric window not full until {}", readable(windowFullTime));
+        } else {
+            // Trim metrics outside the metric window from metrics history
+            metricHistory.headMap(now.minus(metricWindowSize)).clear();
+        }
+        stateStore.storeCollectedMetrics(ctx, metricHistory);
+
+        var evaluationHistory = metricHistory;
+        if (hasCurves) {
+            evaluationHistory = new TreeMap<>(metricHistory);
+            evaluationHistory.put(now, scalingMetrics);
+        }
+        var result = new CollectedMetricHistory(topology, evaluationHistory, jobRunningTs);
         Map<JobVertexID, Long> observedSourceBacklogs = new HashMap<>();
         Map<JobVertexID, Long> observedBlockCacheCapacities = new HashMap<>();
         Map<JobVertexID, Long> observedBlockCacheUsage = new HashMap<>();
@@ -223,21 +259,14 @@ public abstract class ScalingMetricCollector<KEY, Context extends JobAutoScalerC
                         observedSourceBacklogs.put(vertex, pending);
                     }
                 });
-        collectedMetrics.setObservedSourceBacklogs(Map.copyOf(observedSourceBacklogs));
-        collectedMetrics.setObservedBlockCacheCapacities(Map.copyOf(observedBlockCacheCapacities));
-        collectedMetrics.setObservedBlockCacheUsage(Map.copyOf(observedBlockCacheUsage));
-        collectedMetrics.setObservedBlockCacheCounters(Map.copyOf(observedBlockCacheCounters));
-        collectedMetrics.setObservedStateSizes(Map.copyOf(observedStateSizes));
-        collectedMetrics.setObservedStateAccessTiming(Map.copyOf(observedStateAccessTiming));
-        if (now.isBefore(windowFullTime)) {
-            LOG.info("Metric window not full until {}", readable(windowFullTime));
-        } else {
-            collectedMetrics.setFullyCollected(true);
-            // Trim metrics outside the metric window from metrics history
-            metricHistory.headMap(now.minus(metricWindowSize)).clear();
-        }
-        stateStore.storeCollectedMetrics(ctx, metricHistory);
-        return collectedMetrics;
+        result.setObservedSourceBacklogs(Map.copyOf(observedSourceBacklogs));
+        result.setObservedBlockCacheCapacities(Map.copyOf(observedBlockCacheCapacities));
+        result.setObservedBlockCacheUsage(Map.copyOf(observedBlockCacheUsage));
+        result.setObservedBlockCacheCounters(Map.copyOf(observedBlockCacheCounters));
+        result.setObservedStateSizes(Map.copyOf(observedStateSizes));
+        result.setObservedStateAccessTiming(Map.copyOf(observedStateAccessTiming));
+        result.setFullyCollected(windowFull);
+        return result;
     }
 
     protected abstract Map<FlinkMetric, Metric> queryJmMetrics(Context ctx) throws Exception;
@@ -523,9 +552,7 @@ public abstract class ScalingMetricCollector<KEY, Context extends JobAutoScalerC
 
         var allMetricNames = queryAggregatedMetricNames(restClient, jobID, jobVertexID);
         var filteredMetrics = new HashMap<String, FlinkMetric>();
-        var requiredMetrics = new HashSet<FlinkMetric>();
-
-        requiredMetrics.add(FlinkMetric.BUSY_TIME_PER_SEC);
+        var requiredMetrics = EnumSet.of(FlinkMetric.BUSY_TIME_PER_SEC);
 
         if (topology.isSource(jobVertexID)) {
             requiredMetrics.add(FlinkMetric.BACKPRESSURE_TIME_PER_SEC);
@@ -548,20 +575,16 @@ public abstract class ScalingMetricCollector<KEY, Context extends JobAutoScalerC
                     .ifPresent(
                             m -> filteredMetrics.put(m, FlinkMetric.SOURCE_TASK_NUM_RECORDS_OUT));
         } else {
-            requiredMetrics.addAll(FlinkMetric.JUSTIN_METRICS);
+            for (FlinkMetric metric : FlinkMetric.JUSTIN_METRICS) {
+                metric.findAny(allMetricNames).ifPresent(name -> filteredMetrics.put(name, metric));
+            }
         }
 
-        for (FlinkMetric flinkMetric : requiredMetrics) {
-            Optional<String> flinkMetricName = flinkMetric.findAny(allMetricNames);
-            if (flinkMetricName.isPresent()) {
-                // Add actual Flink metric name to list
-                filteredMetrics.put(flinkMetricName.get(), flinkMetric);
-            } else {
-                if (!requiredMetrics.toString().contains("ROCKS_DB")
-                        || !requiredMetrics.toString().contains("MEAN_LATENCY")) {
-                    throw new MetricNotFoundException(flinkMetric, jobVertexID);
-                }
-            }
+        for (FlinkMetric metric : requiredMetrics) {
+            String name =
+                    metric.findAny(allMetricNames)
+                            .orElseThrow(() -> new MetricNotFoundException(metric, jobVertexID));
+            filteredMetrics.put(name, metric);
         }
 
         return filteredMetrics;
@@ -596,6 +619,24 @@ public abstract class ScalingMetricCollector<KEY, Context extends JobAutoScalerC
 
     protected Map<JobVertexID, A4SAggregatedMetricsResponseBody> queryAllA4sMetrics(
             Context ctx, JobTopology topology, Collection<JobVertexID> jobVertexIds) {
+        return Collections.emptyMap();
+    }
+
+    protected static Map<JobVertexID, MissRateCurve> qualifiedCurves(
+            JobTopology topology, Map<JobVertexID, A4SAggregatedMetricsResponseBody> observations) {
+        var curves = new HashMap<JobVertexID, MissRateCurve>();
+        observations.forEach(
+                (vertex, response) -> {
+                    if (Integer.valueOf(topology.get(vertex).getParallelism())
+                            .equals(response.getObservedParallelism())) {
+                        response.getCurve().ifPresent(curve -> curves.put(vertex, curve));
+                    }
+                });
+        return curves;
+    }
+
+    protected Map<JobVertexID, MissRateCurve> queryAllMissRateCurves(
+            Context ctx, Collection<JobVertexID> jobVertexIds, JobTopology topology) {
         return Collections.emptyMap();
     }
 

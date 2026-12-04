@@ -155,6 +155,34 @@ public class A4SAggregatedMetricsResponseBody extends MissRateCurveObservation
                 null);
     }
 
+    public A4SAggregatedMetricsResponseBody(
+            @Nullable Status status, @Nullable MissRateCurve scaledMrc, int observedParallelism) {
+        this(status, scaledMrc, null, null, null, null, null, null, null, observedParallelism);
+    }
+
+    public A4SAggregatedMetricsResponseBody(
+            @Nullable Status status,
+            @Nullable MissRateCurve scaledMrc,
+            @Nullable Long observedSourceBacklogRecords,
+            @Nullable Long observedBlockCacheCapacityBytes,
+            @Nullable Long observedBlockCacheUsageBytes,
+            @Nullable CacheCounters observedBlockCacheCounters,
+            @Nullable Long observedStateSizeBytes,
+            @Nullable TaskTimeTotals observedTaskTimes,
+            @Nullable StateAccessTiming observedStateAccessTiming) {
+        this(
+                status,
+                scaledMrc,
+                observedSourceBacklogRecords,
+                observedBlockCacheCapacityBytes,
+                observedBlockCacheUsageBytes,
+                observedBlockCacheCounters,
+                observedStateSizeBytes,
+                observedTaskTimes,
+                observedStateAccessTiming,
+                null);
+    }
+
     @JsonCreator
     public A4SAggregatedMetricsResponseBody(
             @JsonProperty(FIELD_NAME_STATUS) @Nullable Status status,
@@ -167,8 +195,9 @@ public class A4SAggregatedMetricsResponseBody extends MissRateCurveObservation
             @JsonProperty(FIELD_NAME_STATE_SIZE) @Nullable Long observedStateSizeBytes,
             @JsonProperty(FIELD_NAME_TASK_TIMES) @Nullable TaskTimeTotals observedTaskTimes,
             @JsonProperty(FIELD_NAME_STATE_ACCESS_TIMING) @Nullable
-                    StateAccessTiming observedStateAccessTiming) {
-        super(status, scaledMrc);
+                    StateAccessTiming observedStateAccessTiming,
+            @JsonProperty(FIELD_NAME_OBSERVED_PARALLELISM) @Nullable Integer observedParallelism) {
+        super(status, scaledMrc, observedParallelism);
         this.observedSourceBacklogRecords = observedSourceBacklogRecords;
         this.observedBlockCacheCapacityBytes = observedBlockCacheCapacityBytes;
         this.observedBlockCacheUsageBytes = observedBlockCacheUsageBytes;

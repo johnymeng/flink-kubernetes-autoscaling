@@ -52,10 +52,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 class JustinResourceRequirementsHandlerTest {
 
     @ParameterizedTest
-    @CsvSource({"false,false,false", "true,false,true", "false,true,false", "true,true,true"})
-    void appliedProfileAndExecutionTokenAreIndependentOptIns(
-            boolean includeApplied, boolean includeToken, boolean statefulRescaleAvailable)
-            throws Exception {
+    @CsvSource({
+        "false,false,false",
+        "false,false,true",
+        "false,true,false",
+        "false,true,true",
+        "true,false,false",
+        "true,false,true",
+        "true,true,false",
+        "true,true,true"
+    })
+    void resourceMetadataIsIndependentlyOptIn(
+            boolean includeApplied, boolean includeToken, boolean includeDefault) throws Exception {
         final JobID jobId = new JobID();
         final JobVertexID vertexId = new JobVertexID();
         final ResourceProfile requested =
@@ -69,9 +77,10 @@ class JustinResourceRequirementsHandlerTest {
                                 new JustinVertexResourceRequirements(
                                         new JustinVertexResourceRequirements.Parallelism(1, 1),
                                         requested,
-                                        applied)),
+                                        applied,
+                                        true)),
                         "execution-token",
-                        statefulRescaleAvailable);
+                        includeDefault);
         final RestfulGateway gateway =
                 new TestingRestfulGateway() {
                     @Override
@@ -104,6 +113,9 @@ class JustinResourceRequirementsHandlerTest {
         if (includeToken) {
             query.put("include-execution-token", Collections.singletonList("true"));
         }
+        if (includeDefault) {
+            query.put("include-default-slot", Collections.singletonList("true"));
+        }
         final JustinResourceRequirementsBody response =
                 handler.handleRequest(
                                 HandlerRequest.resolveParametersAndCreate(
@@ -123,15 +135,17 @@ class JustinResourceRequirementsHandlerTest {
         assertThat(root.has("executionToken")).isEqualTo(includeToken);
         assertThat(root.has("statefulRescaleAvailable")).isEqualTo(includeToken);
         if (includeToken) {
-            assertThat(root.path("statefulRescaleAvailable").asBoolean())
-                    .isEqualTo(statefulRescaleAvailable);
+            assertThat(root.path("statefulRescaleAvailable").asBoolean()).isEqualTo(includeDefault);
         }
-        assertThat(
-                        mapper.readValue(json, JustinResourceRequirementsBody.class)
-                                .asJobResourceRequirements()
-                                .get()
-                                .getExecutionToken())
+        final JustinResourceRequirements decoded =
+                mapper.readValue(json, JustinResourceRequirementsBody.class)
+                        .asJobResourceRequirements()
+                        .get();
+        assertThat(decoded.getExecutionToken())
                 .isEqualTo(includeToken ? Optional.of("execution-token") : Optional.empty());
+        assertThat(vertex.has("defaultSlot")).isEqualTo(includeDefault);
+        assertThat(decoded.getResourceProfile(vertexId))
+                .isEqualTo(includeDefault ? ResourceProfile.UNKNOWN : requested);
         assertThat(vertex.at("/resourceProfile/managedMemory/bytes").asLong())
                 .isEqualTo(requested.getManagedMemory().getBytes());
         if (includeApplied) {

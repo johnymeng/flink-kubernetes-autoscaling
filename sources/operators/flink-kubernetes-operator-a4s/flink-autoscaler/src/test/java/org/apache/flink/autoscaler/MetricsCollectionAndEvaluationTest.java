@@ -56,6 +56,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Supplier;
 
 import static org.apache.flink.autoscaler.TestingAutoscalerUtils.createDefaultJobAutoScalerContext;
@@ -202,11 +203,22 @@ public class MetricsCollectionAndEvaluationTest {
         assertEquals(4, scaledParallelism.size());
         assertNotNull(metricsCollector.getHistories().get(context.getJobKey()));
 
-        // Make sure all reported vertex metrics are evaluated, we expect complete metrics when a
-        // vertex is actually scaled
-        // Also for sources we have LAG metrics that is not available for other vertices
+        // The source reports input and backlog metrics and has no state-backend measurements.
         assertEquals(
-                ScalingMetric.REPORTED_VERTEX_METRICS,
+                Set.of(
+                        ScalingMetric.INPUT_RATE,
+                        ScalingMetric.LAG,
+                        ScalingMetric.NUM_SOURCE_PARTITIONS,
+                        ScalingMetric.LOAD,
+                        ScalingMetric.TRUE_PROCESSING_RATE,
+                        ScalingMetric.EXPECTED_PROCESSING_RATE,
+                        ScalingMetric.TARGET_DATA_RATE,
+                        ScalingMetric.CATCH_UP_DATA_RATE,
+                        ScalingMetric.SCALE_UP_RATE_THRESHOLD,
+                        ScalingMetric.SCALE_DOWN_RATE_THRESHOLD,
+                        ScalingMetric.PARALLELISM,
+                        ScalingMetric.MAX_PARALLELISM,
+                        ScalingMetric.RECOMMENDED_PARALLELISM),
                 evaluation.getVertexMetrics().get(source1).keySet());
 
         metricsCollector.cleanup(context.getJobKey());
@@ -280,6 +292,9 @@ public class MetricsCollectionAndEvaluationTest {
         var profile = ResourceProfile.newBuilder().setCpuCores(1).setManagedMemoryMB(192).build();
         var profiles = Map.of(source1, profile, source2, profile, map, profile, sink, profile);
         var conf = context.getConfiguration();
+        conf.set(AutoScalerOptions.JUSTIN_ENABLED, true);
+        conf.set(AutoScalerOptions.A4S_ENABLED, true);
+        conf.set(AutoScalerOptions.A4S_ENGINE, AutoScalerOptions.A4sEngine.CORE_EMBEDDED);
         var adapter = new Flink118A4sAdapter();
         var evaluation = evaluator.evaluate(conf, collectMetrics(), restartTime);
         var request =

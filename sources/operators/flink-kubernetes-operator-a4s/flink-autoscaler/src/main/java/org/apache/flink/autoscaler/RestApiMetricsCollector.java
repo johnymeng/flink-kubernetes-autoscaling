@@ -17,6 +17,7 @@
 
 package org.apache.flink.autoscaler;
 
+import org.apache.flink.a4s.core.MissRateCurve;
 import org.apache.flink.a4s.core.MissRateCurveObservation.Status;
 import org.apache.flink.api.common.JobID;
 import org.apache.flink.autoscaler.config.AutoScalerOptions;
@@ -111,6 +112,12 @@ public class RestApiMetricsCollector<KEY, Context extends JobAutoScalerContext<K
         return observations;
     }
 
+    @Override
+    protected Map<JobVertexID, MissRateCurve> queryAllMissRateCurves(
+            Context ctx, Collection<JobVertexID> jobVertexIds, JobTopology topology) {
+        return qualifiedCurves(topology, queryAllA4sMetrics(ctx, topology, jobVertexIds));
+    }
+
     @SneakyThrows
     protected Map<FlinkMetric, AggregatedMetric> queryAggregatedVertexMetrics(
             Context ctx, JobVertexID jobVertexID, Map<String, FlinkMetric> metrics) {
@@ -170,9 +177,11 @@ public class RestApiMetricsCollector<KEY, Context extends JobAutoScalerContext<K
                                 "state.backend.rocksdb.metrics.estimate-live-data-size", false);
         boolean includeStateAccessTiming =
                 a4s && conf.getBoolean("state.backend.rocksdb.metrics.a4s-db-get-timing", false);
+        var filter = (MetricsFilterParameter) parameters.getQueryParameters().iterator().next();
+        var fields = new ArrayList<String>();
+        fields.add(A4SAggregatedMetricsResponseBody.FIELD_NAME_SCALED_MRC);
+        fields.add(A4SAggregatedMetricsResponseBody.FIELD_NAME_OBSERVED_PARALLELISM);
         if (includeBacklog || a4s) {
-            var filter = (MetricsFilterParameter) parameters.getQueryParameters().iterator().next();
-            var fields = new ArrayList<String>();
             if (includeBacklog) {
                 fields.add(A4SAggregatedMetricsResponseBody.FIELD_NAME_OBSERVED_BACKLOG);
             }
@@ -194,8 +203,8 @@ public class RestApiMetricsCollector<KEY, Context extends JobAutoScalerContext<K
             if (a4s) {
                 fields.add(A4SAggregatedMetricsResponseBody.FIELD_NAME_TASK_TIMES);
             }
-            filter.resolve(fields);
         }
+        filter.resolve(fields);
 
         try (var restClient = ctx.getRestClusterClient()) {
             A4SAggregatedMetricsResponseBody responseBody =

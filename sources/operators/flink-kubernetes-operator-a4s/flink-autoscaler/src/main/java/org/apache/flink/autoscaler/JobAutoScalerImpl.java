@@ -30,7 +30,9 @@ import org.apache.flink.autoscaler.state.A4sScalingIntent;
 import org.apache.flink.autoscaler.state.AutoScalerStateStore;
 import org.apache.flink.autoscaler.tuning.ConfigChanges;
 import org.apache.flink.autoscaler.utils.CalendarUtils;
+import org.apache.flink.autoscaler.utils.justin.JustinVertexResourceRequirements;
 import org.apache.flink.configuration.PipelineOptions;
+import org.apache.flink.runtime.jobgraph.JobVertexID;
 import org.apache.flink.util.Preconditions;
 
 import org.slf4j.Logger;
@@ -298,8 +300,12 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
     private void runScalingLogic(Context ctx, AutoscalerFlinkMetrics autoscalerMetrics)
             throws Exception {
 
-        var justinEnabled = ctx.getConfiguration().getBoolean(JUSTIN_ENABLED);
-
+        var conf = ctx.getConfiguration();
+        boolean checkLayout =
+                conf.get(JUSTIN_ENABLED)
+                        && conf.get(AutoScalerOptions.A4S_ENABLED)
+                        && conf.get(AutoScalerOptions.SCALING_ENABLED);
+        var initialLayout = checkLayout ? scalingExecutor.readResourceRequirements(ctx) : null;
         var collectedMetrics = metricsCollector.updateMetrics(ctx, stateStore);
         var jobTopology = collectedMetrics.getJobTopology();
 
@@ -319,7 +325,8 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
         if (collectedMetrics.getMetricHistory().size() < 2) {
             return;
         }
-        LOG.debug("Collected metrics: {}", collectedMetrics);
+        // A window repeats every sampled cache curve. Keep its full contents at TRACE.
+        LOG.trace("Collected metrics: {}", collectedMetrics);
 
         // Scaling tracking data contains previous restart times that are taken into account
         var restartTime = scalingTracking.getMaxRestartTimeOrDefault(ctx.getConfiguration());
@@ -339,6 +346,14 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
             return;
         }
 
+        var currentLayout = checkLayout ? scalingExecutor.readResourceRequirements(ctx) : null;
+        if (checkLayout && !sameLayout(initialLayout, currentLayout)) {
+            LOG.info("Discarding A4S metrics collected while job resources changed");
+            stateStore.removeCollectedMetrics(ctx);
+            metricsCollector.cleanup(ctx.getJobKey());
+            lastEvaluatedMetrics.remove(ctx.getJobKey());
+            return;
+        }
         var delayedScaleDown = stateStore.getDelayedScaleDown(ctx);
         var parallelismChanged =
                 scalingExecutor.scaleResource(
@@ -348,7 +363,8 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
                         scalingTracking,
                         now,
                         jobTopology,
-                        delayedScaleDown);
+                        delayedScaleDown,
+                        currentLayout);
 
         if (delayedScaleDown.isUpdated()) {
             stateStore.storeDelayedScaleDown(ctx, delayedScaleDown);
@@ -359,6 +375,21 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
         } else {
             autoscalerMetrics.incrementBalanced();
         }
+    }
+
+    private static boolean sameLayout(
+            Map<JobVertexID, JustinVertexResourceRequirements> before,
+            Map<JobVertexID, JustinVertexResourceRequirements> after) {
+        // Requirements equality compares the requested bounds and profile only. A pending
+        // memory-only resize can take effect without changing either, or the task count.
+        return before.equals(after)
+                && before.entrySet().stream()
+                        .allMatch(
+                                entry ->
+                                        Objects.equals(
+                                                entry.getValue().getAppliedResourceProfile(),
+                                                after.get(entry.getKey())
+                                                        .getAppliedResourceProfile()));
     }
 
     private void onError(Context ctx, AutoscalerFlinkMetrics autoscalerMetrics, Throwable e) {

@@ -68,6 +68,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.SortedMap;
 import java.util.TreeMap;
@@ -153,6 +154,27 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
             JobTopology jobTopology,
             DelayedScaleDown delayedScaleDown)
             throws Exception {
+        return scaleResource(
+                context,
+                evaluatedMetrics,
+                scalingHistory,
+                scalingTracking,
+                now,
+                jobTopology,
+                delayedScaleDown,
+                null);
+    }
+
+    boolean scaleResource(
+            Context context,
+            EvaluatedMetrics evaluatedMetrics,
+            Map<JobVertexID, SortedMap<Instant, ScalingSummary>> scalingHistory,
+            ScalingTracking scalingTracking,
+            Instant now,
+            JobTopology jobTopology,
+            DelayedScaleDown delayedScaleDown,
+            @Nullable Map<JobVertexID, JustinVertexResourceRequirements> currentLayout)
+            throws Exception {
         var conf = context.getConfiguration();
         if (isJobUnderMemoryPressure(context, evaluatedMetrics.getGlobalMetrics())) {
             LOG.info("Skipping scaling due to memory pressure");
@@ -189,19 +211,14 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
             var decisions =
                     new A4S(jobTopology, evaluatedMetrics, scalingSummaries).makeDecision(conf);
             if (!decisions.isEmpty() || !scalingSummaries.isEmpty()) {
-                var currentRequirements = readResourceRequirements(context);
+                var currentRequirements =
+                        currentLayout == null ? readResourceRequirements(context) : currentLayout;
                 var excluded = conf.get(VERTEX_EXCLUDE_IDS);
                 for (var entry : evaluatedMetrics.getVertexMetrics().entrySet()) {
                     var id = entry.getKey();
                     var metrics = entry.getValue();
-                    var current = currentRequirements.get(id);
-                    var currentProfile =
-                            current == null ? null : current.getAppliedResourceProfile();
-                    if (currentProfile == null
-                            || currentProfile.equals(ResourceProfile.UNKNOWN)
-                            || currentProfile.equals(ResourceProfile.ANY)
-                            || !currentProfile.equals(
-                                    ResourceProfileParser.parse(currentProfile.toString()))) {
+                    var currentProfile = appliedProfile(currentRequirements.get(id));
+                    if (currentProfile == null) {
                         LOG.warn(
                                 "A4S: Deferring rescale because the applied resource profile for vertex {} cannot be preserved",
                                 id);
@@ -412,10 +429,12 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
 
             LOG.info(scalingConfigurations.toString());
 
+            var profiles = getJustinResourceProfiles(context, currentScalingConf);
+            if (profiles.isEmpty()) {
+                return false;
+            }
+            profileOverrides = profiles.get();
             parallelismOverrides = getVertexParallelismOverrides(currentScalingConf);
-            profileOverrides =
-                    getVertexResourceProfileOverrides(
-                            context.getJobID(), scalingConfigurations, conf);
         }
 
         if (plan != null
@@ -676,26 +695,32 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
 
     @VisibleForTesting
     JustinResourceRequirementsBody readConditionalRequirements(Context context) throws Exception {
-        return readAppliedRequirements(context, true);
+        return readAppliedRequirements(context, true, false);
     }
 
     @VisibleForTesting
     Map<JobVertexID, JustinVertexResourceRequirements> readResourceRequirements(Context context)
             throws Exception {
-        return readAppliedRequirements(context, false)
+        return readResourceRequirements(context, false);
+    }
+
+    private Map<JobVertexID, JustinVertexResourceRequirements> readResourceRequirements(
+            Context context, boolean includeDefaultSlot) throws Exception {
+        return readAppliedRequirements(context, false, includeDefaultSlot)
                 .asJustinResourceRequirements()
                 .orElseThrow()
                 .getJobVertexParallelisms();
     }
 
     private JustinResourceRequirementsBody readAppliedRequirements(
-            Context context, boolean includeToken) throws Exception {
+            Context context, boolean includeToken, boolean includeDefaultSlot) throws Exception {
         try (var client = context.getRestClusterClient()) {
             return JustinResourceRequirementsHeaders.INSTANCE.readAppliedRequirements(
                     client,
                     context.getJobID(),
                     context.getConfiguration().get(FLINK_CLIENT_TIMEOUT),
-                    includeToken);
+                    includeToken,
+                    includeDefaultSlot);
         }
     }
 
@@ -1111,26 +1136,65 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
         return overrides;
     }
 
-    @VisibleForTesting
-    public static Map<String, String> getVertexResourceProfileOverrides(
-            JobID jobID, ScalingConfigurations scalingConfigurations, Configuration conf) {
+    @Nullable
+    private static ResourceProfile appliedProfile(
+            @Nullable JustinVertexResourceRequirements current) {
+        var profile = current == null ? null : current.getAppliedResourceProfile();
+        if (profile == null
+                || profile.equals(ResourceProfile.UNKNOWN)
+                || profile.equals(ResourceProfile.ANY)
+                || !profile.equals(ResourceProfileParser.parse(profile.toString()))) {
+            return null;
+        }
+        return profile;
+    }
+
+    private Optional<Map<String, String>> getJustinResourceProfiles(
+            Context context, ScalingConfigurations.ScalingConfiguration scaling) throws Exception {
+        var conf = context.getConfiguration();
+        Map<JobVertexID, JustinVertexResourceRequirements> live = null;
         var overrides = new HashMap<String, String>();
-        scalingConfigurations
-                .getCurrentConfiguration(jobID, periods.getOrDefault(jobID, 0))
-                .getScaling()
-                .forEach(
-                        (id, information) -> {
-                            var managedMemoryMB = information.getManagedMemoryMB();
-                            overrides.put(
-                                    id.toString(),
-                                    managedMemoryMB >= 0
-                                            ? String.valueOf(
-                                                    getResourceProfile(conf, managedMemoryMB))
-                                            : String.valueOf(
-                                                    getResourceProfile(
-                                                            conf, information.getMemoryLevel())));
-                        });
-        return overrides;
+        for (var entry : scaling.getScaling().entrySet()) {
+            var id = entry.getKey();
+            var information = entry.getValue();
+            ResourceProfile profile;
+            // Horizontal scaling and unchanged vertices retain the slot they were using.
+            // A rollback uses the policy's selected memory level just like a vertical resize.
+            boolean resizeMemory =
+                    hasCacheHits(information)
+                            && (information.isVerticalScaling()
+                                    || information.isStopVerticalScaling()
+                                    || information.getManagedMemoryMB() >= 0);
+            if (!resizeMemory) {
+                if (live == null) {
+                    live = readResourceRequirements(context, true);
+                }
+                var current = live.get(id);
+                profile =
+                        current != null && current.isDefaultSlot()
+                                ? ResourceProfile.UNKNOWN
+                                : appliedProfile(current);
+                if (profile == null) {
+                    LOG.warn(
+                            "Justin: Deferring rescale until the applied resource profile for {} is available",
+                            id);
+                    return Optional.empty();
+                }
+            } else {
+                var memoryMb = information.getManagedMemoryMB();
+                profile =
+                        memoryMb >= 0
+                                ? getResourceProfile(conf, memoryMb)
+                                : getResourceProfile(conf, information.getMemoryLevel());
+            }
+            overrides.put(id.toString(), profile.toString());
+        }
+        return Optional.of(overrides);
+    }
+
+    private static boolean hasCacheHits(ScalingConfigurations.ScalingInformation information) {
+        double hitRate = information.getAvgCacheHitRate();
+        return Double.isFinite(hitRate) && hitRate > 0;
     }
 
     private boolean checkIfBlockedAndTriggerScalingEvent(
@@ -1223,8 +1287,11 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
                                             context.getJobID(),
                                             id,
                                             periods.getOrDefault(context.getJobID(), 0));
-                            if (information.getAvgCacheHitRate() == 0.0) { // Stateless
-                                information.setMemoryLevel(-1);
+                            if (!hasCacheHits(information)) {
+                                if (previousInformation != null) {
+                                    information.setMemoryLevel(
+                                            previousInformation.getMemoryLevel());
+                                }
                             } else {
                                 if (previousInformation != null) {
                                     if (previousInformation.getParallelism()

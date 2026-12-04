@@ -26,6 +26,7 @@ import org.apache.flink.runtime.concurrent.ManuallyTriggeredComponentMainThreadE
 import org.apache.flink.runtime.execution.ExecutionState;
 import org.apache.flink.runtime.executiongraph.utils.SimpleAckingTaskManagerGateway;
 import org.apache.flink.runtime.jobgraph.JobGraph;
+import org.apache.flink.runtime.jobgraph.JobResourceRequirements;
 import org.apache.flink.runtime.jobgraph.JobVertex;
 import org.apache.flink.runtime.jobgraph.JobVertexID;
 import org.apache.flink.runtime.jobgraph.justin.JustinResourceRequirements;
@@ -34,6 +35,7 @@ import org.apache.flink.runtime.jobmanager.scheduler.SlotSharingGroup;
 import org.apache.flink.runtime.jobmaster.slotpool.DefaultAllocatedSlotPool;
 import org.apache.flink.runtime.jobmaster.slotpool.DefaultDeclarativeSlotPool;
 import org.apache.flink.runtime.messages.Acknowledge;
+import org.apache.flink.runtime.slots.ResourceRequirement;
 import org.apache.flink.runtime.taskexecutor.slot.SlotOffer;
 import org.apache.flink.runtime.taskmanager.LocalTaskManagerLocation;
 import org.apache.flink.runtime.taskmanager.TaskExecutionState;
@@ -123,6 +125,8 @@ class NativeRescaleSlotReuseTest {
     void restartsImmediatelyAndKeepsCompatibleAllocationsWhileWaiting() {
         requestResize(ORIGINAL_PROFILE, 2);
         assertThat(scheduler.getState().getJobStatus()).isEqualTo(JobStatus.RESTARTING);
+        assertThat(slotPool.getResourceRequirements())
+                .containsExactly(ResourceRequirement.create(ORIGINAL_PROFILE, 2));
         drainImmediateTasks();
         assertThat(scheduler.getState()).isInstanceOf(WaitingForResources.class);
         assertThat(offerSlots(newSlot(CHANGED_PROFILE))).isEmpty();
@@ -137,6 +141,43 @@ class NativeRescaleSlotReuseTest {
                         originalSlot.getAllocationId(), additionalSlot.getAllocationId());
         assertThat(released).isEmpty();
         assertThat(triggerTimers(PREPARATION_TIMEOUT)).isFalse();
+    }
+
+    @Test
+    void declaresReplacementProfilesAfterTheRetiringGraphReturnsItsSlots() {
+        requestResize(CHANGED_PROFILE, 1);
+        assertThat(scheduler.getState().getJobStatus()).isEqualTo(JobStatus.RESTARTING);
+        assertThat(released).isEmpty();
+        assertThat(slotPool.getResourceRequirements())
+                .containsExactly(ResourceRequirement.create(ORIGINAL_PROFILE, 1));
+
+        drainImmediateTasks();
+        assertThat(released).containsExactly(originalSlot.getAllocationId());
+        assertThat(slotPool.getResourceRequirements())
+                .containsExactly(ResourceRequirement.create(CHANGED_PROFILE, 1));
+        final SlotOffer replacement = newSlot(CHANGED_PROFILE);
+        assertThat(offerSlots(replacement)).containsExactly(replacement);
+        drainImmediateTasks();
+        assertThat(deployed).containsExactly(replacement.getAllocationId());
+    }
+
+    @Test
+    void parallelismOnlyUpdatePreservesExistingExplicitSlotProfile() {
+        scheduler.updateJobResourceRequirements(
+                JobResourceRequirements.newBuilder()
+                        .setParallelismForJobVertex(vertex.getID(), 1, 2)
+                        .build());
+        drainImmediateTasks();
+        assertThat(scheduler.getState()).isInstanceOf(WaitingForResources.class);
+        assertThat(scheduler.requestJustinResourceRequirements().getResourceProfile(vertex.getID()))
+                .isEqualTo(ORIGINAL_PROFILE);
+
+        final SlotOffer additional = newSlot(ORIGINAL_PROFILE);
+        assertThat(offerSlots(additional)).containsExactly(additional);
+        drainImmediateTasks();
+        assertThat(deployed)
+                .containsExactlyInAnyOrder(
+                        originalSlot.getAllocationId(), additional.getAllocationId());
     }
 
     @Test
@@ -157,7 +198,9 @@ class NativeRescaleSlotReuseTest {
         assertThat(offerSlots(third)).containsExactly(third);
         drainImmediateTasks();
         assertThat(deployed)
-                .containsExactlyInAnyOrder(originalSlot.getAllocationId(), second.getAllocationId(),
+                .containsExactlyInAnyOrder(
+                        originalSlot.getAllocationId(),
+                        second.getAllocationId(),
                         third.getAllocationId());
         assertThat(released).isEmpty();
     }

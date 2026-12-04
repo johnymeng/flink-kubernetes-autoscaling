@@ -27,9 +27,22 @@ public class JustinResourceRequirementsHeaders
     public JustinResourceRequirementsBody readAppliedRequirements(
             RestClusterClient<?> client, JobID jobId, Duration timeout, boolean includeToken)
             throws Exception {
+        return readAppliedRequirements(client, jobId, timeout, includeToken, false);
+    }
+
+    public JustinResourceRequirementsBody readAppliedRequirements(
+            RestClusterClient<?> client,
+            JobID jobId,
+            Duration timeout,
+            boolean includeToken,
+            boolean includeDefaultSlot)
+            throws Exception {
         var parameters = getUnresolvedMessageParameters();
         parameters.jobPathParameter.resolve(jobId);
         parameters.includeAppliedProfile.resolve(List.of(true));
+        if (includeDefaultSlot) {
+            parameters.includeDefaultSlot.resolve(List.of(true));
+        }
         if (includeToken) {
             parameters.includeExecutionToken.resolve(List.of(true));
         }

@@ -182,6 +182,22 @@ public class KubernetesAutoScalerStateStoreTest
     }
 
     @Test
+    void skipsDecodingHistoryThatFitsInTheConfigMap() {
+        var store =
+                new KubernetesAutoScalerStateStore(configMapStore) {
+                    @Override
+                    public SortedMap<Instant, CollectedMetrics> getCollectedMetrics(
+                            KubernetesJobAutoScalerContext context) {
+                        return Assertions.fail("Decoded metric history that fits in the ConfigMap");
+                    }
+                };
+        var history = new TreeMap<Instant, CollectedMetrics>();
+        history.put(Instant.EPOCH, new CollectedMetrics(Map.of(), Map.of()));
+        store.storeCollectedMetrics(ctx, history);
+        store.trimHistoryToMaxCmSize(ctx);
+    }
+
+    @Test
     void testMetricsTrimming() throws Exception {
         var v1 = new JobVertexID();
         Random rnd = new Random();

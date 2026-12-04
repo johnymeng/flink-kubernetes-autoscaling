@@ -124,6 +124,7 @@ public class ScalingMetricEvaluator {
                                 conf.get(AutoScalerOptions.A4S_HIT_LATENCY_SEC),
                                 conf.get(AutoScalerOptions.VERTEX_MIN_PARALLELISM),
                                 conf.get(AutoScalerOptions.VERTEX_MAX_PARALLELISM),
+                                topology.get(vertex).getParallelism(),
                                 curve);
                 if (mpc != null) {
                     memoryParallelismCurves.put(vertex, mpc);

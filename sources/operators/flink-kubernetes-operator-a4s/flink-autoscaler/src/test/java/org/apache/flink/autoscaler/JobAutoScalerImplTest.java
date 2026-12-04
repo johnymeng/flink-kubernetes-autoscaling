@@ -34,6 +34,7 @@ import org.apache.flink.autoscaler.state.InMemoryAutoScalerStateStore;
 import org.apache.flink.autoscaler.topology.JobTopology;
 import org.apache.flink.autoscaler.topology.VertexInfo;
 import org.apache.flink.autoscaler.tuning.ConfigChanges;
+import org.apache.flink.autoscaler.utils.justin.JustinVertexResourceRequirements;
 import org.apache.flink.client.program.rest.RestClusterClient;
 import org.apache.flink.configuration.PipelineOptions;
 import org.apache.flink.configuration.TaskManagerOptions;
@@ -56,9 +57,12 @@ import javax.annotation.Nullable;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.ArrayDeque;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -139,6 +143,65 @@ public class JobAutoScalerImplTest {
                         jobVertexID.toHexString(),
                         ScalingMetric.LOAD.name()),
                 "Expected scaling metric LOAD was not reported. Reporting is broken");
+    }
+
+    @Test
+    void dropsMeasurementsWhenAnEarlierResizeChangesOnlyAppliedMemory() throws Exception {
+        var conf = context.getConfiguration();
+        conf.set(AutoScalerOptions.JUSTIN_ENABLED, true);
+        conf.set(AutoScalerOptions.A4S_ENABLED, true);
+        conf.set(AutoScalerOptions.STABILIZATION_INTERVAL, Duration.ZERO);
+        conf.set(AutoScalerOptions.METRICS_WINDOW, Duration.ofSeconds(1));
+        var id = new JobVertexID();
+        var topology = new JobTopology(new VertexInfo(id, Map.of(), 1, 4));
+        var collector = new TestingMetricsCollector<JobID, JobAutoScalerContext<JobID>>(topology);
+        collector.updateMetrics(
+                id,
+                TestMetrics.builder()
+                        .numRecordsIn(0)
+                        .numRecordsOut(0)
+                        .numRecordsInPerSec(100.)
+                        .maxBusyTimePerSec(400)
+                        .pendingRecords(0L)
+                        .build());
+
+        var parallelism = new JustinVertexResourceRequirements.Parallelism(1, 1);
+        var old = ResourceProfile.newBuilder().setManagedMemoryMB(32).build();
+        var target = ResourceProfile.newBuilder().setManagedMemoryMB(48).build();
+        var pending = Map.of(id, new JustinVertexResourceRequirements(parallelism, target, old));
+        var applied = Map.of(id, new JustinVertexResourceRequirements(parallelism, target, target));
+        var snapshots = new ArrayDeque<>(List.of(pending, pending, applied));
+        var executor =
+                new ScalingExecutor<JobID, JobAutoScalerContext<JobID>>(
+                        eventCollector, stateStore) {
+                    @Override
+                    Map<JobVertexID, JustinVertexResourceRequirements> readResourceRequirements(
+                            JobAutoScalerContext<JobID> ctx) {
+                        return snapshots.isEmpty() ? applied : snapshots.remove();
+                    }
+                };
+        var autoscaler =
+                new JobAutoScalerImpl<>(
+                        collector,
+                        new ScalingMetricEvaluator(),
+                        executor,
+                        eventCollector,
+                        scalingRealizer,
+                        stateStore);
+        Instant start = Instant.ofEpochSecond(100);
+        collector.setClock(Clock.fixed(start, ZoneOffset.UTC));
+        autoscaler.scale(context);
+        collector.setClock(Clock.fixed(start.plusSeconds(1), ZoneOffset.UTC));
+        collector.updateMetrics(id, m -> m.setNumRecordsIn(100));
+        autoscaler.scale(context);
+        assertTrue(snapshots.isEmpty());
+        assertTrue(stateStore.getCollectedMetrics(context).isEmpty());
+        assertTrue(stateStore.getResourceProfileOverrides(context).isEmpty());
+        assertTrue(stateStore.getScalingTracking(context).getScalingRecords().isEmpty());
+
+        collector.setClock(Clock.fixed(start.plusSeconds(2), ZoneOffset.UTC));
+        autoscaler.scale(context);
+        assertEquals(1, stateStore.getCollectedMetrics(context).size());
     }
 
     @SuppressWarnings("unchecked")
@@ -293,7 +356,12 @@ public class JobAutoScalerImplTest {
                 };
         var autoscaler =
                 new JobAutoScalerImpl<>(
-                        metricsCollector, null, null, eventCollector, realizer, store);
+                        metricsCollector,
+                        null,
+                        stableLayoutExecutor(store),
+                        eventCollector,
+                        realizer,
+                        store);
 
         store.storeParallelismOverrides(context, parallelism);
         store.storeResourceProfileOverrides(context, profiles);
@@ -374,7 +442,12 @@ public class JobAutoScalerImplTest {
                 };
         var autoscaler =
                 new JobAutoScalerImpl<>(
-                        metricsCollector, null, null, eventCollector, realizer, store);
+                        metricsCollector,
+                        null,
+                        stableLayoutExecutor(store),
+                        eventCollector,
+                        realizer,
+                        store);
 
         assertThrows(IllegalStateException.class, () -> autoscaler.scale(context));
         assertThat(reconciliations.get()).isZero();
@@ -393,6 +466,17 @@ public class JobAutoScalerImplTest {
         assertThat(store.getResourceProfileOverrides(context))
                 .isEqualTo(intent.getResourceProfiles());
         assertThat(realizer.events).isEmpty();
+    }
+
+    private ScalingExecutor<JobID, JobAutoScalerContext<JobID>> stableLayoutExecutor(
+            AutoScalerStateStore<JobID, JobAutoScalerContext<JobID>> store) {
+        return new ScalingExecutor<>(eventCollector, store) {
+            @Override
+            Map<JobVertexID, JustinVertexResourceRequirements> readResourceRequirements(
+                    JobAutoScalerContext<JobID> ctx) {
+                return Map.of();
+            }
+        };
     }
 
     @ParameterizedTest

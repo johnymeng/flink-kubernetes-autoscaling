@@ -126,6 +126,9 @@ public class A4SAggregatingVertexMetricsHandler
                 request.getQueryParameter(MetricsFilterParameter.class)
                         .contains(A4SAggregatedMetricsResponseBody.FIELD_NAME_STATE_ACCESS_TIMING);
 
+        boolean includeParallelism =
+                request.getQueryParameter(MetricsFilterParameter.class)
+                        .contains(A4SAggregatedMetricsResponseBody.FIELD_NAME_OBSERVED_PARALLELISM);
         return CompletableFuture.supplyAsync(
                         () -> {
                             try {
@@ -140,7 +143,12 @@ public class A4SAggregatingVertexMetricsHandler
                                                 ? gateway.requestJob(jobId, timeout)
                                                 : null;
                                 CompletableFuture<A4SAggregatedMetricsResponseBody> curve =
-                                        processRequest(jobId, vertexID, gateway, graph);
+                                        processRequest(
+                                                jobId,
+                                                vertexID,
+                                                gateway,
+                                                graph,
+                                                includeParallelism);
                                 if (graph == null) {
                                     return curve;
                                 }
@@ -191,7 +199,8 @@ public class A4SAggregatingVertexMetricsHandler
                                                             : null,
                                                     includeStateAccessTiming
                                                             ? aggregateStateAccessTiming(attempts)
-                                                            : null);
+                                                            : null,
+                                                    response.getObservedParallelism());
                                         });
                             } catch (Exception e) {
                                 log.warn(
@@ -215,62 +224,26 @@ public class A4SAggregatingVertexMetricsHandler
             JobID jobId,
             JobVertexID vertexID,
             RestfulGateway gateway,
-            @Nullable CompletableFuture<ArchivedExecutionGraph> graph) {
+            @Nullable CompletableFuture<ArchivedExecutionGraph> graph,
+            boolean includeParallelism) {
         this.fetcher.update();
         MetricStore store = this.fetcher.getMetricStore();
 
         MetricStore.TaskMetricStore taskMetricStore =
                 store.getTaskMetricStore(jobId.toString(), vertexID.toString());
-        if (taskMetricStore == null) {
+        if (taskMetricStore == null || taskMetricStore.getAllSubtaskMetricStores().isEmpty()) {
             return completedFuture(
                     new A4SAggregatedMetricsResponseBody(Status.TASK_METRICS_UNAVAILABLE, null));
         }
-
-        Map<Integer, MetricStore.SubtaskMetricStore> subtasks =
-                taskMetricStore.getAllSubtaskMetricStores();
-        if (subtasks.isEmpty()) {
-            return completedFuture(
-                    new A4SAggregatedMetricsResponseBody(Status.TASK_METRICS_UNAVAILABLE, null));
-        }
-
-        try {
-            List<StackDistanceHistogram> subtaskHistograms = new ArrayList<>();
-            for (MetricStore.SubtaskMetricStore subtask : subtasks.values()) {
-                String histogramRaw = getStackDistanceHistogramRaw(subtask.metrics);
-                if (histogramRaw != null && !histogramRaw.isEmpty()) {
-                    StackDistanceHistogram histogram =
-                            StackDistanceHistogram.fromMetricString(histogramRaw);
-                    if (histogram.getNumPartitions() <= 0) {
-                        throw new IllegalArgumentException(
-                                "Histogram has no positive partition count");
-                    }
-                    subtaskHistograms.add(histogram);
-                }
-            }
-
-            if (subtaskHistograms.isEmpty()) {
-                return completedFuture(
-                        new A4SAggregatedMetricsResponseBody(Status.HISTOGRAM_UNAVAILABLE, null));
-            }
-            if (subtaskHistograms.size() != subtasks.size()) {
-                return completedFuture(
-                        new A4SAggregatedMetricsResponseBody(Status.INCOMPLETE_HISTOGRAMS, null));
-            }
-
-            if (subtaskHistograms.stream().anyMatch(histogram -> histogram.getShards() != null)) {
-                return (graph == null ? gateway.requestJob(jobId, timeout) : graph)
-                        .thenApply(
-                                liveGraph ->
-                                        buildShardsResponse(
-                                                store,
-                                                jobId,
-                                                vertexID,
-                                                liveGraph.getJobVertex(vertexID)));
-            }
-            return completedFuture(buildResponse(jobId, vertexID, subtaskHistograms, 0));
-        } catch (IllegalArgumentException | ArithmeticException e) {
-            return completedFuture(invalidHistogram(jobId, vertexID, e));
-        }
+        return (graph == null ? gateway.requestJob(jobId, timeout) : graph)
+                .thenApply(
+                        liveGraph ->
+                                buildResponse(
+                                        store,
+                                        jobId,
+                                        vertexID,
+                                        liveGraph.getJobVertex(vertexID),
+                                        includeParallelism));
     }
 
     @Nullable
@@ -561,18 +534,23 @@ public class A4SAggregatingVertexMetricsHandler
         return pending;
     }
 
-    private A4SAggregatedMetricsResponseBody buildShardsResponse(
+    private A4SAggregatedMetricsResponseBody buildResponse(
             MetricStore store,
             JobID jobId,
             JobVertexID vertexID,
-            @Nullable AccessExecutionJobVertex vertex) {
-        if (vertex == null || vertex.getTaskVertices().length != vertex.getParallelism()) {
+            @Nullable AccessExecutionJobVertex vertex,
+            boolean includeParallelism) {
+        if (vertex == null
+                || vertex.getParallelism() <= 0
+                || vertex.getTaskVertices().length != vertex.getParallelism()) {
             return new A4SAggregatedMetricsResponseBody(Status.INCOMPLETE_HISTOGRAMS, null);
         }
+
         try {
             List<StackDistanceHistogram> histograms = new ArrayList<>();
             for (AccessExecutionVertex task : vertex.getTaskVertices()) {
-                if (task.getExecutionState() != ExecutionState.RUNNING) {
+                if (task.getExecutionState() != ExecutionState.RUNNING
+                        || task.getCurrentExecutions().size() != 1) {
                     return new A4SAggregatedMetricsResponseBody(Status.INCOMPLETE_HISTOGRAMS, null);
                 }
                 MetricStore.ComponentMetricStore attempt =
@@ -581,28 +559,30 @@ public class A4SAggregatingVertexMetricsHandler
                                 vertexID.toString(),
                                 task.getParallelSubtaskIndex(),
                                 task.getCurrentExecutionAttempt().getAttemptNumber());
-                String raw = attempt == null ? null : getStackDistanceHistogramRaw(attempt.metrics);
-                if (raw == null || raw.isEmpty()) {
+                if (attempt == null) {
                     return new A4SAggregatedMetricsResponseBody(Status.INCOMPLETE_HISTOGRAMS, null);
                 }
-                histograms.add(StackDistanceHistogram.fromMetricString(raw));
+                String raw = getStackDistanceHistogramRaw(attempt.metrics);
+                if (raw != null && !raw.isEmpty()) {
+                    StackDistanceHistogram histogram = StackDistanceHistogram.fromMetricString(raw);
+                    if (histogram.getNumPartitions() != 1) {
+                        throw new IllegalArgumentException(
+                                "Expected a single-partition histogram per subtask");
+                    }
+                    histograms.add(histogram);
+                }
             }
-            return buildResponse(jobId, vertexID, histograms, vertex.getParallelism());
-        } catch (IllegalArgumentException | ArithmeticException e) {
-            return invalidHistogram(jobId, vertexID, e);
-        }
-    }
-
-    private A4SAggregatedMetricsResponseBody buildResponse(
-            JobID jobId,
-            JobVertexID vertexID,
-            List<StackDistanceHistogram> histograms,
-            int shardsParallelism) {
-        try {
+            if (histograms.isEmpty()) {
+                return new A4SAggregatedMetricsResponseBody(Status.HISTOGRAM_UNAVAILABLE, null);
+            }
+            int parallelism = vertex.getParallelism();
+            if (histograms.size() != parallelism) {
+                return new A4SAggregatedMetricsResponseBody(Status.INCOMPLETE_HISTOGRAMS, null);
+            }
             StackDistanceHistogram merged =
-                    shardsParallelism == 0
-                            ? StackDistanceHistogram.merge(histograms)
-                            : StackDistanceHistogram.mergeShards(histograms, shardsParallelism);
+                    histograms.stream().anyMatch(histogram -> histogram.getShards() != null)
+                            ? StackDistanceHistogram.mergeShards(histograms, parallelism)
+                            : StackDistanceHistogram.merge(histograms);
             long totalFrequency = merged.getTotalFrequency();
             if (totalFrequency == 0) {
                 return new A4SAggregatedMetricsResponseBody(Status.NO_SAMPLES, null);
@@ -613,8 +593,10 @@ public class A4SAggregatingVertexMetricsHandler
             if (totalFrequency == merged.getCompleteMisses()) {
                 return new A4SAggregatedMetricsResponseBody(Status.NO_FINITE_BUCKETS, null);
             }
-            return new A4SAggregatedMetricsResponseBody(
-                    Status.AVAILABLE, MissRateCurve.fromStackDistanceHistogram(merged));
+            MissRateCurve curve = MissRateCurve.fromStackDistanceHistogram(merged);
+            return includeParallelism
+                    ? new A4SAggregatedMetricsResponseBody(Status.AVAILABLE, curve, parallelism)
+                    : new A4SAggregatedMetricsResponseBody(Status.AVAILABLE, curve);
         } catch (IllegalArgumentException | ArithmeticException e) {
             return invalidHistogram(jobId, vertexID, e);
         }

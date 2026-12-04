@@ -20,7 +20,9 @@ package org.apache.flink.runtime.rest.handler.job.justin;
 
 import org.apache.flink.api.common.JobID;
 import org.apache.flink.api.common.time.Time;
+import org.apache.flink.runtime.jobgraph.JobVertexID;
 import org.apache.flink.runtime.jobgraph.justin.JustinResourceRequirements;
+import org.apache.flink.runtime.jobgraph.justin.JustinVertexResourceRequirements;
 import org.apache.flink.runtime.rest.handler.AbstractRestHandler;
 import org.apache.flink.runtime.rest.handler.HandlerRequest;
 import org.apache.flink.runtime.rest.handler.RestHandlerException;
@@ -30,12 +32,14 @@ import org.apache.flink.runtime.rest.messages.job.justin.JustinResourceRequireme
 import org.apache.flink.runtime.rest.messages.job.justin.JustinResourceRequirementsHeaders;
 import org.apache.flink.runtime.rest.messages.job.justin.JustinResourceRequirementsMessageParameters;
 import org.apache.flink.runtime.rest.messages.job.justin.JustinResourceRequirementsMessageParameters.IncludeAppliedProfileParameter;
+import org.apache.flink.runtime.rest.messages.job.justin.JustinResourceRequirementsMessageParameters.IncludeDefaultSlotParameter;
 import org.apache.flink.runtime.rest.messages.job.justin.JustinResourceRequirementsMessageParameters.IncludeExecutionTokenParameter;
 import org.apache.flink.runtime.webmonitor.RestfulGateway;
 import org.apache.flink.runtime.webmonitor.retriever.GatewayRetriever;
 
 import javax.annotation.Nonnull;
 
+import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 
@@ -67,6 +71,8 @@ public class JustinResourceRequirementsHandler
         final JobID jobId = request.getPathParameter(JobIDPathParameter.class);
         final boolean includeApplied =
                 request.getQueryParameter(IncludeAppliedProfileParameter.class).contains(true);
+        final boolean includeDefault =
+                request.getQueryParameter(IncludeDefaultSlotParameter.class).contains(true);
         final boolean includeExecutionToken =
                 request.getQueryParameter(IncludeExecutionTokenParameter.class).contains(true);
         final CompletableFuture<JustinResourceRequirements> requested =
@@ -75,11 +81,11 @@ public class JustinResourceRequirementsHandler
                         : gateway.requestJustinResourceRequirements(jobId);
         return requested.thenApply(
                 requirements -> {
-                    final JustinResourceRequirements view =
-                            includeApplied ? requirements : requestedOnly(requirements);
+                    final Map<JobVertexID, JustinVertexResourceRequirements> projected =
+                            requestedFields(requirements, includeApplied, includeDefault);
                     return new JustinResourceRequirementsBody(
                             new JustinResourceRequirements(
-                                    view.getJobVertexParallelisms(),
+                                    projected,
                                     includeExecutionToken
                                             ? requirements.getExecutionToken().orElse(null)
                                             : null,
@@ -91,18 +97,24 @@ public class JustinResourceRequirementsHandler
                 });
     }
 
-    private static JustinResourceRequirements requestedOnly(
-            JustinResourceRequirements requirements) {
-        final JustinResourceRequirements.Builder builder = JustinResourceRequirements.newBuilder();
+    private static Map<JobVertexID, JustinVertexResourceRequirements> requestedFields(
+            JustinResourceRequirements requirements,
+            boolean includeApplied,
+            boolean includeDefault) {
+        Map<JobVertexID, JustinVertexResourceRequirements> projected = new HashMap<>();
         requirements
                 .getJobVertexParallelisms()
                 .forEach(
                         (vertexId, requirement) ->
-                                builder.setParallelismForJobVertex(
+                                projected.put(
                                         vertexId,
-                                        requirement.getParallelism().getLowerBound(),
-                                        requirement.getParallelism().getUpperBound(),
-                                        requirement.getResourceProfile()));
-        return builder.build();
+                                        new JustinVertexResourceRequirements(
+                                                requirement.getParallelism(),
+                                                requirement.getResourceProfile(),
+                                                includeApplied
+                                                        ? requirement.getAppliedResourceProfile()
+                                                        : null,
+                                                includeDefault && requirement.isDefaultSlot())));
+        return projected;
     }
 }

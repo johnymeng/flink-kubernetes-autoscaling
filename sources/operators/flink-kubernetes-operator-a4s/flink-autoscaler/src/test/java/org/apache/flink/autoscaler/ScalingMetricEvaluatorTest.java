@@ -70,13 +70,13 @@ public class ScalingMetricEvaluatorTest {
         var topology =
                 new JobTopology(
                         new VertexInfo(source, Map.of(), 1, 8),
-                        new VertexInfo(downstream, Map.of(source, REBALANCE), 1, 8));
+                        new VertexInfo(downstream, Map.of(source, REBALANCE), 2, 8));
         var curves =
                 Map.of(
                         source,
                         new MissRateCurve(List.of()),
                         downstream,
-                        new MissRateCurve(List.of(new MissRateCurve.Point(1024 * 1024, 0.1))));
+                        new MissRateCurve(List.of(new MissRateCurve.Point(2L * 1024 * 1024, 0.1))));
         var history = new TreeMap<Instant, CollectedMetrics>();
         for (int second = 0; second <= 1; second++) {
             double count = 100.0 * second;
@@ -101,6 +101,12 @@ public class ScalingMetricEvaluatorTest {
         var collected = new CollectedMetricHistory(topology, history, history.firstKey());
         var legacy = evaluator.evaluate(conf, collected, Duration.ZERO);
         assertEquals(Set.of(downstream), legacy.getMemoryParallelismCurves().keySet());
+        assertEquals(
+                1.0,
+                legacy.getMemoryParallelismCurves()
+                        .get(downstream)
+                        .getMemoryMbForParallelism(1)
+                        .orElseThrow());
 
         conf.set(AutoScalerOptions.A4S_ENGINE, AutoScalerOptions.A4sEngine.CORE_EMBEDDED);
         var evaluated = evaluator.evaluate(conf, collected, Duration.ZERO);
@@ -110,7 +116,7 @@ public class ScalingMetricEvaluatorTest {
                 evaluated.getVertexMetrics().get(source).get(ScalingMetric.TARGET_DATA_RATE));
         assertEquals(Set.of(downstream), evaluated.getMissRateCurves().keySet());
         assertEquals(
-                1024 * 1024,
+                2L * 1024 * 1024,
                 evaluated
                         .getMissRateCurves()
                         .get(downstream)
