@@ -30,6 +30,8 @@ public class StackDistanceHistogram implements Serializable {
     private final long bucketSizeScaling;
     private final long cacheItemSizeBytes;
     @Nullable private final ShardsHeader shards;
+    @Nullable private final Long cumulativeReferences;
+    @Nullable private final String referenceEpoch;
 
     public StackDistanceHistogram(
             long[] bucketCounts,
@@ -46,6 +48,13 @@ public class StackDistanceHistogram implements Serializable {
                 null);
     }
 
+    public StackDistanceHistogram(
+            long[] bucketCounts, long completeMisses, int numPartitions, long bucketSizeScaling,
+            long cacheItemSizeBytes, @Nullable ShardsHeader shards) {
+        this(bucketCounts, completeMisses, numPartitions, bucketSizeScaling, cacheItemSizeBytes,
+                shards, null, null);
+    }
+
     @JsonCreator
     public StackDistanceHistogram(
             @JsonProperty("bucketCounts") long[] bucketCounts,
@@ -53,7 +62,9 @@ public class StackDistanceHistogram implements Serializable {
             @JsonProperty("numPartitions") int numPartitions,
             @JsonProperty("bucketSizeScaling") long bucketSizeScaling,
             @JsonProperty("cacheItemSizeBytes") long cacheItemSizeBytes,
-            @JsonProperty("shards") @Nullable ShardsHeader shards) {
+            @JsonProperty("shards") @Nullable ShardsHeader shards,
+            @JsonProperty("cumulativeReferences") @Nullable Long cumulativeReferences,
+            @JsonProperty("referenceEpoch") @Nullable String referenceEpoch) {
         validateCounts(bucketCounts);
         validateCompleteMisses(completeMisses);
         validateBucketSizeScaling(bucketSizeScaling);
@@ -64,6 +75,12 @@ public class StackDistanceHistogram implements Serializable {
         this.bucketSizeScaling = bucketSizeScaling;
         this.cacheItemSizeBytes = cacheItemSizeBytes;
         this.shards = shards;
+        if ((cumulativeReferences == null) != (referenceEpoch == null)
+                || (cumulativeReferences != null && (cumulativeReferences < 0 || referenceEpoch.isEmpty()))) {
+            throw new IllegalArgumentException("Invalid cumulative reference observation");
+        }
+        this.cumulativeReferences = cumulativeReferences;
+        this.referenceEpoch = referenceEpoch;
         if (shards != null
                 && (bucketSizeScaling != 1
                         || cacheItemSizeBytes != shards.binBytes
@@ -89,6 +106,24 @@ public class StackDistanceHistogram implements Serializable {
                 1L,
                 header.getBinBytes(),
                 header);
+    }
+
+    /** Attach a cache-owned lifetime counter to this window histogram. */
+    public StackDistanceHistogram withReferenceCounter(@Nullable Long references, @Nullable String epoch) {
+        return new StackDistanceHistogram(bucketCounts, completeMisses, numPartitions,
+                bucketSizeScaling, cacheItemSizeBytes, shards, references, epoch);
+    }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @Nullable
+    public Long getCumulativeReferences() {
+        return cumulativeReferences;
+    }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @Nullable
+    public String getReferenceEpoch() {
+        return referenceEpoch;
     }
 
     public String toMetricString() {

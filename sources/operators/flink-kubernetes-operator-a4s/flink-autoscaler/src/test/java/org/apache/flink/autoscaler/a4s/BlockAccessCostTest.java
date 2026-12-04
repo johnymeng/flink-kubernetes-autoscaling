@@ -20,6 +20,7 @@ package org.apache.flink.autoscaler.a4s;
 
 import org.apache.flink.a4s.core.CacheAccessSample;
 import org.apache.flink.a4s.core.MissRateCurve;
+import org.apache.flink.a4s.core.StackDistanceHistogram;
 
 import org.junit.jupiter.api.Test;
 
@@ -41,6 +42,20 @@ class BlockAccessCostTest {
         assertEquals(1.0, placement.getMemoryMbForParallelism(1).orElseThrow());
         assertTrue(MemoryParallelismCurve.forBlockAccessCost(100000, cost, 1, 2, 1, curve).getPoints().isEmpty());
         assertTrue(BlockAccessCost.missFractionAt(curve, 2 * 1048576).isEmpty());
+    }
+
+    @Test
+    void keepsWindowMassSeparateFromLifetimeReferencesOnTheWire() {
+        var first = new StackDistanceHistogram(new long[] {100}, 1, 1, 1, 4096L)
+                .withReferenceCounter(1001L, "same-cache");
+        var second = new StackDistanceHistogram(new long[] {5}, 1, 1, 1, 4096L)
+                .withReferenceCounter(1007L, "same-cache");
+        var wire = StackDistanceHistogram.fromMetricString(second.toMetricString());
+        assertEquals("same-cache", wire.getReferenceEpoch());
+        assertEquals(6L, wire.getTotalFrequency());
+        assertEquals(1007L, wire.getCumulativeReferences());
+        assertTrue(first.getTotalFrequency() > wire.getTotalFrequency());
+        assertTrue(first.getCumulativeReferences() < wire.getCumulativeReferences());
     }
 
     @Test

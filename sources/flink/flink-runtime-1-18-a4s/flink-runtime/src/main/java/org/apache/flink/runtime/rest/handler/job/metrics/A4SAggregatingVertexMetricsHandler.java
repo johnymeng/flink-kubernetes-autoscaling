@@ -163,6 +163,7 @@ public class A4SAggregatingVertexMetricsHandler
             List<StackDistanceHistogram> histograms = new ArrayList<>();
             var roster = new StringJoiner(",");
             long records = 0;
+            long cumulativeLookups = 0;
             Long uniformCapacity = null;
             boolean accessSampleComplete = includeAccesses;
             boolean uniformCapacityAvailable = includeAccesses;
@@ -189,12 +190,14 @@ public class A4SAggregatingVertexMetricsHandler
                     }
                     histograms.add(histogram);
                     if (includeAccesses) {
-                        roster.add(task.getCurrentExecutionAttempt().getAttemptId().toString());
                         Long taskRecords = nonnegativeCounter(attempt.getMetric(MetricNames.IO_NUM_RECORDS_IN));
-                        if (taskRecords == null) {
+                        Long lookups = histogram.getCumulativeReferences();
+                        if (taskRecords == null || lookups == null || histogram.getReferenceEpoch() == null) {
                             accessSampleComplete = false;
                         } else {
+                            roster.add(histogram.getReferenceEpoch() + "/" + task.getCurrentExecutionAttempt().getAttemptId());
                             records = Math.addExact(records, taskRecords);
+                            cumulativeLookups = Math.addExact(cumulativeLookups, lookups);
                         }
                         Long capacity = taskCacheCapacity(attempt.metrics);
                         if (capacity == null || (uniformCapacity != null && !uniformCapacity.equals(capacity))) {
@@ -225,11 +228,8 @@ public class A4SAggregatingVertexMetricsHandler
             if (totalFrequency == merged.getCompleteMisses()) {
                 return new A4SAggregatedMetricsResponseBody(Status.NO_FINITE_BUCKETS, null);
             }
-            // QuickMRC weights its sampled resident hits and counts cold/ghost accesses
-            // directly. SHARDS publishes the exact total reference counter in its header.
             var accessSample = accessSampleComplete
-                    ? new CacheAccessSample(roster.toString(), merged.getShards() == null
-                            ? totalFrequency : merged.getShards().getTotalRefs(), records,
+                    ? new CacheAccessSample(roster.toString(), cumulativeLookups, records,
                             uniformCapacityAvailable ? uniformCapacity : null)
                     : null;
             return new A4SAggregatedMetricsResponseBody(
