@@ -206,6 +206,7 @@ def render(
     metrics: list[str],
     output: Path,
     figsize: list[float] | None,
+    throughput_target: float | None = None,
 ) -> None:
     import matplotlib.pyplot as plt
     from matplotlib.ticker import MaxNLocator
@@ -281,10 +282,14 @@ def render(
                             ax.plot(timestamps, capacities, linestyle="none", marker="D", markersize=3.5,
                                     color=("#1f77b4", "#d55e00")[run_number] if comparing else "#9467bd",
                                     label=prediction_label)
+                if source_panel and throughput_target is not None:
+                    ax.axhline(throughput_target, color="#c62828", linestyle=":", linewidth=1.5,
+                               label=f"{throughput_target:,.0f} records/s target", zorder=1.5)
+                    peak = max(peak, throughput_target)
                 ax.set_ylim(0, peak * 1.08 if peak > 0 else 1)
                 if panel[0] == "task_slots_used":
                     ax.yaxis.set_major_locator(MaxNLocator(integer=True, min_n_ticks=1))
-                if comparing or len(panel) > 1 or has_prediction:
+                if comparing or len(panel) > 1 or has_prediction or (source_panel and throughput_target is not None):
                     ax.legend(loc="best")
 
             axes[-1, 0].set_xlim(0, duration * 1.02 if duration > 0 else 1)
@@ -324,11 +329,14 @@ def main(default_query: str | None = None) -> None:
     parser.add_argument("--label", help="Display label for the first run.")
     parser.add_argument("--compare-label", help="Display label for the comparison run.")
     parser.add_argument("--metrics", nargs="+", metavar="COLUMN", help="Metric names to plot in order.")
+    parser.add_argument("--throughput-target", type=float, help="Mark the source throughput target in records/s.")
     parser.add_argument("--list-metrics", action="store_true", help="List available metric names without rendering.")
     parser.add_argument("--figsize", nargs=2, type=float, metavar=("WIDTH", "HEIGHT"), help="Figure size in inches.")
     parser.add_argument("--output", type=Path, help="Image path. Defaults to the first run directory.")
     args = parser.parse_args()
 
+    if args.throughput_target is not None and (not math.isfinite(args.throughput_target) or args.throughput_target <= 0):
+        parser.error("--throughput-target must be positive and finite")
     if args.compare_results_root and not args.compare_run_id:
         parser.error("--compare-results-root requires --compare-run-id")
     if args.figsize and any(size <= 0 or not math.isfinite(size) for size in args.figsize):
@@ -363,7 +371,7 @@ def main(default_query: str | None = None) -> None:
         missing = [metric for metric in metrics if metric not in available]
         if missing:
             raise ValueError(f"Unavailable metrics: {', '.join(missing)}. Available: {', '.join(available)}")
-        render(args.query, runs, labels, metrics, output.resolve(), args.figsize)
+        render(args.query, runs, labels, metrics, output.resolve(), args.figsize, throughput_target=args.throughput_target)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     print(output.resolve())
