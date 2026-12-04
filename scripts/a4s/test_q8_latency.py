@@ -6,35 +6,65 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-
 collector = runpy.run_path(str(Path(__file__).with_name("q8-latency.py")))
 summarize = collector["summarize"]
 timed_interval = collector["timed_interval"]
 
 
 def histogram(counts, invalid=0):
-    return {"attempt": 0, "binMs": 10, "overflowAtMs": 120_000, "counts": counts, "invalid": invalid}
+    return {
+        "attempt": 0,
+        "binMs": 10,
+        "overflowAtMs": 120_000,
+        "counts": counts,
+        "invalid": invalid,
+    }
 
 
 def extended_histogram(counts):
-    return {"attempt": 0, "segments": [[2_000, 10], [60_000, 100], [900_000, 1_000]],
-            "overflowAtMs": 900_000, "counts": counts, "invalid": 0, "sampledAtMs": 100}
+    return {
+        "attempt": 0,
+        "segments": [[2_000, 10], [60_000, 100], [900_000, 1_000]],
+        "overflowAtMs": 900_000,
+        "counts": counts,
+        "invalid": 0,
+        "sampledAtMs": 100,
+    }
 
 
 class CaptureTest(unittest.TestCase):
     def test_detects_q8_gauge_version_and_retains_legacy_capture_shape(self):
         capture = collector["capture"]
         vertex = "2" * 32
-        detail = {"id": vertex, "parallelism": 1, "subtasks": [
-            {"status": "RUNNING", "start-time": 1, "attempt": 0, "subtask": 0, "taskmanager-id": "tm"},
-        ]}
-        for gauge, value in (("q8AuctionLatencyV1", histogram({"12000": 1})),
-                             ("q8AuctionLatencyV2", extended_histogram({"870": 1}))):
+        detail = {
+            "id": vertex,
+            "parallelism": 1,
+            "subtasks": [
+                {
+                    "status": "RUNNING",
+                    "start-time": 1,
+                    "attempt": 0,
+                    "subtask": 0,
+                    "taskmanager-id": "tm",
+                },
+            ],
+        }
+        for gauge, value in (
+            ("q8AuctionLatencyV1", histogram({"12000": 1})),
+            ("q8AuctionLatencyV2", extended_histogram({"870": 1})),
+        ):
             with self.subTest(gauge=gauge):
                 metric = {"id": "0.sink." + gauge}
-                reply = [detail, [metric], [{**metric, "value": json.dumps(value)}], detail]
+                reply = [
+                    detail,
+                    [metric],
+                    [{**metric, "value": json.dumps(value)}],
+                    detail,
+                ]
                 responses = [io.BytesIO(json.dumps(item).encode()) for item in reply]
-                with mock.patch.dict(capture.__globals__, {"urlopen": mock.Mock(side_effect=responses)}):
+                with mock.patch.dict(
+                    capture.__globals__, {"urlopen": mock.Mock(side_effect=responses)}
+                ):
                     result = capture("http://127.0.0.1:8081", "1" * 32, vertex)
                 self.assertEqual(result["histograms"], {"0": value})
                 if gauge.endswith("V1"):
@@ -56,16 +86,21 @@ class LatencySummaryTest(unittest.TestCase):
         self.after["observedAtMs"] = 2
 
     def test_merges_counts_before_calculating_percentiles(self):
-        self.after["histograms"] = {"0": histogram({"1": 190}),
-                                    "1": histogram({"10": 7, "12000": 3}, 2)}
-        self.assertEqual(summarize(self.before, self.after), {
-            "samples": 100,
-            "invalidClockSamples": 1,
-            "overflowSamples": 3,
-            "p50": {"lowerMs": 10, "upperMs": 19},
-            "p95": {"lowerMs": 100, "upperMs": 109},
-            "p99": {"lowerMs": 120_000, "upperMs": None},
-        })
+        self.after["histograms"] = {
+            "0": histogram({"1": 190}),
+            "1": histogram({"10": 7, "12000": 3}, 2),
+        }
+        self.assertEqual(
+            summarize(self.before, self.after),
+            {
+                "samples": 100,
+                "invalidClockSamples": 1,
+                "overflowSamples": 3,
+                "p50": {"lowerMs": 10, "upperMs": 19},
+                "p95": {"lowerMs": 100, "upperMs": 109},
+                "p99": {"lowerMs": 120_000, "upperMs": None},
+            },
+        )
 
     def test_empty_interval_has_unavailable_percentiles(self):
         summary = summarize(self.before, self.after)
@@ -95,8 +130,12 @@ class LatencySummaryTest(unittest.TestCase):
                 gauge["overflowAtMs"] = 900_000
                 gauge["segments"] = [[2_000, 10], [60_000, 100], [900_000, 1_000]]
         for bucket, lower, upper in (
-            (199, 1_990, 1_999), (200, 2_000, 2_099), (779, 59_900, 59_999),
-            (780, 60_000, 60_999), (1_619, 899_000, 899_999), (1_620, 900_000, None),
+            (199, 1_990, 1_999),
+            (200, 2_000, 2_099),
+            (779, 59_900, 59_999),
+            (780, 60_000, 60_999),
+            (1_619, 899_000, 899_999),
+            (1_620, 900_000, None),
         ):
             with self.subTest(bucket=bucket):
                 self.after["histograms"]["0"]["counts"] = {"1": 100, str(bucket): 1}
@@ -109,13 +148,19 @@ class LatencySummaryTest(unittest.TestCase):
     def test_q8_v2_returns_finite_percentiles_beyond_the_v1_limit(self):
         for snapshot in (self.before, self.after):
             snapshot["metric"] = "q8AuctionLatencyV2"
-            snapshot["histograms"] = {"0": extended_histogram({}), "1": extended_histogram({})}
+            snapshot["histograms"] = {
+                "0": extended_histogram({}),
+                "1": extended_histogram({}),
+            }
         self.after["histograms"]["0"]["counts"] = {"870": 99, "1620": 1}
         summary = summarize(self.before, self.after)
         self.assertEqual(summary["p99"], {"lowerMs": 150_000, "upperMs": 150_999})
         self.assertEqual(summary["overflowSamples"], 1)
         self.after["histograms"]["0"]["counts"]["1620"] = 2
-        self.assertEqual(summarize(self.before, self.after)["p99"], {"lowerMs": 900_000, "upperMs": None})
+        self.assertEqual(
+            summarize(self.before, self.after)["p99"],
+            {"lowerMs": 900_000, "upperMs": None},
+        )
 
     def test_rejects_resets_and_incomplete_or_changed_attempts(self):
         changes = [
@@ -147,10 +192,14 @@ class LatencySummaryTest(unittest.TestCase):
         self.assertIsNone(timed_interval(self.before, self.after))
         self.after["histograms"]["1"]["sampledAtMs"] = 220
         result = timed_interval(self.before, self.after)
-        self.assertEqual(result["subtaskIntervalsMs"], {"0": [100, 200], "1": [100, 220]})
+        self.assertEqual(
+            result["subtaskIntervalsMs"], {"0": [100, 200], "1": [100, 220]}
+        )
         self.assertEqual(result["latency"]["samples"], 0)
         self.after["histograms"]["0"]["counts"]["9"] = 1
-        self.assertEqual(timed_interval(self.before, self.after)["latency"]["p99"]["lowerMs"], 90)
+        self.assertEqual(
+            timed_interval(self.before, self.after)["latency"]["p99"]["lowerMs"], 90
+        )
 
     def test_timed_interval_rejects_invalid_sample_times_and_attempts(self):
         self.make_timed()
@@ -175,7 +224,9 @@ class LatencySummaryTest(unittest.TestCase):
         self.after["histograms"]["0"]["counts"]["1"] += 2
         result = timed_interval(self.before, self.after)
         self.assertEqual(result["metric"], "q8AuctionLatencyV1")
-        self.assertEqual(result["subtaskIntervalsMs"], {"0": [100, 150], "1": [100, 150]})
+        self.assertEqual(
+            result["subtaskIntervalsMs"], {"0": [100, 150], "1": [100, 150]}
+        )
         self.assertEqual(result["latency"]["p99"], {"lowerMs": 10, "upperMs": 19})
 
     def test_failed_poll_starts_new_baseline(self):
@@ -190,12 +241,19 @@ class LatencySummaryTest(unittest.TestCase):
         def advance(seconds):
             clock[0] += seconds
 
-        responses = mock.Mock(side_effect=[self.before, OSError("fetch failed"), self.after, later])
-        with mock.patch.dict(trace.__globals__, {"capture": responses}), \
-                mock.patch("time.monotonic", side_effect=lambda: clock[0]), \
-                mock.patch("time.sleep", side_effect=advance):
+        responses = mock.Mock(
+            side_effect=[self.before, OSError("fetch failed"), self.after, later]
+        )
+        with (
+            mock.patch.dict(trace.__globals__, {"capture": responses}),
+            mock.patch("time.monotonic", side_effect=lambda: clock[0]),
+            mock.patch("time.sleep", side_effect=advance),
+        ):
             events = list(trace("http://127.0.0.1:8081", "job", "join", 4, 1))
-        self.assertEqual([event["event"] for event in events], ["baseline", "gap", "baseline", "interval"])
+        self.assertEqual(
+            [event["event"] for event in events],
+            ["baseline", "gap", "baseline", "interval"],
+        )
         self.assertEqual(events[-1]["latency"]["samples"], 2)
 
 

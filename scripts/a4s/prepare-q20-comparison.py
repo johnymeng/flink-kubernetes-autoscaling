@@ -5,12 +5,11 @@ import argparse
 import copy
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
+from pathlib import Path
 
 import yaml
-
 
 ROOT = Path(__file__).resolve().parents[2]
 MATRIX = (
@@ -34,7 +33,9 @@ OTHER_OPERATOR_SETTINGS = {
 
 def pinned_image(value):
     if not re.fullmatch(r"[^@\s]+@sha256:[a-f0-9]{64}", value):
-        raise argparse.ArgumentTypeError("expected an image reference with a sha256 manifest digest")
+        raise argparse.ArgumentTypeError(
+            "expected an image reference with a sha256 manifest digest"
+        )
     return value
 
 
@@ -53,7 +54,12 @@ def render_job(directory, run_id, args):
         "CHECKPOINT_RESCALE": "false",
         "CHECKPOINT_INTERVAL": args.checkpoint_interval,
     }
-    subprocess.run(["bash", str(renderer), str(original)], env=env, check=True, stdout=subprocess.DEVNULL)
+    subprocess.run(
+        ["bash", str(renderer), str(original)],
+        env=env,
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
     job = yaml.safe_load(original.read_text(encoding="utf-8"))
     original.unlink()
 
@@ -86,13 +92,17 @@ def render_arm(out, run_id, mode, args):
     directory.mkdir()
     job = render_job(directory, run_id, args)
     config = job["spec"]["flinkConfiguration"]
-    operator_image = args.original_operator_image if mode == "original" else args.operator_image
+    operator_image = (
+        args.original_operator_image if mode == "original" else args.operator_image
+    )
     repository, digest = operator_image.split("@")
     values = {
         "watchNamespaces": [run_id],
         "image": {"repository": repository, "digest": digest},
         "webhook": {"create": False},
-        "operatorPod": {"nodeSelector": {"kubernetes.io/hostname": args.jobmanager_node}},
+        "operatorPod": {
+            "nodeSelector": {"kubernetes.io/hostname": args.jobmanager_node}
+        },
     }
     if mode != "original":
         config["job.autoscaler.a4s.engine"] = "CORE_" + mode.upper()
@@ -119,8 +129,14 @@ def render_arm(out, run_id, mode, args):
     name = normalized_args.index("--job-name") + 1
     normalized_args[name] = normalized_args[name].removesuffix(run_id) + "<run>"
     normalized_config = normalized["spec"]["flinkConfiguration"]
-    for key in ("state.checkpoints.dir", "state.savepoints.dir", "high-availability.storageDir"):
-        normalized_config[key] = normalized_config[key].replace(f"/{run_id}/", "/<run>/")
+    for key in (
+        "state.checkpoints.dir",
+        "state.savepoints.dir",
+        "high-availability.storageDir",
+    ):
+        normalized_config[key] = normalized_config[key].replace(
+            f"/{run_id}/", "/<run>/"
+        )
     for key in MODE_SETTINGS:
         normalized_config.pop(key, None)
     return normalized
@@ -129,22 +145,36 @@ def render_arm(out, run_id, mode, args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--prefix", required=True, help="unique DNS label suffix for this series")
+    parser.add_argument(
+        "--prefix", required=True, help="unique DNS label suffix for this series"
+    )
     parser.add_argument("--workload-image", required=True, type=pinned_image)
     parser.add_argument("--original-operator-image", required=True, type=pinned_image)
     parser.add_argument("--operator-image", required=True, type=pinned_image)
     parser.add_argument("--runner-image", required=True, type=pinned_image)
-    parser.add_argument("--bootstrap-servers", required=True, help="isolated Kafka endpoint for all arms")
+    parser.add_argument(
+        "--bootstrap-servers",
+        required=True,
+        help="isolated Kafka endpoint for all arms",
+    )
     parser.add_argument("--jobmanager-node", required=True)
     parser.add_argument("--taskmanager-node", required=True)
     parser.add_argument("--checkpoint-interval", default="1m")
-    parser.add_argument("--latency-probe", action="store_true",
-                        help="select q20_latency_unique from an instrumented workload image")
+    parser.add_argument(
+        "--latency-probe",
+        action="store_true",
+        help="select q20_latency_unique from an instrumented workload image",
+    )
     args = parser.parse_args()
     if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?", args.prefix):
         parser.error("--prefix must be a DNS label of up to 40 characters")
-    if args.original_operator_image.rsplit("@", 1)[1] == args.operator_image.rsplit("@", 1)[1]:
-        parser.error("the original and refactored operator images must have distinct digests")
+    if (
+        args.original_operator_image.rsplit("@", 1)[1]
+        == args.operator_image.rsplit("@", 1)[1]
+    ):
+        parser.error(
+            "the original and refactored operator images must have distinct digests"
+        )
 
     output = args.output.resolve()
     output.mkdir(parents=True)
@@ -159,7 +189,9 @@ def main():
             elif normalized != common:
                 raise ValueError(f"Rendered Q20 settings drifted in {run_id}")
             order.append({"repetition": repetition, "mode": mode, "run_id": run_id})
-    (output / "run-order.json").write_text(json.dumps(order, indent=2) + "\n", encoding="utf-8")
+    (output / "run-order.json").write_text(
+        json.dumps(order, indent=2) + "\n", encoding="utf-8"
+    )
 
 
 if __name__ == "__main__":

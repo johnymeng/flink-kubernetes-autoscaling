@@ -8,7 +8,6 @@ from datetime import datetime
 from math import ceil
 from pathlib import Path
 
-
 TIMING = re.compile(
     r"A4S runner timing job=(\S+) snapshot=(\S+) requestBytes=(\d+) responseBytes=(\d+) "
     r"encodeNanos=(\d+) exchangeNanos=(\d+) decodeNanos=(\d+)"
@@ -29,11 +28,14 @@ def client_timings(path, job):
             snapshot = match[2]
             if snapshot in timings:
                 raise ValueError(f"Duplicate client timing for snapshot {snapshot}")
-            stamp = datetime.fromisoformat(line.split(maxsplit=1)[0].replace("Z", "+00:00"))
+            stamp = datetime.fromisoformat(
+                line.split(maxsplit=1)[0].replace("Z", "+00:00")
+            )
             request, response, encode, exchange, decode = map(int, match.groups()[2:])
             timings[snapshot] = {
                 "snapshotId": snapshot,
-                "completedAtMs": int(stamp.replace(microsecond=0).timestamp()) * 1000 + stamp.microsecond // 1000,
+                "completedAtMs": int(stamp.replace(microsecond=0).timestamp()) * 1000
+                + stamp.microsecond // 1000,
                 "requestBytes": request,
                 "responseBytes": response,
                 "encodeMs": encode / 1_000_000,
@@ -50,13 +52,18 @@ def score(bundle):
     job = spec["job_id"]
     crossover = scout / "crossover"
     windows = sorted(crossover.glob("[0-9][0-9]-*"))
-    if not (crossover / "complete").is_file() or len(windows) != len(spec["crossover_order"]):
+    if not (crossover / "complete").is_file() or len(windows) != len(
+        spec["crossover_order"]
+    ):
         raise ValueError("The archived crossover is incomplete")
     timings = client_timings(scout / "operator.log", job)
     measured = {}
     no_recommendation = 0
     for window, mode in zip(windows, spec["crossover_order"]):
-        if mode not in ("embedded", "remote") or read(window / "planned.json")["mode"] != mode:
+        if (
+            mode not in ("embedded", "remote")
+            or read(window / "planned.json")["mode"] != mode
+        ):
             raise ValueError(f"Unexpected mode in window {window.name}")
         start, end = (
             read(window / f"{name}.json")["latency"]["observedAtMs"]
@@ -75,31 +82,48 @@ def score(bundle):
                 timing = timings.get(snapshot)
                 if mode == "embedded":
                     if timing is not None:
-                        raise ValueError(f"Embedded snapshot has a client timing: {snapshot}")
+                        raise ValueError(
+                            f"Embedded snapshot has a client timing: {snapshot}"
+                        )
                     continue
                 if record["recommendation"] is None:
                     no_recommendation += 1
                     continue
                 if timing is None or snapshot in measured:
-                    raise ValueError(f"Missing or reused remote client timing: {snapshot}")
-                measured[snapshot] = {**timing, "window": window.name, "windowEndMs": end,
-                                      "evaluatedAtMs": request["evaluatedAtMillis"]}
+                    raise ValueError(
+                        f"Missing or reused remote client timing: {snapshot}"
+                    )
+                measured[snapshot] = {
+                    **timing,
+                    "window": window.name,
+                    "windowEndMs": end,
+                    "evaluatedAtMs": request["evaluatedAtMillis"],
+                }
     if not measured:
         raise ValueError("No measured remote recommendations with client timings")
     samples = list(measured.values())
     summary = {}
     for phase in ("encodeMs", "exchangeMs", "decodeMs", "totalMs"):
         values = sorted(sample[phase] for sample in samples)
-        summary[phase] = {f"p{rank}": values[ceil(len(values) * rank / 100) - 1]
-                          for rank in (50, 95, 99)}
+        summary[phase] = {
+            f"p{rank}": values[ceil(len(values) * rank / 100) - 1]
+            for rank in (50, 95, 99)
+        }
     return {
         "run": spec["run"],
         "measuredRemoteRecommendations": len(samples),
         "remoteEvaluationsWithoutRecommendation": no_recommendation,
-        "completedAfterWindow": sum(s["completedAtMs"] > s["windowEndMs"] for s in samples),
+        "completedAfterWindow": sum(
+            s["completedAtMs"] > s["windowEndMs"] for s in samples
+        ),
         "firstClientTiming": min(timings.values(), key=lambda s: s["completedAtMs"]),
-        "bytes": {key: {"min": min(s[key] for s in samples), "max": max(s[key] for s in samples)}
-                  for key in ("requestBytes", "responseBytes")},
+        "bytes": {
+            key: {
+                "min": min(s[key] for s in samples),
+                "max": max(s[key] for s in samples),
+            }
+            for key in ("requestBytes", "responseBytes")
+        },
         "phasesMs": summary,
         "samples": samples,
     }

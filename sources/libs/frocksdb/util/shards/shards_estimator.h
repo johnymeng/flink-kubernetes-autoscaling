@@ -56,8 +56,8 @@ class ShardsEstimator {
   using Hash = uint64_t (*)(const char*, size_t, uint64_t);
 
   // Requires 0 < sampling_rate <= 1, bin_bytes > 0, max_distance_bytes > 0.
-  ShardsEstimator(double sampling_rate, uint64_t hash_seed,
-                     uint64_t bin_bytes, uint64_t max_distance_bytes, Hash hash);
+  ShardsEstimator(double sampling_rate, uint64_t hash_seed, uint64_t bin_bytes,
+                  uint64_t max_distance_bytes, Hash hash);
 
   ShardsEstimator(const ShardsEstimator&) = delete;
   ShardsEstimator& operator=(const ShardsEstimator&) = delete;

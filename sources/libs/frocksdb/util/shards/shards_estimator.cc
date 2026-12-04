@@ -38,8 +38,8 @@ uint64_t ShardsEstimator::HitBin(uint64_t newer, uint64_t charge) const {
 }
 
 ShardsEstimator::ShardsEstimator(double sampling_rate, uint64_t hash_seed,
-                                       uint64_t bin_bytes,
-                                       uint64_t max_distance_bytes, Hash hash)
+                                 uint64_t bin_bytes,
+                                 uint64_t max_distance_bytes, Hash hash)
     : sampling_rate_(sampling_rate),
       // Same threshold as ShardsMRC, so both select the same blocks.
       threshold_(
@@ -59,7 +59,7 @@ ShardsEstimator::ShardsEstimator(double sampling_rate, uint64_t hash_seed,
 }
 
 void ShardsEstimator::Access(const char* key, size_t key_size, uint64_t charge,
-                            bool no_insert) {
+                             bool no_insert) {
   if (hash_(key, key_size, hash_seed_) > threshold_) {
     total_refs_.fetch_add(1, std::memory_order_relaxed);
     return;
@@ -76,7 +76,7 @@ void ShardsEstimator::Access(const char* key, size_t key_size, uint64_t charge,
 }
 
 void ShardsEstimator::RecordSample(const char* data, size_t key_size,
-                                  uint64_t charge, bool no_insert) {
+                                   uint64_t charge, bool no_insert) {
   std::string key(data, key_size);
   auto it = blocks_.find(key);
   if (it == blocks_.end()) {
