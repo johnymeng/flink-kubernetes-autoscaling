@@ -54,6 +54,8 @@ python3 scripts/ci/verify-reports.py runtime "$runtime"
 
 autoscaler_tests="$(python3 scripts/ci/verify-reports.py operator "$operator" --selectors --module flink-autoscaler)"
 operator_tests="$(python3 scripts/ci/verify-reports.py operator "$operator" --selectors --module flink-kubernetes-operator)"
+# The operator links the standalone A4S modules from this revision.
+"${maven[@]}" -f sources/a4s/pom.xml -pl a4s-core,a4s-http -am install -DskipTests
 operator_maven=("${maven[@]}" "${style[@]}" -Dfabric8.httpclient.impl=okhttp)
 (
   cd "$operator"
