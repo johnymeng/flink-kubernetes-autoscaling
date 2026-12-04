@@ -263,7 +263,7 @@ def render(
                         peak = max(peak, max((value for value in values if math.isfinite(value)), default=0))
                         suffix = {MEMORY_USED: "Used", MEMORY_CAPACITY: "Capacity"}.get(metric, "")
                         if has_prediction:
-                            suffix = "realized source throughput"
+                            suffix = "realized source" if comparing else "Realized source throughput"
                         legend = " ".join(part for part in (run_label if comparing else "", suffix) if part)
                         color = ("#1f77b4", "#d55e00")[run_number] if comparing else colors[
                             (panel_number + metric_number) % len(colors)
@@ -289,7 +289,9 @@ def render(
                 ax.set_ylim(0, peak * 1.08 if peak > 0 else 1)
                 if panel[0] == "task_slots_used":
                     ax.yaxis.set_major_locator(MaxNLocator(integer=True, min_n_ticks=1))
-                if comparing or len(panel) > 1 or has_prediction or (source_panel and throughput_target is not None):
+                if has_prediction:
+                    ax.legend(loc="lower left", bbox_to_anchor=(0, 1.01), borderaxespad=0, ncols=2)
+                elif comparing or len(panel) > 1 or (source_panel and throughput_target is not None):
                     ax.legend(loc="best")
 
             axes[-1, 0].set_xlim(0, duration * 1.02 if duration > 0 else 1)
@@ -298,6 +300,8 @@ def render(
                 " ".join(part for part in (label, run.name, f"({run.commit})" if run.commit else "") if part)
                 for run, label in zip(runs, labels)
             ]
+            if any(PREDICTED_CAPACITY in run.metrics for run in runs):
+                names = [label or run.name for run, label in zip(runs, labels)]
             fig.suptitle(f"{query.upper() if query else 'Benchmark'}\n" + " · ".join(names))
             output.parent.mkdir(parents=True, exist_ok=True)
             fig.savefig(output, dpi=300)
