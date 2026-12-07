@@ -5,6 +5,7 @@ import org.apache.flink.runtime.clusterframework.types.ResourceProfile;
 import org.apache.flink.runtime.jobgraph.JobGraph;
 import org.apache.flink.runtime.jobgraph.JobResourceRequirements;
 import org.apache.flink.runtime.jobgraph.JobVertexID;
+import org.apache.flink.runtime.jobgraph.JobVertexResourceRequirements;
 import org.apache.flink.util.InstantiationUtil;
 
 import javax.annotation.Nullable;
@@ -56,9 +57,10 @@ public class JustinResourceRequirements implements Serializable {
                 JUSTIN_RESOURCE_REQUIREMENTS_KEY);
         // Both REST endpoints update parallelism. Keep one authoritative set of bounds in
         // the same HA JobGraph write, regardless of which endpoint was called last.
-        var bounds = JobResourceRequirements.newBuilder();
-        for (var id : justinResourceRequirements.getJobVertices()) {
-            var value = justinResourceRequirements.getParallelism(id);
+        JobResourceRequirements.Builder bounds = JobResourceRequirements.newBuilder();
+        for (JobVertexID id : justinResourceRequirements.getJobVertices()) {
+            JustinVertexResourceRequirements.Parallelism value =
+                    justinResourceRequirements.getParallelism(id);
             bounds.setParallelismForJobVertex(id, value.getLowerBound(), value.getUpperBound());
         }
         JobResourceRequirements.writeToJobGraph(jobGraph, bounds.build());
@@ -88,9 +90,9 @@ public class JustinResourceRequirements implements Serializable {
 
     /** Combines the saved profiles with the latest parallelism-only update, if present. */
     public JustinResourceRequirements withParallelism(JobResourceRequirements bounds) {
-        var result = newBuilder();
-        for (var id : getJobVertices()) {
-            var value = bounds.getParallelism(id);
+        Builder result = newBuilder();
+        for (JobVertexID id : getJobVertices()) {
+            JobVertexResourceRequirements.Parallelism value = bounds.getParallelism(id);
             result.setParallelismForJobVertex(
                     id, value.getLowerBound(), value.getUpperBound(), getResourceProfile(id));
         }

@@ -38,7 +38,11 @@ public class JustinResourceRequirementsMessageParameters extends JobMessageParam
 
     @Override
     public Collection<MessageQueryParameter<?>> getQueryParameters() {
-        return Arrays.asList(includeAppliedProfile, includeDefaultSlot, includeExecutionToken, includeRunningExecution);
+        return Arrays.asList(
+                includeAppliedProfile,
+                includeDefaultSlot,
+                includeExecutionToken,
+                includeRunningExecution);
     }
 
     /** Opt-in for returning resource profiles confirmed by the scheduler. */

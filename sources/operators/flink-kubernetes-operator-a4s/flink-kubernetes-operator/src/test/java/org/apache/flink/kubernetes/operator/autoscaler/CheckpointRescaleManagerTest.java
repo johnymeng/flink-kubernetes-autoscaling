@@ -21,8 +21,8 @@ import org.apache.flink.a4s.core.RunningRescaleExecution;
 import org.apache.flink.api.common.JobID;
 import org.apache.flink.api.common.JobStatus;
 import org.apache.flink.api.java.tuple.Tuple2;
-import org.apache.flink.autoscaler.CheckpointRescaleTransaction.Phase;
 import org.apache.flink.autoscaler.CheckpointRescaleTransaction;
+import org.apache.flink.autoscaler.CheckpointRescaleTransaction.Phase;
 import org.apache.flink.autoscaler.ScalingRecord;
 import org.apache.flink.autoscaler.ScalingTracking;
 import org.apache.flink.autoscaler.config.AutoScalerOptions;
@@ -495,7 +495,8 @@ class CheckpointRescaleManagerTest {
         assertPhase(context, Phase.CHECKPOINT_TRIGGERED);
 
         manager.setClock(Clock.fixed(APPLY_TIME, ZoneOffset.UTC));
-        assertThat(manager.prepareScaling(context, TARGET_PARALLELISM, TARGET_PROFILES)).isPresent();
+        assertThat(manager.prepareScaling(context, TARGET_PARALLELISM, TARGET_PROFILES))
+                .isPresent();
         assertPhase(context, Phase.APPLYING);
         assertThat(manager.blocksScalingApplication(context)).isTrue();
 

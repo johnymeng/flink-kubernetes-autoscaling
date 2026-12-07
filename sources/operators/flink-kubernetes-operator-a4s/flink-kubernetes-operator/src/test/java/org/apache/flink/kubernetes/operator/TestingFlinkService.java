@@ -17,11 +17,14 @@
 
 package org.apache.flink.kubernetes.operator;
 
+import org.apache.flink.a4s.core.MissRateCurve;
 import org.apache.flink.annotation.VisibleForTesting;
 import org.apache.flink.api.common.JobID;
 import org.apache.flink.api.common.JobStatus;
 import org.apache.flink.api.java.tuple.Tuple2;
 import org.apache.flink.api.java.tuple.Tuple3;
+import org.apache.flink.autoscaler.utils.a4s.A4SAggregatedMetricsResponseBody;
+import org.apache.flink.autoscaler.utils.a4s.A4SAggregatedVertexMetricsHeaders;
 import org.apache.flink.client.program.rest.RestClusterClient;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.configuration.DeploymentOptions;
@@ -51,7 +54,6 @@ import org.apache.flink.kubernetes.operator.service.AbstractFlinkService;
 import org.apache.flink.kubernetes.operator.service.CheckpointHistoryWrapper;
 import org.apache.flink.kubernetes.operator.service.SuspendMode;
 import org.apache.flink.kubernetes.operator.standalone.StandaloneKubernetesConfigOptionsInternal;
-import org.apache.flink.a4s.core.MissRateCurve;
 import org.apache.flink.runtime.client.JobStatusMessage;
 import org.apache.flink.runtime.execution.ExecutionState;
 import org.apache.flink.runtime.instance.SlotSharingGroupId;
@@ -66,18 +68,16 @@ import org.apache.flink.runtime.messages.webmonitor.JobDetails;
 import org.apache.flink.runtime.messages.webmonitor.MultipleJobsDetails;
 import org.apache.flink.runtime.rest.messages.DashboardConfiguration;
 import org.apache.flink.runtime.rest.messages.EmptyResponseBody;
+import org.apache.flink.runtime.rest.messages.JobMessageParameters;
+import org.apache.flink.runtime.rest.messages.JobPlanInfo;
 import org.apache.flink.runtime.rest.messages.JobsOverviewHeaders;
+import org.apache.flink.runtime.rest.messages.MessageParameters;
 import org.apache.flink.runtime.rest.messages.job.JobDetailsHeaders;
 import org.apache.flink.runtime.rest.messages.job.JobDetailsInfo;
 import org.apache.flink.runtime.rest.messages.job.metrics.AggregatedMetric;
 import org.apache.flink.runtime.rest.messages.job.metrics.AggregatedMetricsResponseBody;
 import org.apache.flink.runtime.rest.messages.job.metrics.AggregatedSubtaskMetricsHeaders;
-import org.apache.flink.autoscaler.utils.a4s.A4SAggregatedMetricsResponseBody;
-import org.apache.flink.autoscaler.utils.a4s.A4SAggregatedVertexMetricsHeaders;
 import org.apache.flink.runtime.rest.messages.job.metrics.IOMetricsInfo;
-import org.apache.flink.runtime.rest.messages.JobMessageParameters;
-import org.apache.flink.runtime.rest.messages.JobPlanInfo;
-import org.apache.flink.runtime.rest.messages.MessageParameters;
 import org.apache.flink.runtime.rest.util.RestClientException;
 import org.apache.flink.util.SerializedThrowable;
 import org.apache.flink.util.concurrent.Executors;
@@ -493,8 +493,7 @@ public class TestingFlinkService extends AbstractFlinkService {
             JobVertexID.fromHexString("00000000000000000000000000000001");
 
     private JobDetailsInfo getMockJobDetailsInfo(MessageParameters messageParameters) {
-        JobID jobId =
-                ((JobMessageParameters) messageParameters).jobPathParameter.getValue();
+        JobID jobId = ((JobMessageParameters) messageParameters).jobPathParameter.getValue();
         var vertex =
                 new JobDetailsInfo.JobVertexDetailsInfo(
                         MOCK_A4S_VERTEX_ID,
@@ -507,7 +506,8 @@ public class TestingFlinkService extends AbstractFlinkService {
                         0L,
                         0L,
                         Map.of(ExecutionState.RUNNING, 1),
-                        new IOMetricsInfo(0, false, 0, false, 0, false, 0, false, null, null, null));
+                        new IOMetricsInfo(
+                                0, false, 0, false, 0, false, 0, false, null, null, null));
         return new JobDetailsInfo(
                 jobId,
                 "mock-job",

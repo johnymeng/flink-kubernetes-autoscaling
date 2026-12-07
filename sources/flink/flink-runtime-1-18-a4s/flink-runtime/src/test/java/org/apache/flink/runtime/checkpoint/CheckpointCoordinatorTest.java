@@ -168,21 +168,24 @@ class CheckpointCoordinatorTest extends TestLogger {
                         .build(EXECUTOR_RESOURCE.getExecutor());
         CheckpointCoordinator coordinator = getCheckpointCoordinator(graph);
         try {
-            var resize = coordinator.getOrTriggerCheckpointForRescale();
+            CompletableFuture<CompletedCheckpoint> resize =
+                    coordinator.getOrTriggerCheckpointForRescale();
             assertThat(coordinator.getOrTriggerCheckpointForRescale()).isSameAs(resize);
             manuallyTriggeredScheduledExecutor.triggerAll();
             assertThat(coordinator.getPendingCheckpoints()).containsOnlyKeys(1L);
             assertThat(coordinator.getNumQueuedRequests()).isZero();
 
             // Complete the running checkpoint after registration but before the timer's check.
-            var concurrentResize = coordinator.getOrTriggerCheckpointForRescale();
+            CompletableFuture<CompletedCheckpoint> concurrentResize =
+                    coordinator.getOrTriggerCheckpointForRescale();
             ackCheckpoint(1L, coordinator, vertex, graph, handle(), handle(), handle());
             manuallyTriggeredScheduledExecutor.triggerAll();
             assertThat(resize).isCompleted();
             assertThat(concurrentResize.join()).isSameAs(resize.join());
             assertThat(coordinator.getNumberOfPendingCheckpoints()).isZero();
 
-            var laterResize = coordinator.getOrTriggerCheckpointForRescale();
+            CompletableFuture<CompletedCheckpoint> laterResize =
+                    coordinator.getOrTriggerCheckpointForRescale();
             manuallyTriggeredScheduledExecutor.triggerAll();
             assertThat(laterResize).isNotDone();
             assertThat(coordinator.getPendingCheckpoints()).containsOnlyKeys(2L);
@@ -202,8 +205,9 @@ class CheckpointCoordinatorTest extends TestLogger {
         CheckpointCoordinator coordinator = getCheckpointCoordinator(graph);
         try {
             coordinator.startCheckpointScheduler();
-            var periodic = coordinator.triggerCheckpoint(true);
-            var resize = coordinator.getOrTriggerCheckpointForRescale();
+            CompletableFuture<CompletedCheckpoint> periodic = coordinator.triggerCheckpoint(true);
+            CompletableFuture<CompletedCheckpoint> resize =
+                    coordinator.getOrTriggerCheckpointForRescale();
             manuallyTriggeredScheduledExecutor.triggerAll();
             assertThat(coordinator.getPendingCheckpoints()).containsOnlyKeys(1L);
             assertThat(coordinator.getNumQueuedRequests()).isZero();
@@ -211,7 +215,7 @@ class CheckpointCoordinatorTest extends TestLogger {
             declineCheckpoint(1L, coordinator, vertex, graph);
             assertThat(periodic).isCompletedExceptionally();
             assertThat(resize).isNotDone();
-            var next = coordinator.triggerCheckpoint(true);
+            CompletableFuture<CompletedCheckpoint> next = coordinator.triggerCheckpoint(true);
             manuallyTriggeredScheduledExecutor.triggerAll();
             ackCheckpoint(2L, coordinator, vertex, graph, handle(), handle(), handle());
             assertThat(resize).isCompleted();
@@ -230,7 +234,8 @@ class CheckpointCoordinatorTest extends TestLogger {
                         .build(EXECUTOR_RESOURCE.getExecutor());
         CheckpointCoordinator coordinator = getCheckpointCoordinator(graph);
         try {
-            var resize = coordinator.getOrTriggerCheckpointForRescale();
+            CompletableFuture<CompletedCheckpoint> resize =
+                    coordinator.getOrTriggerCheckpointForRescale();
             coordinator.startCheckpointScheduler();
             manuallyTriggeredScheduledExecutor.triggerAll();
             assertThat(coordinator.getPendingCheckpoints()).containsOnlyKeys(1L);
@@ -261,13 +266,15 @@ class CheckpointCoordinatorTest extends TestLogger {
                         .build(graph);
         try {
             coordinator.startCheckpointScheduler();
-            var first = coordinator.getOrTriggerCheckpointForRescale();
+            CompletableFuture<CompletedCheckpoint> first =
+                    coordinator.getOrTriggerCheckpointForRescale();
             manuallyTriggeredScheduledExecutor.triggerAll();
             ackCheckpoint(1L, coordinator, vertex, graph, handle(), handle(), handle());
             assertThat(first.join().getCheckpointID()).isEqualTo(1L);
             clock.advanceTime(3, TimeUnit.SECONDS);
 
-            var resize = coordinator.getOrTriggerCheckpointForRescale();
+            CompletableFuture<CompletedCheckpoint> resize =
+                    coordinator.getOrTriggerCheckpointForRescale();
             assertThat(coordinator.getOrTriggerCheckpointForRescale()).isSameAs(resize);
             manuallyTriggeredScheduledExecutor.triggerAll();
             assertThat(coordinator.getPendingCheckpoints()).isEmpty();
@@ -286,9 +293,10 @@ class CheckpointCoordinatorTest extends TestLogger {
             assertThat(resize.join().getCheckpointID()).isEqualTo(2L);
 
             // A user-triggered checkpoint can still satisfy a resize during the pause.
-            var next = coordinator.getOrTriggerCheckpointForRescale();
+            CompletableFuture<CompletedCheckpoint> next =
+                    coordinator.getOrTriggerCheckpointForRescale();
             manuallyTriggeredScheduledExecutor.triggerAll();
-            var manual = coordinator.triggerCheckpoint(false);
+            CompletableFuture<CompletedCheckpoint> manual = coordinator.triggerCheckpoint(false);
             manuallyTriggeredScheduledExecutor.triggerAll();
             assertThat(coordinator.getPendingCheckpoints()).containsOnlyKeys(3L);
             ackCheckpoint(3L, coordinator, vertex, graph, handle(), handle(), handle());
@@ -302,8 +310,7 @@ class CheckpointCoordinatorTest extends TestLogger {
 
     @ParameterizedTest
     @ValueSource(ints = {1, 2})
-    void periodicTicksShareFreshCheckpointAndRetryAfterFailure(int maxConcurrent)
-            throws Exception {
+    void periodicTicksShareFreshCheckpointAndRetryAfterFailure(int maxConcurrent) throws Exception {
         JobVertexID vertex = new JobVertexID();
         ExecutionGraph graph =
                 new CheckpointCoordinatorTestingUtils.CheckpointExecutionGraphBuilder()
@@ -320,7 +327,8 @@ class CheckpointCoordinatorTest extends TestLogger {
                         .build(graph);
         try {
             coordinator.startCheckpointScheduler();
-            var resize = coordinator.getOrTriggerCheckpointForRescale();
+            CompletableFuture<CompletedCheckpoint> resize =
+                    coordinator.getOrTriggerCheckpointForRescale();
             manuallyTriggeredScheduledExecutor.trigger();
             // Tick during initialization, then again while tasks are acknowledging.
             manuallyTriggeredScheduledExecutor.triggerPeriodicScheduledTasks();
@@ -360,10 +368,11 @@ class CheckpointCoordinatorTest extends TestLogger {
                         .build(EXECUTOR_RESOURCE.getExecutor());
         CheckpointCoordinator coordinator = getCheckpointCoordinator(graph);
         try {
-            var first = coordinator.triggerCheckpoint(false);
-            var second = coordinator.triggerCheckpoint(false);
+            CompletableFuture<CompletedCheckpoint> first = coordinator.triggerCheckpoint(false);
+            CompletableFuture<CompletedCheckpoint> second = coordinator.triggerCheckpoint(false);
             manuallyTriggeredScheduledExecutor.triggerAll();
-            var resize = coordinator.getOrTriggerCheckpointForRescale();
+            CompletableFuture<CompletedCheckpoint> resize =
+                    coordinator.getOrTriggerCheckpointForRescale();
             manuallyTriggeredScheduledExecutor.triggerAll();
             assertThat(coordinator.getPendingCheckpoints()).containsOnlyKeys(1L, 2L);
             assertThat(coordinator.getNumQueuedRequests()).isZero();
@@ -397,10 +406,11 @@ class CheckpointCoordinatorTest extends TestLogger {
                                         .build())
                         .build(graph);
         try {
-            var savepoint =
+            CompletableFuture<CompletedCheckpoint> savepoint =
                     coordinator.triggerSavepoint(
                             tmpFolder.toUri().toString(), SavepointFormatType.CANONICAL);
-            var resize = coordinator.getOrTriggerCheckpointForRescale();
+            CompletableFuture<CompletedCheckpoint> resize =
+                    coordinator.getOrTriggerCheckpointForRescale();
             manuallyTriggeredScheduledExecutor.triggerAll();
             coordinator.getOrTriggerCheckpointForRescale();
             manuallyTriggeredScheduledExecutor.triggerAll();
@@ -427,29 +437,35 @@ class CheckpointCoordinatorTest extends TestLogger {
     @Test
     void rescaleWaiterSurvivesFailedCheckpointUntilDurableSuccess() throws Exception {
         JobVertexID vertex = new JobVertexID();
-        ExecutionGraph graph = new CheckpointCoordinatorTestingUtils.CheckpointExecutionGraphBuilder()
-                .addJobVertex(vertex).build(EXECUTOR_RESOURCE.getExecutor());
-        CheckpointCoordinator coordinator = new CheckpointCoordinatorBuilder()
-                .setTimer(manuallyTriggeredScheduledExecutor).build(graph);
+        ExecutionGraph graph =
+                new CheckpointCoordinatorTestingUtils.CheckpointExecutionGraphBuilder()
+                        .addJobVertex(vertex)
+                        .build(EXECUTOR_RESOURCE.getExecutor());
+        CheckpointCoordinator coordinator =
+                new CheckpointCoordinatorBuilder()
+                        .setTimer(manuallyTriggeredScheduledExecutor)
+                        .build(graph);
         try {
             coordinator.startCheckpointScheduler();
-            var waiter = coordinator.getNextCompletedCheckpoint();
+            CompletableFuture<CompletedCheckpoint> waiter =
+                    coordinator.getNextCompletedCheckpoint();
             assertThat(coordinator.getNextCompletedCheckpoint()).isSameAs(waiter);
-            var first = coordinator.triggerCheckpoint(true);
+            CompletableFuture<CompletedCheckpoint> first = coordinator.triggerCheckpoint(true);
             manuallyTriggeredScheduledExecutor.triggerAll();
             declineCheckpoint(1L, coordinator, vertex, graph);
             assertThat(first.isCompletedExceptionally()).isTrue();
             assertThat(waiter.isDone()).isFalse();
-            var second = coordinator.triggerCheckpoint(true);
+            CompletableFuture<CompletedCheckpoint> second = coordinator.triggerCheckpoint(true);
             manuallyTriggeredScheduledExecutor.triggerAll();
             ackCheckpoint(2L, coordinator, vertex, graph, handle(), handle(), handle());
             assertThat(waiter.get()).isSameAs(second.get());
             assertThat(waiter.get().getCheckpointID()).isEqualTo(2L);
-            var next = coordinator.getNextCompletedCheckpoint();
+            CompletableFuture<CompletedCheckpoint> next = coordinator.getNextCompletedCheckpoint();
             assertThat(next.isDone()).isFalse();
             coordinator.shutdown();
             assertThat(next.isCompletedExceptionally()).isTrue();
-            assertThat(coordinator.getNextCompletedCheckpoint().isCompletedExceptionally()).isTrue();
+            assertThat(coordinator.getNextCompletedCheckpoint().isCompletedExceptionally())
+                    .isTrue();
         } finally {
             if (!coordinator.isShutdown()) {
                 coordinator.shutdown();

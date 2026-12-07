@@ -207,9 +207,7 @@ class ScalingTrackingTest {
         scalingTracking.recordLatestRestartDuration(Duration.ofSeconds(42));
 
         assertThatThrownBy(
-                        () ->
-                                scalingTracking.recordLatestRestartDuration(
-                                        Duration.ofSeconds(43)))
+                        () -> scalingTracking.recordLatestRestartDuration(Duration.ofSeconds(43)))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("Conflicting restart durations");
     }

@@ -205,12 +205,16 @@ public class CheckpointCoordinator {
     @Nullable
     private RescaleCheckpointRequest rescaleRequest;
 
-    /** Completes after a checkpoint has entered the recovery store. Failed attempts leave the waiter armed. */
+    /**
+     * Completes after a checkpoint has entered the recovery store. Failed attempts leave the waiter
+     * armed.
+     */
     public CompletableFuture<CompletedCheckpoint> getNextCompletedCheckpoint() {
         synchronized (lock) {
             if (shutdown) {
                 return FutureUtils.completedExceptionally(
-                        new CheckpointException(CheckpointFailureReason.CHECKPOINT_COORDINATOR_SHUTDOWN));
+                        new CheckpointException(
+                                CheckpointFailureReason.CHECKPOINT_COORDINATOR_SHUTDOWN));
             }
             if (nextCompletedCheckpoint == null) {
                 nextCompletedCheckpoint = new CompletableFuture<>();
@@ -538,8 +542,8 @@ public class CheckpointCoordinator {
     }
 
     /**
-     * Returns the next durable regular checkpoint for a resize, requesting one at the first
-     * allowed opportunity if none is outstanding.
+     * Returns the next durable regular checkpoint for a resize, requesting one at the first allowed
+     * opportunity if none is outstanding.
      */
     public CompletableFuture<CompletedCheckpoint> getOrTriggerCheckpointForRescale() {
         synchronized (lock) {
@@ -1422,7 +1426,7 @@ public class CheckpointCoordinator {
         cleanupAfterCompletedCheckpoint(
                 pendingCheckpoint, checkpointId, completedCheckpoint, lastSubsumed, props);
         if (!props.isSavepoint() && nextCompletedCheckpoint != null) {
-            var waiter = nextCompletedCheckpoint;
+            CompletableFuture<CompletedCheckpoint> waiter = nextCompletedCheckpoint;
             nextCompletedCheckpoint = null;
             clearRescaleRequest();
             waiter.complete(completedCheckpoint);
@@ -2188,7 +2192,8 @@ public class CheckpointCoordinator {
                     if (rescaleRequest != null && hasOutstandingCheckpoint()) {
                         // This tick shares the outstanding checkpoint. After a failure the next
                         // tick can start a new attempt for the same resize.
-                        LOG.debug("Periodic trigger shares an outstanding checkpoint for rescaling.");
+                        LOG.debug(
+                                "Periodic trigger shares an outstanding checkpoint for rescaling.");
                         return;
                     }
                 }

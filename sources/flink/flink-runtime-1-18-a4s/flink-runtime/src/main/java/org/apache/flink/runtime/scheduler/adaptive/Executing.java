@@ -21,6 +21,7 @@ package org.apache.flink.runtime.scheduler.adaptive;
 import org.apache.flink.api.common.JobStatus;
 import org.apache.flink.core.execution.SavepointFormatType;
 import org.apache.flink.runtime.JobException;
+import org.apache.flink.runtime.checkpoint.CheckpointCoordinator;
 import org.apache.flink.runtime.checkpoint.CheckpointScheduling;
 import org.apache.flink.runtime.checkpoint.CompletedCheckpoint;
 import org.apache.flink.runtime.execution.ExecutionState;
@@ -138,31 +139,54 @@ class Executing extends StateWithExecutionGraph implements ResourceListener {
         if (!context.shouldRescale(getExecutionGraph()) || awaitingRescaleCheckpoint) {
             return;
         }
-        var checkpoint = context.checkpointBeforeRescale(getExecutionGraph());
-        if (checkpoint.isEmpty()) {
+        Optional<CompletableFuture<CompletedCheckpoint>> checkpoint =
+                context.checkpointBeforeRescale(getExecutionGraph());
+        if (!checkpoint.isPresent()) {
             restartForRescale();
             return;
         }
         awaitingRescaleCheckpoint = true;
-        checkpoint.get().whenComplete((completed, failure) ->
-                context.runIfState(this, () -> {
-                    if (failure != null) {
-                        getLogger().warn("Waiting for the next successful checkpoint after a failed resize checkpoint", failure);
-                        var coordinator = getExecutionGraph().getCheckpointCoordinator();
-                        if (!coordinator.isShutdown()) {
-                            coordinator.getNextCompletedCheckpoint().thenAccept(cp -> context.runIfState(
-                                    this, () -> completeRescale(cp), Duration.ZERO));
-                        }
-                        return;
-                    }
-                    completeRescale(completed);
-                }, Duration.ZERO));
+        checkpoint
+                .get()
+                .whenComplete(
+                        (completed, failure) ->
+                                context.runIfState(
+                                        this,
+                                        () -> {
+                                            if (failure != null) {
+                                                getLogger()
+                                                        .warn(
+                                                                "Waiting for the next successful checkpoint after a failed resize checkpoint",
+                                                                failure);
+                                                CheckpointCoordinator coordinator =
+                                                        getExecutionGraph()
+                                                                .getCheckpointCoordinator();
+                                                if (!coordinator.isShutdown()) {
+                                                    coordinator
+                                                            .getNextCompletedCheckpoint()
+                                                            .thenAccept(
+                                                                    cp ->
+                                                                            context.runIfState(
+                                                                                    this,
+                                                                                    () ->
+                                                                                            completeRescale(
+                                                                                                    cp),
+                                                                                    Duration.ZERO));
+                                                }
+                                                return;
+                                            }
+                                            completeRescale(completed);
+                                        },
+                                        Duration.ZERO));
     }
 
     private void completeRescale(CompletedCheckpoint checkpoint) {
         awaitingRescaleCheckpoint = false;
         if (context.stillNeedsRescale(getExecutionGraph())) {
-            getLogger().info("Applying pending rescale after durable checkpoint {}", checkpoint.getCheckpointID());
+            getLogger()
+                    .info(
+                            "Applying pending rescale after durable checkpoint {}",
+                            checkpoint.getCheckpointID());
             restartForRescale();
         }
     }
@@ -170,8 +194,12 @@ class Executing extends StateWithExecutionGraph implements ResourceListener {
     private void restartForRescale() {
         context.recordRescaleStart();
         getLogger().info("Can change the parallelism of job. Restarting job.");
-        context.goToRestarting(getExecutionGraph(), getExecutionGraphHandler(),
-                getOperatorCoordinatorHandler(), Duration.ZERO, getFailures());
+        context.goToRestarting(
+                getExecutionGraph(),
+                getExecutionGraphHandler(),
+                getOperatorCoordinatorHandler(),
+                Duration.ZERO,
+                getFailures());
     }
 
     CompletableFuture<String> stopWithSavepoint(
@@ -232,7 +260,8 @@ class Executing extends StateWithExecutionGraph implements ResourceListener {
 
         default void recordRescaleStart() {}
 
-        default Optional<CompletableFuture<CompletedCheckpoint>> checkpointBeforeRescale(ExecutionGraph graph) {
+        default Optional<CompletableFuture<CompletedCheckpoint>> checkpointBeforeRescale(
+                ExecutionGraph graph) {
             return Optional.empty();
         }
 

@@ -78,9 +78,11 @@ public class KubernetesAutoScalerStateStore
     protected static final String PARALLELISM_OVERRIDES_KEY = "parallelismOverrides";
 
     protected static final String RESOURCE_PROFILE_OVERRIDES_KEY = "resourceProfileOverrides";
+
     @VisibleForTesting
     protected static final String CHECKPOINT_RESCALE_TRANSACTION_KEY =
             "checkpointRescaleTransaction";
+
     protected static final String PREVIOUS_SCALING_DECISION = "previousScalingDecision";
 
     private static final String A4S_INTENT_KEY = "a4sScalingIntent";
@@ -288,8 +290,7 @@ public class KubernetesAutoScalerStateStore
 
     @Override
     public void storeCheckpointRescaleTransaction(
-            KubernetesJobAutoScalerContext jobContext,
-            CheckpointRescaleTransaction transaction)
+            KubernetesJobAutoScalerContext jobContext, CheckpointRescaleTransaction transaction)
             throws Exception {
         configMapStore.putSerializedState(
                 jobContext,
@@ -306,8 +307,9 @@ public class KubernetesAutoScalerStateStore
                 .map(
                         serialized -> {
                             try {
-                                var transaction = YAML_MAPPER.readValue(
-                                        serialized, CheckpointRescaleTransaction.class);
+                                var transaction =
+                                        YAML_MAPPER.readValue(
+                                                serialized, CheckpointRescaleTransaction.class);
                                 transaction.validate();
                                 return transaction;
                             } catch (JacksonException e) {

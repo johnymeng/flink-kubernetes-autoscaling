@@ -93,6 +93,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -255,23 +256,27 @@ public class ExecutingTest extends TestLogger {
     @Test
     public void failedFreshCheckpointAllowsOneResizeAfterTheNextSuccessfulCheckpoint()
             throws Exception {
-        var fresh = new CompletableFuture<CompletedCheckpoint>();
-        var periodic = new CompletableFuture<CompletedCheckpoint>();
-        var coordinator = org.mockito.Mockito.mock(CheckpointCoordinator.class);
+        CompletableFuture<CompletedCheckpoint> fresh = new CompletableFuture<CompletedCheckpoint>();
+        CompletableFuture<CompletedCheckpoint> periodic =
+                new CompletableFuture<CompletedCheckpoint>();
+        CheckpointCoordinator coordinator = org.mockito.Mockito.mock(CheckpointCoordinator.class);
         org.mockito.Mockito.when(coordinator.getNextCompletedCheckpoint()).thenReturn(periodic);
-        var graph = new MockExecutionGraph(Collections::emptyList) {
-            @Override
-            public CheckpointCoordinator getCheckpointCoordinator() {
-                return coordinator;
-            }
-        };
-        try (MockExecutingContext ctx = new MockExecutingContext() {
-            @Override
-            public Optional<CompletableFuture<CompletedCheckpoint>> checkpointBeforeRescale(ExecutionGraph graph) {
-                return Optional.of(fresh);
-            }
-        }) {
-            var exec = new ExecutingStateBuilder().setExecutionGraph(graph).build(ctx);
+        MockExecutionGraph graph =
+                new MockExecutionGraph(Collections::emptyList) {
+                    @Override
+                    public CheckpointCoordinator getCheckpointCoordinator() {
+                        return coordinator;
+                    }
+                };
+        try (MockExecutingContext ctx =
+                new MockExecutingContext() {
+                    @Override
+                    public Optional<CompletableFuture<CompletedCheckpoint>> checkpointBeforeRescale(
+                            ExecutionGraph graph) {
+                        return Optional.of(fresh);
+                    }
+                }) {
+            Executing exec = new ExecutingStateBuilder().setExecutionGraph(graph).build(ctx);
             ctx.setCanScaleUp(() -> true);
             exec.onNewResourceRequirements();
             fresh.completeExceptionally(new RuntimeException("checkpoint storage unavailable"));
@@ -286,21 +291,25 @@ public class ExecutingTest extends TestLogger {
     @Test
     public void pendingRescaleWaitsForCompletionOnceAndRechecksLatestTarget() throws Exception {
         for (boolean stillNeeded : new boolean[] {false, true}) {
-            var next = new CompletableFuture<CompletedCheckpoint>();
-            var registrations = new java.util.concurrent.atomic.AtomicInteger();
-            var restarts = new java.util.concurrent.atomic.AtomicInteger();
-            try (MockExecutingContext ctx = new MockExecutingContext() {
-                @Override
-                public Optional<CompletableFuture<CompletedCheckpoint>> checkpointBeforeRescale(ExecutionGraph graph) {
-                    registrations.incrementAndGet();
-                    return Optional.of(next);
-                }
-                @Override
-                public boolean stillNeedsRescale(ExecutionGraph graph) {
-                    return stillNeeded;
-                }
-            }) {
-                var executing = new ExecutingStateBuilder().build(ctx);
+            CompletableFuture<CompletedCheckpoint> next =
+                    new CompletableFuture<CompletedCheckpoint>();
+            AtomicInteger registrations = new java.util.concurrent.atomic.AtomicInteger();
+            AtomicInteger restarts = new java.util.concurrent.atomic.AtomicInteger();
+            try (MockExecutingContext ctx =
+                    new MockExecutingContext() {
+                        @Override
+                        public Optional<CompletableFuture<CompletedCheckpoint>>
+                                checkpointBeforeRescale(ExecutionGraph graph) {
+                            registrations.incrementAndGet();
+                            return Optional.of(next);
+                        }
+
+                        @Override
+                        public boolean stillNeedsRescale(ExecutionGraph graph) {
+                            return stillNeeded;
+                        }
+                    }) {
+                Executing executing = new ExecutingStateBuilder().build(ctx);
                 ctx.setCanScaleUp(() -> true);
                 executing.onNewResourceRequirements();
                 executing.onNewResourceRequirements();

@@ -226,7 +226,8 @@ public class NativeFlinkService extends AbstractFlinkService {
                         .map(mode -> !"IMMEDIATE".equalsIgnoreCase(mode))
                         .orElse(
                                 config.get(CheckpointRescaleOptions.DEFAULT_TO_FRESH)
-                                        || config.get(CheckpointRescaleOptions.DEFAULT_TO_PERIODIC));
+                                        || config.get(
+                                                CheckpointRescaleOptions.DEFAULT_TO_PERIODIC));
         return config.get(AutoScalerOptions.CHECKPOINT_RESCALE_ENABLED)
                 || (nativeCoordination && isTransientRescaleFailure(failure));
     }
@@ -297,7 +298,7 @@ public class NativeFlinkService extends AbstractFlinkService {
                     }
                     LOG.info(
                             "Parallelism override for {} has been removed, falling back to regular"
-                                + " upgrade.",
+                                    + " upgrade.",
                             jobId);
                     return false;
                 } else {

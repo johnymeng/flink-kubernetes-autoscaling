@@ -20,10 +20,11 @@ package org.apache.flink.runtime.scheduler.adaptive;
 
 import org.apache.flink.a4s.core.CheckpointRescaleOptions;
 import org.apache.flink.configuration.ConfigOption;
-import org.apache.flink.configuration.Configuration;
 import org.apache.flink.configuration.ConfigOptions;
+import org.apache.flink.configuration.Configuration;
 
 import java.time.Duration;
+import java.util.Optional;
 
 /** Selects the recovery point for a pending native adaptive-scheduler rescale. */
 public enum RescaleCheckpointMode {
@@ -39,7 +40,7 @@ public enum RescaleCheckpointMode {
                     .withDescription("Recovery-point policy for an adaptive restart.");
 
     static RescaleCheckpointMode resolve(Configuration config) {
-        var explicitMode = config.getOptional(OPTION);
+        Optional<RescaleCheckpointMode> explicitMode = config.getOptional(OPTION);
         if (explicitMode.isPresent()) {
             return explicitMode.get();
         }
@@ -49,8 +50,10 @@ public enum RescaleCheckpointMode {
         return config.get(CheckpointRescaleOptions.DEFAULT_TO_PERIODIC) ? PERIODIC : IMMEDIATE;
     }
 
-    static final ConfigOption<Duration> MAX_AGE = ConfigOptions
-            .key("jobmanager.adaptive-scheduler.rescale-checkpoint.max-replay-age")
-            .durationType().defaultValue(Duration.ZERO)
-            .withDescription("Maximum time since the saved checkpoint started for urgent scale-up in REUSE_RECENT mode.");
+    static final ConfigOption<Duration> MAX_AGE =
+            ConfigOptions.key("jobmanager.adaptive-scheduler.rescale-checkpoint.max-replay-age")
+                    .durationType()
+                    .defaultValue(Duration.ZERO)
+                    .withDescription(
+                            "Maximum time since the saved checkpoint started for urgent scale-up in REUSE_RECENT mode.");
 }

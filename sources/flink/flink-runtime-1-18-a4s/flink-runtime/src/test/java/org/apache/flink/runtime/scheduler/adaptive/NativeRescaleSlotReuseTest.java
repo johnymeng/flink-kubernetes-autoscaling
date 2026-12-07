@@ -18,6 +18,7 @@
 package org.apache.flink.runtime.scheduler.adaptive;
 
 import org.apache.flink.a4s.core.CheckpointRescaleOptions;
+import org.apache.flink.a4s.core.RunningRescaleExecution;
 import org.apache.flink.api.common.JobStatus;
 import org.apache.flink.api.common.time.Time;
 import org.apache.flink.configuration.Configuration;
@@ -26,6 +27,9 @@ import org.apache.flink.runtime.clusterframework.types.AllocationID;
 import org.apache.flink.runtime.clusterframework.types.ResourceProfile;
 import org.apache.flink.runtime.concurrent.ManuallyTriggeredComponentMainThreadExecutor;
 import org.apache.flink.runtime.execution.ExecutionState;
+import org.apache.flink.runtime.executiongraph.ExecutionAttemptID;
+import org.apache.flink.runtime.executiongraph.ExecutionGraph;
+import org.apache.flink.runtime.executiongraph.ExecutionVertex;
 import org.apache.flink.runtime.executiongraph.utils.SimpleAckingTaskManagerGateway;
 import org.apache.flink.runtime.jobgraph.JobGraph;
 import org.apache.flink.runtime.jobgraph.JobResourceRequirements;
@@ -37,13 +41,15 @@ import org.apache.flink.runtime.jobmanager.scheduler.SlotSharingGroup;
 import org.apache.flink.runtime.jobmaster.slotpool.DefaultAllocatedSlotPool;
 import org.apache.flink.runtime.jobmaster.slotpool.DefaultDeclarativeSlotPool;
 import org.apache.flink.runtime.messages.Acknowledge;
-import org.apache.flink.runtime.slots.ResourceRequirement;
 import org.apache.flink.runtime.rest.messages.job.justin.JustinResourceRequirementsBody;
 import org.apache.flink.runtime.rest.util.RestMapperUtils;
+import org.apache.flink.runtime.slots.ResourceRequirement;
 import org.apache.flink.runtime.taskexecutor.slot.SlotOffer;
 import org.apache.flink.runtime.taskmanager.LocalTaskManagerLocation;
 import org.apache.flink.runtime.taskmanager.TaskExecutionState;
 import org.apache.flink.runtime.testtasks.NoOpInvokable;
+
+import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.databind.ObjectMapper;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -296,14 +302,14 @@ class NativeRescaleSlotReuseTest {
 
     @Test
     void operatorDefaultAppliesOnlyUntilAnExplicitModeIsConfigured() {
-        var config = new Configuration();
+        Configuration config = new Configuration();
         assertThat(RescaleCheckpointMode.resolve(config))
                 .isEqualTo(RescaleCheckpointMode.IMMEDIATE);
         config.set(CheckpointRescaleOptions.DEFAULT_TO_PERIODIC, true);
         assertThat(RescaleCheckpointMode.resolve(config)).isEqualTo(RescaleCheckpointMode.PERIODIC);
         config.set(CheckpointRescaleOptions.DEFAULT_TO_FRESH, true);
         assertThat(RescaleCheckpointMode.resolve(config)).isEqualTo(RescaleCheckpointMode.FRESH);
-        for (var mode : RescaleCheckpointMode.values()) {
+        for (RescaleCheckpointMode mode : RescaleCheckpointMode.values()) {
             config.set(RescaleCheckpointMode.OPTION, mode);
             assertThat(RescaleCheckpointMode.resolve(config)).isEqualTo(mode);
         }
@@ -311,51 +317,51 @@ class NativeRescaleSlotReuseTest {
 
     @Test
     void defaultOnANonCheckpointedJobDoesNotWaitForAnImpossibleCheckpoint() throws Exception {
-        var config = new Configuration();
+        Configuration config = new Configuration();
         config.set(CheckpointRescaleOptions.DEFAULT_TO_FRESH, true);
-        var v = new JobVertex("stateless");
+        JobVertex v = new JobVertex("stateless");
         v.setInvokableClass(NoOpInvokable.class);
         v.setParallelism(1);
-        var graph = streamingJobGraph(v);
+        JobGraph graph = streamingJobGraph(v);
         assertThat(graph.isCheckpointingEnabled()).isFalse();
-        var ordinaryJob =
+        AdaptiveScheduler ordinaryJob =
                 new AdaptiveSchedulerBuilder(graph, executor, executor)
                         .setJobMasterConfiguration(config)
                         .build();
-        var live = ((Executing) scheduler.getState()).getExecutionGraph();
+        ExecutionGraph live = ((Executing) scheduler.getState()).getExecutionGraph();
         assertThat(ordinaryJob.checkpointBeforeRescale(live)).isEmpty();
     }
 
     @Test
     void liveResourceObservationIdentifiesTheGraphOnlyAfterAllTasksAreRunning() throws Exception {
-        var graph = ((Executing) scheduler.getState()).getExecutionGraph();
-        var runningVertex = graph.getJobVertex(vertex.getID()).getTaskVertices()[0];
+        ExecutionGraph graph = ((Executing) scheduler.getState()).getExecutionGraph();
+        ExecutionVertex runningVertex = graph.getJobVertex(vertex.getID()).getTaskVertices()[0];
         assertThat(AdaptiveScheduler.observeRunningExecution(graph)).isNull();
-        var attempt = runningVertex.getCurrentExecutionAttempt().getAttemptId();
+        ExecutionAttemptID attempt = runningVertex.getCurrentExecutionAttempt().getAttemptId();
         scheduler.updateTaskExecutionState(
                 new TaskExecutionState(attempt, ExecutionState.INITIALIZING));
         scheduler.updateTaskExecutionState(new TaskExecutionState(attempt, ExecutionState.RUNNING));
-        var execution = AdaptiveScheduler.observeRunningExecution(graph);
+        RunningRescaleExecution execution = AdaptiveScheduler.observeRunningExecution(graph);
         assertThat(execution.getId()).isEqualTo(graph.getExecutionGraphID().toString());
         assertThat(execution.getParallelism()).containsEntry(vertex.getID().toString(), 1);
         assertThat(execution.getRunningSince())
                 .isEqualTo(graph.getStatusTimestamp(JobStatus.RUNNING));
 
-        var requirements = scheduler.requestJustinResourceRequirements();
-        var mapper = RestMapperUtils.getStrictObjectMapper();
+        JustinResourceRequirements requirements = scheduler.requestJustinResourceRequirements();
+        ObjectMapper mapper = RestMapperUtils.getStrictObjectMapper();
         String ordinary =
                 mapper.writeValueAsString(new JustinResourceRequirementsBody(requirements));
         assertThat(ordinary).doesNotContain("runningExecution");
-        var withExecution = new JustinResourceRequirementsBody(requirements, execution);
-        var response =
+        JustinResourceRequirementsBody withExecution =
+                new JustinResourceRequirementsBody(requirements, execution);
+        JustinResourceRequirementsBody response =
                 mapper.readValue(
                         mapper.writeValueAsBytes(withExecution),
                         JustinResourceRequirementsBody.class);
         assertThat(response.getRunningExecution().getId()).isEqualTo(execution.getId());
         assertThat(response.getRunningExecution().getParallelism())
                 .isEqualTo(execution.getParallelism());
-        assertThat(response.asJobResourceRequirements().orElseThrow().getRunningExecution())
-                .isNull();
+        assertThat(response.asJobResourceRequirements().get().getRunningExecution()).isNull();
     }
 
     @Test
@@ -363,7 +369,7 @@ class NativeRescaleSlotReuseTest {
         requestResize(ORIGINAL_PROFILE, 2);
         assertThat(offerSlots(newSlot(ORIGINAL_PROFILE))).hasSize(1);
         drainImmediateTasks();
-        final var executing = scheduler.getState();
+        final State executing = scheduler.getState();
         assertThat(executing).isInstanceOf(Executing.class);
         requestResize(ORIGINAL_PROFILE, 2);
         drainImmediateTasks();
@@ -412,7 +418,7 @@ class NativeRescaleSlotReuseTest {
         v.setInvokableClass(NoOpInvokable.class);
         v.setParallelism(1);
         final JobGraph graph = streamingJobGraph(v);
-        final var saved =
+        final JustinResourceRequirements saved =
                 JustinResourceRequirements.newBuilder()
                         .setParallelismForJobVertex(v.getID(), 1, 2, CHANGED_PROFILE)
                         .build();
@@ -425,12 +431,12 @@ class NativeRescaleSlotReuseTest {
     private void assertRecoveredRequest(
             JobGraph graph, JobVertexID vertexId, int min, int max, ResourceProfile expected)
             throws Exception {
-        var recovered =
+        AdaptiveScheduler recovered =
                 new AdaptiveSchedulerBuilder(graph, executor, executor)
                         .setJobResourceRequirements(
                                 JobResourceRequirements.readFromJobGraph(graph).orElse(null))
                         .build();
-        var request = recovered.requestJustinResourceRequirements();
+        JustinResourceRequirements request = recovered.requestJustinResourceRequirements();
         assertThat(request.getParallelism(vertexId).getLowerBound()).isEqualTo(min);
         assertThat(request.getParallelism(vertexId).getUpperBound()).isEqualTo(max);
         assertThat(request.getResourceProfile(vertexId)).isEqualTo(expected);

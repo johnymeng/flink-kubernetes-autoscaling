@@ -18,8 +18,8 @@
 
 package org.apache.flink.runtime.scheduler.adaptive;
 
-import org.apache.flink.annotation.VisibleForTesting;
 import org.apache.flink.a4s.core.RunningRescaleExecution;
+import org.apache.flink.annotation.VisibleForTesting;
 import org.apache.flink.api.common.JobID;
 import org.apache.flink.api.common.JobStatus;
 import org.apache.flink.configuration.Configuration;
@@ -303,7 +303,7 @@ public class AdaptiveScheduler
         this.jobInformation = new JobGraphJobInformation(jobGraph, vertexParallelismStore);
         if (saved != null) {
             if (executionMode != SchedulerExecutionMode.REACTIVE) {
-                var latest =
+                JustinResourceRequirements latest =
                         jobResourceRequirements == null
                                 ? saved
                                 : saved.withParallelism(jobResourceRequirements);
@@ -949,15 +949,18 @@ public class AdaptiveScheduler
         final String token = includeExecutionToken ? currentExecutionToken(runningGraph) : null;
         final Boolean statefulRescaleAvailable =
                 includeExecutionToken ? token != null && hasRecoveryCheckpoint(runningGraph) : null;
-        return new JustinResourceRequirements(requirements, token, statefulRescaleAvailable,
+        return new JustinResourceRequirements(
+                requirements,
+                token,
+                statefulRescaleAvailable,
                 runningGraph == null ? null : observeRunningExecution(runningGraph));
     }
 
     @Nullable
     static RunningRescaleExecution observeRunningExecution(ExecutionGraph graph) {
-        var parallelism = new HashMap<String, Integer>();
-        for (var vertex : graph.getAllVertices().values()) {
-            for (var task : vertex.getTaskVertices()) {
+        Map<String, Integer> parallelism = new HashMap<>();
+        for (ExecutionJobVertex vertex : graph.getAllVertices().values()) {
+            for (ExecutionVertex task : vertex.getTaskVertices()) {
                 if (task.getExecutionState() != ExecutionState.RUNNING) {
                     return null;
                 }
@@ -1072,7 +1075,7 @@ public class AdaptiveScheduler
             throw new UnsupportedOperationException(
                     "Cannot change the parallelism of a job running in reactive mode.");
         }
-        var target = normalizeNativeTarget(justinResourceRequirements);
+        JustinResourceRequirements target = normalizeNativeTarget(justinResourceRequirements);
         if (target.equals(this.justinResourceRequirements)) {
             return;
         }
@@ -1580,20 +1583,29 @@ public class AdaptiveScheduler
     }
 
     @Override
-    public Optional<CompletableFuture<CompletedCheckpoint>> checkpointBeforeRescale(ExecutionGraph graph) {
-        var mode = RescaleCheckpointMode.resolve(configuration);
+    public Optional<CompletableFuture<CompletedCheckpoint>> checkpointBeforeRescale(
+            ExecutionGraph graph) {
+        RescaleCheckpointMode mode = RescaleCheckpointMode.resolve(configuration);
         if (mode == RescaleCheckpointMode.IMMEDIATE || !jobGraph.isCheckpointingEnabled()) {
             return Optional.empty();
         }
-        var coordinator = graph.getCheckpointCoordinator();
-        Preconditions.checkState(coordinator != null && coordinator.isPeriodicCheckpointingConfigured(),
+        CheckpointCoordinator coordinator = graph.getCheckpointCoordinator();
+        Preconditions.checkState(
+                coordinator != null && coordinator.isPeriodicCheckpointingConfigured(),
                 "Checkpoint-aware rescaling requires periodic checkpointing");
-        if (mode == RescaleCheckpointMode.REUSE_RECENT && graph.getAllVertices().values().stream().anyMatch(
-                v -> jobInformation.getVertexInformation(v.getJobVertexId()).getParallelism() > v.getParallelism())) {
+        if (mode == RescaleCheckpointMode.REUSE_RECENT
+                && graph.getAllVertices().values().stream()
+                        .anyMatch(
+                                v ->
+                                        jobInformation
+                                                        .getVertexInformation(v.getJobVertexId())
+                                                        .getParallelism()
+                                                > v.getParallelism())) {
             try {
-                var last = completedCheckpointStore.getLatestCheckpoint();
-                if (last != null && System.currentTimeMillis() - last.getTimestamp() <=
-                        configuration.get(RescaleCheckpointMode.MAX_AGE).toMillis()) {
+                CompletedCheckpoint last = completedCheckpointStore.getLatestCheckpoint();
+                if (last != null
+                        && System.currentTimeMillis() - last.getTimestamp()
+                                <= configuration.get(RescaleCheckpointMode.MAX_AGE).toMillis()) {
                     LOG.info("Scaling up from recent checkpoint {}", last.getCheckpointID());
                     return Optional.empty();
                 }
@@ -1618,16 +1630,16 @@ public class AdaptiveScheduler
         if (!justinRescale) {
             return shouldRescale(graph);
         }
-        var slots = getExclusiveSlotProfiles(graph);
-        for (var v : jobInformation.getVertices()) {
-            var live = graph.getJobVertex(v.getJobVertexID());
+        Map<AllocationID, ResourceProfile> slots = getExclusiveSlotProfiles(graph);
+        for (JobInformation.VertexInformation v : jobInformation.getVertices()) {
+            ExecutionJobVertex live = graph.getJobVertex(v.getJobVertexID());
             if (live.getParallelism() != v.getParallelism()) {
                 return true;
             }
-            var expected = v.getSlotSharingGroup().getResourceProfile();
+            ResourceProfile expected = v.getSlotSharingGroup().getResourceProfile();
             // A default slot may be shared or have any physical size. Its running graph
             // retains the slot-sharing group's original logical profile.
-            var applied =
+            ResourceProfile applied =
                     expected.equals(ResourceProfile.UNKNOWN)
                             ? live.getSlotSharingGroup().getResourceProfile()
                             : getAppliedResourceProfile(live, slots);

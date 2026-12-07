@@ -243,8 +243,7 @@ public class KubernetesAutoScalerStateStoreTest
                 KubernetesAutoScalerStateStore.CHECKPOINT_RESCALE_TRANSACTION_KEY,
                 "not: [valid");
         assertThrows(
-                IllegalStateException.class,
-                () -> stateStore.getCheckpointRescaleTransaction(ctx));
+                IllegalStateException.class, () -> stateStore.getCheckpointRescaleTransaction(ctx));
     }
 
     @Test

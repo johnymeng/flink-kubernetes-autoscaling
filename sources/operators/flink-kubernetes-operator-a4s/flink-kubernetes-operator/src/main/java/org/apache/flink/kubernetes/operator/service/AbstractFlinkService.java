@@ -22,6 +22,7 @@ import org.apache.flink.api.common.JobID;
 import org.apache.flink.api.common.JobStatus;
 import org.apache.flink.api.java.tuple.Tuple2;
 import org.apache.flink.autoscaler.utils.JobStatusUtils;
+import org.apache.flink.autoscaler.utils.a4s.A4SAggregatedVertexMetricsHeaders;
 import org.apache.flink.client.program.rest.RestClusterClient;
 import org.apache.flink.configuration.CheckpointingOptions;
 import org.apache.flink.configuration.Configuration;
@@ -78,7 +79,6 @@ import org.apache.flink.runtime.rest.messages.checkpoints.CheckpointTriggerHeade
 import org.apache.flink.runtime.rest.messages.checkpoints.CheckpointTriggerRequestBody;
 import org.apache.flink.runtime.rest.messages.job.JobDetailsInfo;
 import org.apache.flink.runtime.rest.messages.job.metrics.AggregatedSubtaskMetricsParameters;
-import org.apache.flink.autoscaler.utils.a4s.A4SAggregatedVertexMetricsHeaders;
 import org.apache.flink.runtime.rest.messages.job.metrics.JobMetricsHeaders;
 import org.apache.flink.runtime.rest.messages.job.savepoints.SavepointDisposalRequest;
 import org.apache.flink.runtime.rest.messages.job.savepoints.SavepointDisposalTriggerHeaders;
@@ -1001,7 +1001,9 @@ public abstract class AbstractFlinkService implements FlinkService {
                                     TimeUnit.SECONDS);
             var vertices = details.getJobVertexInfos();
             if (vertices == null || vertices.isEmpty()) {
-                LOG.debug("No job vertices for job {}, skipping A4S metrics connectivity check", jobId);
+                LOG.debug(
+                        "No job vertices for job {}, skipping A4S metrics connectivity check",
+                        jobId);
                 return;
             }
             JobVertexID vertexId = vertices.iterator().next().getJobVertexID();
@@ -1014,9 +1016,7 @@ public abstract class AbstractFlinkService implements FlinkService {
                             A4SAggregatedVertexMetricsHeaders.getInstance(),
                             params,
                             EmptyRequestBody.getInstance())
-                    .get(
-                            operatorConfig.getFlinkClientTimeout().toSeconds(),
-                            TimeUnit.SECONDS);
+                    .get(operatorConfig.getFlinkClientTimeout().toSeconds(), TimeUnit.SECONDS);
             LOG.debug("A4S metrics connectivity verified for job {} vertex {}", jobId, vertexId);
         } catch (Exception e) {
             LOG.warn("A4S metrics connectivity check failed for job {}: {}", jobId, e.getMessage());

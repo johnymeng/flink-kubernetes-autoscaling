@@ -115,7 +115,11 @@ public class KubernetesScalingRealizer
             return;
         }
         var target = ready.get();
-        writeOverrides(context, target.getParallelism(), target.getResourceProfiles(), writeResourceProfiles);
+        writeOverrides(
+                context,
+                target.getParallelism(),
+                target.getResourceProfiles(),
+                writeResourceProfiles);
     }
 
     private static void writeOverrides(
@@ -126,13 +130,11 @@ public class KubernetesScalingRealizer
         var config = context.getResource().getSpec().getFlinkConfiguration();
         config.put(
                 PipelineOptions.PARALLELISM_OVERRIDES.key(),
-                getOverrideString(
-                        context, PipelineOptions.PARALLELISM_OVERRIDES, parallelism));
+                getOverrideString(context, PipelineOptions.PARALLELISM_OVERRIDES, parallelism));
         if (writeResourceProfiles) {
             config.put(
                     RESOURCE_PROFILE_OVERRIDES.key(),
-                    getOverrideString(
-                            context, RESOURCE_PROFILE_OVERRIDES, profiles));
+                    getOverrideString(context, RESOURCE_PROFILE_OVERRIDES, profiles));
         }
     }
 

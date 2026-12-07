@@ -1025,18 +1025,14 @@ public class ApplicationReconcilerTest extends OperatorTestBase {
         var failingFlinkService =
                 new TestingFlinkService(kubernetesClient) {
                     @Override
-                    public boolean scale(
-                            FlinkResourceContext<?> ctx, Configuration deployConfig) {
+                    public boolean scale(FlinkResourceContext<?> ctx, Configuration deployConfig) {
                         scaleCalls.incrementAndGet();
                         throw new IllegalStateException("requirements rejected");
                     }
                 };
         var ctxFactory =
                 new TestingFlinkResourceContextFactory(
-                        configManager,
-                        operatorMetricGroup,
-                        failingFlinkService,
-                        eventRecorder);
+                        configManager, operatorMetricGroup, failingFlinkService, eventRecorder);
         JobAutoScaler<ResourceID, KubernetesJobAutoScalerContext> autoscaler =
                 new NoopJobAutoscaler<>() {
                     @Override
@@ -1055,8 +1051,7 @@ public class ApplicationReconcilerTest extends OperatorTestBase {
                     }
 
                     @Override
-                    public boolean blocksScalingApplication(
-                            KubernetesJobAutoScalerContext ctx) {
+                    public boolean blocksScalingApplication(KubernetesJobAutoScalerContext ctx) {
                         return scalingBlocked.get();
                     }
                 };

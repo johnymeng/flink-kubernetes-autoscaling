@@ -100,7 +100,8 @@ public class AutoScalerOptions {
             autoScalerConfig("checkpoint-rescale.producer-pause.enabled")
                     .booleanType()
                     .defaultValue(false)
-                    .withFallbackKeys(oldOperatorConfigKey("checkpoint-rescale.producer-pause.enabled"))
+                    .withFallbackKeys(
+                            oldOperatorConfigKey("checkpoint-rescale.producer-pause.enabled"))
                     .withDescription(
                             "Require an external producer controller to pause input before the "
                                     + "rescale checkpoint and resume it after restore verification.");
@@ -109,7 +110,8 @@ public class AutoScalerOptions {
             autoScalerConfig("checkpoint-rescale.producer-pause.timeout")
                     .durationType()
                     .defaultValue(Duration.ofMinutes(1))
-                    .withFallbackKeys(oldOperatorConfigKey("checkpoint-rescale.producer-pause.timeout"))
+                    .withFallbackKeys(
+                            oldOperatorConfigKey("checkpoint-rescale.producer-pause.timeout"))
                     .withDescription(
                             "Maximum time to wait for producer pause or resume acknowledgement "
                                     + "during checkpoint-gated rescaling.");
