@@ -212,10 +212,41 @@ public class RocksDBNativeMetricMonitor implements Closeable {
                         ? metricGroup.addGroup(COLUMN_FAMILY_KEY, columnFamilyName)
                         : metricGroup.addGroup(columnFamilyName);
 
+        if (options.isWritePressureEnabled()) {
+            group.gauge("rocksdb.a4s-write-pressure", () -> writePressure(handle));
+        }
+
         for (String property : options.getProperties()) {
             RocksDBNativePropertyMetricView gauge =
                     new RocksDBNativePropertyMetricView(handle, property);
             group.gauge(property, gauge);
+        }
+    }
+
+    // Publish values and their acquisition time in one gauge. A REST cache can retain this
+    // string, but it cannot give the cached read a newer native observation timestamp.
+    @Nullable
+    private String writePressure(ColumnFamilyHandle handle) {
+        synchronized (lock) {
+            if (rocksDB == null || statistics == null) {
+                return null;
+            }
+            try {
+                String files = rocksDB.getProperty(handle, "rocksdb.num-files-at-level0");
+                long pending =
+                        rocksDB.getLongProperty(handle, "rocksdb.estimate-pending-compaction-bytes");
+                long immutable = rocksDB.getLongProperty(handle, "rocksdb.num-immutable-mem-table");
+                long delayed = rocksDB.getLongProperty(handle, "rocksdb.actual-delayed-write-rate");
+                long stopped = rocksDB.getLongProperty(handle, "rocksdb.is-write-stopped");
+                long writes = statistics.getTickerCount(TickerType.BYTES_WRITTEN);
+                long stall = statistics.getTickerCount(TickerType.STALL_MICROS);
+                return System.currentTimeMillis()
+                        + "|" + Long.parseLong(files) + "|" + pending + "|" + immutable
+                        + "|" + delayed + "|" + stopped + "|" + writes + "|" + stall;
+            } catch (RocksDBException | NumberFormatException e) {
+                LOG.debug("Failed to sample RocksDB write pressure", e);
+                return null;
+            }
         }
     }
 

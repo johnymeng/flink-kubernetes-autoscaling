@@ -19,6 +19,7 @@ package org.apache.flink.autoscaler;
 
 import org.apache.flink.annotation.VisibleForTesting;
 import org.apache.flink.api.common.JobStatus;
+import org.apache.flink.autoscaler.a4s.FlinkThroughputWindows;
 import org.apache.flink.autoscaler.config.AutoScalerOptions;
 import org.apache.flink.autoscaler.event.AutoScalerEventHandler;
 import org.apache.flink.autoscaler.exceptions.NotReadyException;
@@ -115,6 +116,7 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
             }
 
             if (!autoscalerEnabled) {
+                scalingExecutor.clearThroughputWindows(ctx.getJobKey());
                 LOG.debug("Autoscaler is disabled");
                 stateStore.clearAll(ctx);
                 stateStore.flush(ctx);
@@ -123,6 +125,7 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
 
             if (ctx.getJobStatus() != JobStatus.RUNNING) {
                 LOG.debug("Autoscaler is waiting for stable, running state");
+                scalingExecutor.clearThroughputWindows(ctx.getJobKey());
                 lastEvaluatedMetrics.remove(ctx.getJobKey());
                 return;
             }
@@ -168,6 +171,9 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
             boolean allowNewIntent)
             throws Exception {
         var jobId = Objects.toString(ctx.getJobID(), "");
+        if (pending.isPresent() || ctx.getJobStatus() != JobStatus.RUNNING) {
+            scalingExecutor.clearThroughputWindows(ctx.getJobKey());
+        }
         if (pending.isPresent() && pending.get().getJobId().equals(jobId)) {
             scalingRealizer.restoreA4sOverrides(
                     ctx, pending.get().getParallelism(), pending.get().getResourceProfiles());
@@ -213,6 +219,7 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
     public void cleanup(KEY jobKey) {
         LOG.info("Cleaning up autoscaling meta data");
         metricsCollector.cleanup(jobKey);
+        scalingExecutor.clearThroughputWindows(jobKey);
         lastEvaluatedMetrics.remove(jobKey);
         flinkMetrics.remove(jobKey);
         stateStore.removeInfoFromCache(jobKey);
@@ -301,13 +308,26 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
             throws Exception {
 
         var conf = ctx.getConfiguration();
+        boolean calibrate = usesStandaloneA4s(conf)
+                && conf.get(AutoScalerOptions.A4S_THROUGHPUT_CALIBRATION_ENABLED);
         boolean checkLayout =
-                conf.get(JUSTIN_ENABLED)
+                calibrate || (conf.get(JUSTIN_ENABLED)
                         && conf.get(AutoScalerOptions.A4S_ENABLED)
-                        && conf.get(AutoScalerOptions.SCALING_ENABLED);
+                        && conf.get(AutoScalerOptions.SCALING_ENABLED));
         var initialLayout = checkLayout ? scalingExecutor.readResourceRequirements(ctx) : null;
+        Map<JobVertexID, Map<Integer, FlinkThroughputWindows.TaskCounter>> counters =
+                calibrate ? scalingExecutor.readThroughputCounters(ctx, initialLayout.keySet()) : Map.of();
+        // Timestamp the counters before acquiring the autoscaler's metric window.
+        long observedAtMillis = calibrate ? clock.millis() : 0;
         var collectedMetrics = metricsCollector.updateMetrics(ctx, stateStore);
         var jobTopology = collectedMetrics.getJobTopology();
+        var sampledLayout = calibrate ? scalingExecutor.readResourceRequirements(ctx) : null;
+        if (calibrate) {
+            scalingExecutor.observeThroughput(ctx, observedAtMillis, counters, jobTopology,
+                    initialLayout, sampledLayout, collectedMetrics.getObservedSourceBacklogs());
+        } else {
+            scalingExecutor.clearThroughputWindows(ctx.getJobKey());
+        }
 
         var now = clock.instant();
         var scalingTracking = getTrimmedScalingTracking(stateStore, ctx, now);
@@ -346,7 +366,8 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
             return;
         }
 
-        var currentLayout = checkLayout ? scalingExecutor.readResourceRequirements(ctx) : null;
+        var currentLayout = calibrate ? sampledLayout
+                : checkLayout ? scalingExecutor.readResourceRequirements(ctx) : null;
         if (checkLayout && !sameLayout(initialLayout, currentLayout)) {
             LOG.info("Discarding A4S metrics collected while job resources changed");
             stateStore.removeCollectedMetrics(ctx);

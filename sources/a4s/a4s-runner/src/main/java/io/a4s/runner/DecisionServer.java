@@ -98,7 +98,13 @@ final class DecisionServer implements AutoCloseable {
                                         "policies",
                                         List.of("CACHE", "LEGACY_SLOT_RESERVATION"),
                                         "models",
-                                        List.of(A4sPolicy.MODEL_VERSION)));
+                                        List.of(
+                                                A4sPolicy.MODEL_VERSION,
+                                                A4sPolicy.CALIBRATED_MODEL_VERSION,
+                                                A4sPolicy.MEASURED_MODEL_VERSION,
+                                                A4sPolicy.ANALYTICAL_MODEL_VERSION,
+                                                A4sPolicy.ROCKSDB_WRITE_MODEL_VERSION,
+                                                A4sPolicy.ROCKSDB_PRESSURE_MODEL_VERSION)));
                     }
                     break;
                 case "/v1/evaluate":

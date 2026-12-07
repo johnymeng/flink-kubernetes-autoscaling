@@ -18,6 +18,9 @@
 package io.a4s.api;
 
 import java.beans.ConstructorProperties;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /** Versioned request shared by the embedded engine, HTTP runner and replay. */
@@ -29,15 +32,17 @@ public final class EvaluationRequest {
     public final PolicyState previousState;
     /** Model time persisted with the request for deterministic replay. */
     public final long evaluatedAtMillis;
+    /**
+     * Optional measured cost input, keyed by cache-sensitive operator. The caller supplies
+     * saturated, same-attempt windows from a comparable workload and worker placement.
+     * Providing this field selects the measured model for all cache-sensitive operators.
+     */
+    public final Map<String, List<ServiceTimeObservation>> serviceTimeObservations;
+    /** Optional analytical candidate demands, keyed by cache-sensitive operator. */
+    public final Map<String, List<AnalyticalCostProfile>> analyticalCostProfiles;
+    /** Optional backlogged reference windows, keyed by cache-sensitive operator. */
+    public final Map<String, ThroughputCalibration> throughputCalibrations;
 
-    @ConstructorProperties({
-        "schemaVersion",
-        "snapshot",
-        "constraints",
-        "policy",
-        "previousState",
-        "evaluatedAtMillis"
-    })
     public EvaluationRequest(
             int schemaVersion,
             ClusterSnapshot snapshot,
@@ -45,6 +50,56 @@ public final class EvaluationRequest {
             PolicyConfiguration policy,
             PolicyState previousState,
             long evaluatedAtMillis) {
+        this(schemaVersion, snapshot, constraints, policy, previousState, evaluatedAtMillis, null);
+    }
+
+    public EvaluationRequest(
+            int schemaVersion,
+            ClusterSnapshot snapshot,
+            ScalingConstraints constraints,
+            PolicyConfiguration policy,
+            PolicyState previousState,
+            long evaluatedAtMillis,
+            Map<String, List<ServiceTimeObservation>> serviceTimeObservations) {
+        this(
+                schemaVersion, snapshot, constraints, policy, previousState, evaluatedAtMillis,
+                serviceTimeObservations, null);
+    }
+
+    public EvaluationRequest(
+            int schemaVersion,
+            ClusterSnapshot snapshot,
+            ScalingConstraints constraints,
+            PolicyConfiguration policy,
+            PolicyState previousState,
+            long evaluatedAtMillis,
+            Map<String, List<ServiceTimeObservation>> serviceTimeObservations,
+            Map<String, List<AnalyticalCostProfile>> analyticalCostProfiles) {
+        this(schemaVersion, snapshot, constraints, policy, previousState, evaluatedAtMillis,
+                serviceTimeObservations, analyticalCostProfiles, null);
+    }
+
+    @ConstructorProperties({
+        "schemaVersion",
+        "snapshot",
+        "constraints",
+        "policy",
+        "previousState",
+        "evaluatedAtMillis",
+        "serviceTimeObservations",
+        "analyticalCostProfiles",
+        "throughputCalibrations"
+    })
+    public EvaluationRequest(
+            int schemaVersion,
+            ClusterSnapshot snapshot,
+            ScalingConstraints constraints,
+            PolicyConfiguration policy,
+            PolicyState previousState,
+            long evaluatedAtMillis,
+            Map<String, List<ServiceTimeObservation>> serviceTimeObservations,
+            Map<String, List<AnalyticalCostProfile>> analyticalCostProfiles,
+            Map<String, ThroughputCalibration> throughputCalibrations) {
         Checks.require(schemaVersion == SCHEMA_VERSION, "Unsupported API schema version");
         Objects.requireNonNull(snapshot, "snapshot");
         Objects.requireNonNull(constraints, "constraints");
@@ -58,6 +113,46 @@ public final class EvaluationRequest {
         this.policy = policy;
         this.previousState = previousState;
         this.evaluatedAtMillis = evaluatedAtMillis;
+        Checks.require(
+                serviceTimeObservations == null || analyticalCostProfiles == null,
+                "Select one cost input");
+        Checks.require(
+                serviceTimeObservations == null && analyticalCostProfiles == null
+                        || policy.cacheMemoryConversion != null,
+                "Explicit cost inputs require managed CACHE mode");
+        this.serviceTimeObservations = copyCostInputs(snapshot, serviceTimeObservations);
+        this.analyticalCostProfiles = copyCostInputs(snapshot, analyticalCostProfiles);
+        if (throughputCalibrations != null) {
+            Checks.require(serviceTimeObservations == null && analyticalCostProfiles == null,
+                    "Select one cost input");
+            Checks.require(policy.cacheMemoryConversion != null,
+                    "Throughput calibration requires managed CACHE mode");
+            for (var id : throughputCalibrations.keySet()) {
+                requireCacheOperator(snapshot, id);
+            }
+        }
+        this.throughputCalibrations = throughputCalibrations == null
+                ? null : Map.copyOf(throughputCalibrations);
+    }
+
+    private static <T> Map<String, List<T>> copyCostInputs(
+            ClusterSnapshot snapshot, Map<String, List<T>> inputs) {
+        if (inputs == null) {
+            return null;
+        }
+        var copy = new HashMap<String, List<T>>();
+        inputs.forEach(
+                (operatorId, samples) -> {
+                    requireCacheOperator(snapshot, operatorId);
+                    copy.put(operatorId, List.copyOf(samples));
+                });
+        return Map.copyOf(copy);
+    }
+
+    private static void requireCacheOperator(ClusterSnapshot snapshot, String operatorId) {
+        Checks.require(snapshot.operators.stream()
+                        .anyMatch(op -> op.cacheSensitive && op.operatorId.equals(operatorId)),
+                "Unknown cache-sensitive operator " + operatorId);
     }
 
     public static final int SCHEMA_VERSION = 1;

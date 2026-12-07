@@ -25,6 +25,7 @@ import io.a4s.api.MigrationEstimate;
 import io.a4s.api.OperatorConfiguration;
 import io.a4s.api.OperatorMetrics;
 import io.a4s.api.ScalingPlan;
+import io.a4s.api.ThroughputCalibration;
 import io.a4s.api.Worker;
 import io.a4s.core.A4sPolicy;
 import io.a4s.core.PerformanceModel;
@@ -68,6 +69,22 @@ class DecisionServerTest {
         } catch (IOException e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    @Test
+    void preservesOptionalLocalCalibrationBoundsOnTheWire() throws Exception {
+        var allocation = new OperatorConfiguration(1, 64L, 80L, 1.0);
+        var legacy = new ThroughputCalibration("job", "generation", allocation, 0, 1000, 50, true, .75);
+        byte[] earlier = Wire.encode(legacy);
+        assertFalse(new String(earlier, StandardCharsets.UTF_8).contains("localRateRange"));
+        assertNull(Wire.decode(earlier, ThroughputCalibration.class).localRateRange);
+
+        var local = new ThroughputCalibration("job", "generation", allocation, 0, 1000, 50, true, .75,
+                new ThroughputCalibration.ObservedRateRange(40, 60));
+        var decoded = Wire.decode(Wire.encode(local), ThroughputCalibration.class);
+        assertEquals(50.0, decoded.observedRecordsPerSecond());
+        assertEquals(40.0, decoded.localRateRange.minimumRecordsPerSecond);
+        assertEquals(60.0, decoded.localRateRange.maximumRecordsPerSecond);
     }
 
     @Test

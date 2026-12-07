@@ -17,6 +17,7 @@
 
 package io.a4s.core;
 
+import io.a4s.api.AnalyticalCostProfile;
 import io.a4s.api.EvaluationRequest;
 import io.a4s.api.MigrationEstimate;
 import io.a4s.api.OperatorConfiguration;
@@ -24,9 +25,12 @@ import io.a4s.api.OperatorDecision;
 import io.a4s.api.OperatorMetrics;
 import io.a4s.api.PlatformCapabilities;
 import io.a4s.api.PolicyConfiguration;
+import io.a4s.api.RocksDbWritePressure;
 import io.a4s.api.PolicyConfiguration.Mode;
 import io.a4s.api.ScalingPlan;
 import io.a4s.api.ScalingPlan.Action;
+import io.a4s.api.ServiceTimeObservation;
+import io.a4s.api.ThroughputCalibration;
 import io.a4s.api.Worker;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -37,6 +41,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.function.Function;
@@ -44,6 +49,12 @@ import java.util.stream.Collectors;
 
 public final class A4sPolicy implements ScalingPolicy {
     public static final String MODEL_VERSION = "fixed-latency-v1";
+    public static final String CALIBRATED_MODEL_VERSION = "calibrated-fixed-latency-v1";
+    public static final String LOCAL_CALIBRATED_MODEL_VERSION = "calibrated-local-rate-v2";
+    public static final String MEASURED_MODEL_VERSION = "measured-wall-time-v1";
+    public static final String ANALYTICAL_MODEL_VERSION = "analytical-service-demand-v1";
+    public static final String ROCKSDB_WRITE_MODEL_VERSION = "analytical-rocksdb-write-demand-v1";
+    public static final String ROCKSDB_PRESSURE_MODEL_VERSION = "analytical-rocksdb-write-pressure-v1";
     private static final long BYTES_PER_MIB = 1024L * 1024L;
     private final MigrationCostModel migrationModel;
     private final String modelVersion;
@@ -82,7 +93,7 @@ public final class A4sPolicy implements ScalingPolicy {
             if (issue != null) {
                 return hold(request, Action.INSUFFICIENT_METRICS, issue, 0);
             }
-            var frontier = new Frontier(request, operator, model);
+            var frontier = new Frontier(request, operator, modelFor(request, operator, model));
             if (frontier.curve != null && !frontier.curve.hasMeasurements()) {
                 return hold(
                         request,
@@ -121,6 +132,13 @@ public final class A4sPolicy implements ScalingPolicy {
         var snapshot = request.snapshot;
         var constraints = request.constraints;
         long expiry = expiry(request);
+        if (writePressure(request).anyMatch(pressure ->
+                !pressure.jobId.equals(snapshot.jobId)
+                        || !pressure.executionGeneration.equals(snapshot.executionGeneration)
+                        || pressure.observedThroughMillis > request.evaluatedAtMillis)) {
+            return hold(request, Action.INSUFFICIENT_METRICS,
+                    "Write-pressure telemetry has an incompatible identity or timestamp", 0);
+        }
         if (!snapshot.metricsComplete || request.evaluatedAtMillis > expiry) {
             return hold(
                     request,
@@ -150,8 +168,30 @@ public final class A4sPolicy implements ScalingPolicy {
         if (operator.cacheSensitive && operator.targetRecordsPerSecond == null) {
             return "Missing demand for " + operator.operatorId;
         }
+        if (operator.cacheSensitive && request.serviceTimeObservations != null) {
+            return request.serviceTimeObservations.getOrDefault(operator.operatorId, List.of()).isEmpty()
+                    ? "Missing measured service times for " + operator.operatorId
+                    : null;
+        }
+        if (operator.cacheSensitive && request.analyticalCostProfiles != null) {
+            return request.analyticalCostProfiles.getOrDefault(operator.operatorId, List.of()).isEmpty()
+                    ? "Missing analytical demands for " + operator.operatorId
+                    : null;
+        }
         if (!hasUsableCapacityAxis(request, operator)) {
             return "Actual cache capacity is unavailable for " + operator.operatorId;
+        }
+        if (request.throughputCalibrations != null && operator.cacheSensitive) {
+            var calibration = request.throughputCalibrations.get(operator.operatorId);
+            if (calibration == null || !calibration.backlogged
+                    || !calibration.jobId.equals(request.snapshot.jobId)
+                    || !calibration.executionGeneration.equals(request.snapshot.executionGeneration)
+                    || !sameAllocation(operator.current, calibration.allocation)
+                    || calibration.windowEndMillis > request.snapshot.measuredAtMillis
+                    || (request.snapshot.lastReconfigurationMillis != null
+                            && calibration.windowStartMillis < request.snapshot.lastReconfigurationMillis)) {
+                return "Missing or incompatible throughput calibration for " + operator.operatorId;
+            }
         }
         var histogram = operator.histogram;
         if (histogram != null
@@ -232,6 +272,12 @@ public final class A4sPolicy implements ScalingPolicy {
                     "Downtime objective cannot be verified",
                     attempts);
         }
+        String rationale = "Measured support and configured resource bounds";
+        if (request.analyticalCostProfiles != null) {
+            rationale = "Analytical service demands and configured resource bounds";
+        } else if (LOCAL_CALIBRATED_MODEL_VERSION.equals(modelVersion(request))) {
+            rationale = "Projection from the running allocation's local throughput and measured cache curve";
+        }
         return plan(
                 request,
                 Action.RESCALE,
@@ -239,7 +285,7 @@ public final class A4sPolicy implements ScalingPolicy {
                 migration,
                 preserveState,
                 attempts,
-                "Measured support and configured resource bounds");
+                rationale);
     }
 
     private static boolean withinBudgets(
@@ -415,7 +461,7 @@ public final class A4sPolicy implements ScalingPolicy {
         long bestDelta = Long.MAX_VALUE;
         for (int i = 0; i < selected.size(); i++) {
             var current = selected.get(i);
-            if (frontiers.get(i).curve == null) {
+            if (!frontiers.get(i).modelsCost()) {
                 continue;
             }
             var next = frontiers.get(i).atOrAbove(current.target.parallelism + 1);
@@ -447,7 +493,7 @@ public final class A4sPolicy implements ScalingPolicy {
                 || !plan.jobId.equals(snapshot.jobId)
                 || !plan.executionGeneration.equals(snapshot.executionGeneration)
                 || !plan.decisionId.equals(decisionId(request))
-                || !modelVersion.equals(plan.modelVersion)
+                || !modelVersion(request).equals(plan.modelVersion)
                 || plan.expiresAtMillis != expiry(request)
                 || nowMillis > plan.expiresAtMillis
                 || plan.attempts < 1
@@ -480,11 +526,11 @@ public final class A4sPolicy implements ScalingPolicy {
                                     < 0) {
                 return false;
             }
-            var frontier = new Frontier(request, operator, model);
+            var frontier = new Frontier(request, operator, modelFor(request, operator, model));
             var expected =
-                    frontier.curve == null
-                            ? frontier.atOrAbove(operator.startingParallelism)
-                            : frontier.candidate(parallelism);
+                    frontier.modelsCost()
+                            ? frontier.candidate(parallelism)
+                            : frontier.atOrAbove(operator.startingParallelism);
             if (expected == null
                     || !sameAllocation(expected.target, decision.target)
                     || !Objects.equals(
@@ -493,6 +539,7 @@ public final class A4sPolicy implements ScalingPolicy {
                     || !Objects.equals(
                             expected.predictedRecordsPerSecond,
                             decision.predictedRecordsPerSecond)
+                    || !Objects.equals(expected.limitingResource, decision.limitingResource)
                     || !Objects.equals(
                             expected.predictionUncertainty, decision.predictionUncertainty)) {
                 return false;
@@ -517,7 +564,16 @@ public final class A4sPolicy implements ScalingPolicy {
     }
 
     public static long expiry(EvaluationRequest request) {
-        long end = request.snapshot.windowEndMillis;
+        long end = writePressure(request)
+                .mapToLong(pressure -> pressure.observedThroughMillis)
+                .min()
+                .orElse(request.snapshot.windowEndMillis);
+        end = Math.min(end, request.snapshot.windowEndMillis);
+        if (request.throughputCalibrations != null) {
+            for (var calibration : request.throughputCalibrations.values()) {
+                end = Math.min(end, calibration.windowEndMillis);
+            }
+        }
         long lifetime = request.constraints.maxSnapshotAgeMillis;
         return lifetime > Long.MAX_VALUE - end ? Long.MAX_VALUE : end + lifetime;
     }
@@ -562,24 +618,79 @@ public final class A4sPolicy implements ScalingPolicy {
                 decisions,
                 migration,
                 rationale,
-                modelVersion,
+                modelVersion(request),
                 expiry(request),
                 preserveState,
                 attempts,
                 request.previousState);
     }
 
+    private String modelVersion(EvaluationRequest request) {
+        if (request.throughputCalibrations != null) {
+            return request.throughputCalibrations.values().stream()
+                            .anyMatch(calibration -> calibration.localRateRange != null)
+                    ? LOCAL_CALIBRATED_MODEL_VERSION
+                    : CALIBRATED_MODEL_VERSION;
+        }
+        if (request.analyticalCostProfiles != null) {
+            if (writePressure(request).findAny().isPresent()) {
+                return ROCKSDB_PRESSURE_MODEL_VERSION;
+            }
+            boolean projectsWriteDemand = request.analyticalCostProfiles.values().stream()
+                    .flatMap(List::stream)
+                    .anyMatch(profile -> profile.rocksDbWriteBuffer != null);
+            return projectsWriteDemand ? ROCKSDB_WRITE_MODEL_VERSION : ANALYTICAL_MODEL_VERSION;
+        }
+        return request.serviceTimeObservations == null ? modelVersion : MEASURED_MODEL_VERSION;
+    }
+
+    private static java.util.stream.Stream<RocksDbWritePressure> writePressure(
+            EvaluationRequest request) {
+        if (request.analyticalCostProfiles == null) {
+            return java.util.stream.Stream.empty();
+        }
+        return request.analyticalCostProfiles.values().stream()
+                .flatMap(List::stream)
+                .map(profile -> profile.rocksDbWritePressure)
+                .filter(Objects::nonNull);
+    }
+
+    private static PerformanceModel modelFor(
+            EvaluationRequest request, OperatorMetrics operator, PerformanceModel defaultModel) {
+        if (request.throughputCalibrations == null || !operator.cacheSensitive) {
+            return defaultModel;
+        }
+        ThroughputCalibration calibration = request.throughputCalibrations.get(operator.operatorId);
+        return new CalibratedLatencyModel(request.policy, calibration);
+    }
+
     private static final class Frontier {
         private final EvaluationRequest request;
         private final OperatorMetrics operator;
         private final MemoryParallelismCurve curve;
+        private final List<ServiceTimeObservation> serviceTimes;
+        private final List<AnalyticalCostProfile> analyticalProfiles;
 
         private Frontier(
                 EvaluationRequest request, OperatorMetrics operator, PerformanceModel model) {
             this.request = request;
             this.operator = operator;
+            this.serviceTimes =
+                    operator.cacheSensitive && request.serviceTimeObservations != null
+                            ? request.serviceTimeObservations.getOrDefault(operator.operatorId, List.of())
+                            : null;
+            this.analyticalProfiles =
+                    operator.cacheSensitive && request.analyticalCostProfiles != null
+                            ? request.analyticalCostProfiles.getOrDefault(operator.operatorId, List.of())
+                            : null;
             this.curve =
-                    operator.cacheSensitive ? new MemoryParallelismCurve(operator, model) : null;
+                    operator.cacheSensitive && serviceTimes == null && analyticalProfiles == null
+                            ? new MemoryParallelismCurve(operator, model)
+                            : null;
+        }
+
+        private boolean modelsCost() {
+            return curve != null || serviceTimes != null || analyticalProfiles != null;
         }
 
         private OperatorDecision atOrAbove(int startingParallelism) {
@@ -595,6 +706,19 @@ public final class A4sPolicy implements ScalingPolicy {
                         return candidate;
                     }
                 }
+            } else if (serviceTimes != null || analyticalProfiles != null) {
+                var observedParallelisms =
+                        serviceTimes != null
+                                ? serviceTimes.stream().mapToInt(sample -> sample.allocation.parallelism)
+                                : analyticalProfiles.stream().mapToInt(sample -> sample.allocation.parallelism);
+                return observedParallelisms
+                        .filter(p -> p >= start && p <= operator.maxParallelism)
+                        .distinct()
+                        .sorted()
+                        .mapToObj(this::candidate)
+                        .filter(Objects::nonNull)
+                        .findFirst()
+                        .orElse(null);
             } else {
                 for (int parallelism = start;
                         parallelism <= operator.maxParallelism;
@@ -611,6 +735,12 @@ public final class A4sPolicy implements ScalingPolicy {
         private OperatorDecision candidate(int parallelism) {
             if (Thread.currentThread().isInterrupted()) {
                 throw new CancellationException("A4S evaluation interrupted");
+            }
+            if (serviceTimes != null) {
+                return measuredCandidate(parallelism);
+            }
+            if (analyticalProfiles != null) {
+                return analyticalCandidate(parallelism);
             }
             var current = operator.current;
             Long minimum = null;
@@ -649,6 +779,12 @@ public final class A4sPolicy implements ScalingPolicy {
                         if (managed == 0 || provisionedCache < cache) {
                             return null;
                         }
+                        if (request.policy.managedMemoryOverrideBytes == null
+                                && (parallelism >= current.parallelism || request.throughputCalibrations != null)
+                                && (current.managedMemoryPerTaskBytes == null
+                                        || managed <= current.managedMemoryPerTaskBytes)) {
+                            return retainAppliedCache(parallelism, minimum);
+                        }
                         cache = provisionedCache;
                     }
                 }
@@ -671,6 +807,123 @@ public final class A4sPolicy implements ScalingPolicy {
             }
             return new OperatorDecision(
                     target, target.totalCacheBytes(), minimum, throughput, null);
+        }
+
+        private OperatorDecision measuredCandidate(int parallelism) {
+            var conversion = request.policy.cacheMemoryConversion;
+            var worstCostByManagedBytes = new TreeMap<Long, Double>();
+            for (var sample : serviceTimes) {
+                if (!matchesProfile(sample.allocation, parallelism)) {
+                    continue;
+                }
+                // Match the exact applied allocation and use the slowest comparable window.
+                worstCostByManagedBytes.merge(
+                        sample.allocation.managedMemoryPerTaskBytes,
+                        sample.taskSecondsPerRecord(), Math::max);
+            }
+            for (var entry : worstCostByManagedBytes.entrySet()) {
+                double rate = parallelism / entry.getValue();
+                if (rate >= operator.targetRecordsPerSecond) {
+                    long managed = entry.getKey();
+                    var target = new OperatorConfiguration(
+                            parallelism, conversion.cacheBytesForManaged(managed), managed,
+                            operator.current.cpuCoresPerTask);
+                    return new OperatorDecision(
+                            target, target.totalCacheBytes(), target.totalCacheBytes(), rate, null);
+                }
+            }
+            return null;
+        }
+
+        private boolean matchesProfile(OperatorConfiguration allocation, int parallelism) {
+            long managed = allocation.managedMemoryPerTaskBytes;
+            long cache = allocation.cachePerTaskBytes;
+            var override = request.policy.managedMemoryOverrideBytes;
+            return allocation.parallelism == parallelism
+                    && Objects.equals(allocation.cpuCoresPerTask, operator.current.cpuCoresPerTask)
+                    && (override == null || managed == override)
+                    && cache >= request.constraints.minCachePerTaskBytes
+                    && cache <= request.constraints.maxCachePerTaskBytes
+                    && cache == request.policy.cacheMemoryConversion.cacheBytesForManaged(managed);
+        }
+
+        private OperatorDecision analyticalCandidate(int parallelism) {
+            var bounds = new TreeMap<Long, OperatorDecision>();
+            for (var profile : analyticalProfiles) {
+                var target = profile.allocation;
+                if (!matchesProfile(target, parallelism)) {
+                    continue;
+                }
+                var estimate = AnalyticalThroughputModel.estimate(profile);
+                var decision = new OperatorDecision(
+                        target, target.totalCacheBytes(), target.totalCacheBytes(),
+                        estimate.recordsPerSecond, null, estimate.limitingResource);
+                // Multiple demand scenarios at one allocation supply a conservative bound.
+                bounds.merge(target.managedMemoryPerTaskBytes, decision,
+                        (a, b) -> a.predictedRecordsPerSecond <= b.predictedRecordsPerSecond ? a : b);
+            }
+            return bounds.values().stream()
+                    .filter(decision -> decision.predictedRecordsPerSecond >= operator.targetRecordsPerSecond)
+                    .findFirst()
+                    .orElse(null);
+        }
+
+        private OperatorDecision retainAppliedCache(int parallelism, long minimum) {
+            var current = operator.current;
+            var telemetry = operator.telemetry;
+            if (current.managedMemoryPerTaskBytes == null
+                    || current.managedMemoryPerTaskBytes <= 0
+                    || current.cachePerTaskBytes == null
+                    || current.cachePerTaskBytes <= 0
+                    || current.cachePerTaskBytes > Long.MAX_VALUE / parallelism
+                    || telemetry == null
+                    || (request.throughputCalibrations == null
+                            && (telemetry.processingCapacityRecordsPerSecond == null
+                                    || telemetry.processingCapacityRecordsPerSecond <= 0))
+                    || telemetry.observedBlockCacheCapacityBytes == null) {
+                return null;
+            }
+
+            long observedBytes = telemetry.observedBlockCacheCapacityBytes;
+            if (observedBytes <= 0 || observedBytes % current.parallelism != 0) {
+                return null;
+            }
+            long observedPerTask = observedBytes / current.parallelism;
+            if (Math.abs(observedPerTask - current.cachePerTaskBytes) > 1
+                    || request.policy.cacheMemoryConversion.cacheBytesForManaged(
+                                    current.managedMemoryPerTaskBytes)
+                            != current.cachePerTaskBytes) {
+                return null;
+            }
+
+            // Estimate the rate at the observed per-task cache and assume comparable work per
+            // task after repartitioning. Placement budgets charge the new aggregate allocation.
+            var observed =
+                    new OperatorConfiguration(
+                            current.parallelism,
+                            observedPerTask,
+                            current.managedMemoryPerTaskBytes,
+                            current.cpuCoresPerTask);
+            var predicted = curve.predict(observed);
+            if (predicted.isEmpty()) {
+                return null;
+            }
+            double referenceRate = predicted.getAsDouble();
+            if (request.throughputCalibrations == null) {
+                referenceRate = Math.min(referenceRate, telemetry.processingCapacityRecordsPerSecond);
+            }
+            double rate = referenceRate * (parallelism / (double) current.parallelism);
+            if (!Double.isFinite(rate) || rate < operator.targetRecordsPerSecond) {
+                return null;
+            }
+
+            var target =
+                    new OperatorConfiguration(
+                            parallelism,
+                            current.cachePerTaskBytes,
+                            current.managedMemoryPerTaskBytes,
+                            current.cpuCoresPerTask);
+            return new OperatorDecision(target, target.totalCacheBytes(), minimum, rate, null);
         }
     }
 

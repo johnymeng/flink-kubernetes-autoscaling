@@ -22,6 +22,8 @@ import org.apache.flink.api.common.JobID;
 import org.apache.flink.api.common.JobStatus;
 import org.apache.flink.autoscaler.a4s.A4S;
 import org.apache.flink.autoscaler.a4s.Flink118A4sAdapter;
+import org.apache.flink.autoscaler.a4s.FlinkThroughputWindows;
+import org.apache.flink.autoscaler.a4s.FlinkWritePressureObserver;
 import org.apache.flink.autoscaler.config.AutoScalerOptions;
 import org.apache.flink.autoscaler.event.AutoScalerEventHandler;
 import org.apache.flink.autoscaler.metrics.EvaluatedMetrics;
@@ -40,6 +42,7 @@ import org.apache.flink.autoscaler.utils.justin.JustinResourceRequirementsBody;
 import org.apache.flink.autoscaler.utils.justin.JustinResourceRequirementsHeaders;
 import org.apache.flink.autoscaler.utils.justin.JustinVertexResourceRequirements;
 import org.apache.flink.autoscaler.utils.justin.ResourceProfileParser;
+import org.apache.flink.client.program.rest.RestClusterClient;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.configuration.MemorySize;
 import org.apache.flink.configuration.TaskManagerOptions;
@@ -74,6 +77,7 @@ import java.util.SortedMap;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
@@ -106,6 +110,9 @@ import static org.apache.flink.autoscaler.metrics.ScalingMetric.TRUE_PROCESSING_
 
 /** Class responsible for executing scaling decisions. */
 public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
+
+    private final FlinkWritePressureObserver writePressureObserver = new FlinkWritePressureObserver();
+    private final Map<KEY, FlinkThroughputWindows> throughputWindows = new ConcurrentHashMap<>();
 
     public static final String GC_PRESSURE_MESSAGE =
             "GC Pressure %s is above the allowed limit for scaling operations. Please adjust the available memory manually.";
@@ -330,6 +337,13 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
                                 conf,
                                 statefulRescaleAvailable,
                                 runtime.getTaskPlacements());
+                if (conf.get(AutoScalerOptions.A4S_THROUGHPUT_CALIBRATION_ENABLED)) {
+                    var windows = throughputWindows.getOrDefault(
+                            context.getJobKey(), new FlinkThroughputWindows());
+                    request = windows.attach(request, profiles, runtime.getTaskAttempts(),
+                            conf.get(AutoScalerOptions.A4S_THROUGHPUT_CALIBRATION_WINDOW),
+                            conf.get(AutoScalerOptions.A4S_THROUGHPUT_CALIBRATION_WEIGHT));
+                }
                 try {
                     plan = a4s.evaluate(conf, request);
                 } finally {
@@ -339,6 +353,7 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
                         LOG.warn("A4S snapshot recording failed", e);
                     }
                 }
+                writePressureObserver.observe(context, request, plan);
                 if (plan.action != ScalingPlan.Action.RESCALE) {
                     LOG.info(
                             "A4S held job {} with outcome {} ({})",
@@ -519,6 +534,76 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
     static class RuntimeObservation {
         String generation;
         Map<JobVertexID, Map<String, String>> taskPlacements;
+        Map<JobVertexID, Map<Integer, String>> taskAttempts;
+
+        RuntimeObservation(String generation, Map<JobVertexID, Map<String, String>> taskPlacements) {
+            this(generation, taskPlacements, Map.of());
+        }
+
+        RuntimeObservation(
+                String generation,
+                Map<JobVertexID, Map<String, String>> taskPlacements,
+                Map<JobVertexID, Map<Integer, String>> taskAttempts) {
+            this.generation = generation;
+            this.taskPlacements = taskPlacements;
+            this.taskAttempts = taskAttempts;
+        }
+    }
+
+    Map<JobVertexID, Map<Integer, FlinkThroughputWindows.TaskCounter>> readThroughputCounters(
+            Context context, Set<JobVertexID> vertices) throws InterruptedException {
+        var requests = new HashMap<JobVertexID, CompletableFuture<JobVertexDetailsInfo>>();
+        try (var client = context.getRestClusterClient()) {
+            for (var vertex : vertices) {
+                requests.put(vertex, queryVertexDetails(client, context.getJobID(), vertex));
+            }
+            CompletableFuture.allOf(requests.values().toArray(new CompletableFuture<?>[0]))
+                    .get(context.getConfiguration().get(FLINK_CLIENT_TIMEOUT).toMillis(), TimeUnit.MILLISECONDS);
+            var replies = new HashMap<JobVertexID, JobVertexDetailsInfo>();
+            requests.forEach((vertex, future) -> replies.put(vertex, future.join()));
+            return FlinkThroughputWindows.counters(replies);
+        } catch (InterruptedException e) {
+            throw e;
+        } catch (Exception e) {
+            LOG.debug("A4S throughput counters unavailable for job {}", context.getJobID(), e);
+            return Map.of();
+        }
+    }
+
+    void observeThroughput(
+            Context context,
+            long sampledAtMillis,
+            Map<JobVertexID, Map<Integer, FlinkThroughputWindows.TaskCounter>> counters,
+            JobTopology topology,
+            Map<JobVertexID, JustinVertexResourceRequirements> before,
+            Map<JobVertexID, JustinVertexResourceRequirements> after,
+            Map<JobVertexID, Long> backlogs) {
+        var configuration = context.getConfiguration();
+        var window = configuration.get(AutoScalerOptions.A4S_THROUGHPUT_CALIBRATION_WINDOW);
+        var weight = configuration.get(AutoScalerOptions.A4S_THROUGHPUT_CALIBRATION_WEIGHT);
+        if (window.toMillis() <= 0 || !Double.isFinite(weight) || weight < 0 || weight > 1) {
+            throw new IllegalArgumentException("Invalid A4S throughput calibration window or weight");
+        }
+        var profiles = sameRequirements(before, after) ? appliedProfiles(after, topology) : null;
+        if (profiles == null || counters.isEmpty()) {
+            clearThroughputWindows(context.getJobKey());
+            return;
+        }
+        throughputWindows.computeIfAbsent(context.getJobKey(), id -> new FlinkThroughputWindows())
+                .observe(context.getJobID().toString(), sampledAtMillis, counters, profiles, backlogs, window);
+    }
+
+    void clearThroughputWindows(KEY jobKey) {
+        throughputWindows.remove(jobKey);
+    }
+
+    private static CompletableFuture<JobVertexDetailsInfo> queryVertexDetails(
+            RestClusterClient<?> client, JobID job, JobVertexID vertex) throws IOException {
+        var headers = JobVertexDetailsHeaders.getInstance();
+        var parameters = headers.getUnresolvedMessageParameters();
+        parameters.jobPathParameter.resolve(job);
+        parameters.jobVertexIdPathParameter.resolve(vertex);
+        return client.sendRequest(headers, parameters, EmptyRequestBody.getInstance());
     }
 
     @VisibleForTesting
@@ -543,7 +628,6 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
             }
             var identity = new TreeMap<String, String>();
             var pending = new HashMap<JobVertexID, CompletableFuture<JobVertexDetailsInfo>>();
-            var headers = JobVertexDetailsHeaders.getInstance();
             for (var vertex : job.getJobVertexInfos()) {
                 var id = vertex.getJobVertexID();
                 var live = topology.get(id);
@@ -564,19 +648,14 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
                                 + "/"
                                 + vertex.getStartTime());
                 if (!live.isFinished()) {
-                    var parameters = headers.getUnresolvedMessageParameters();
-                    parameters.jobPathParameter.resolve(context.getJobID());
-                    parameters.jobVertexIdPathParameter.resolve(id);
-                    pending.put(
-                            id,
-                            client.sendRequest(
-                                    headers, parameters, EmptyRequestBody.getInstance()));
+                    pending.put(id, queryVertexDetails(client, context.getJobID(), id));
                 }
             }
             CompletableFuture.allOf(pending.values().toArray(new CompletableFuture<?>[0]))
                     .get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
             long windowStart = evaluated.getWindowStart().toEpochMilli();
             var placements = new HashMap<JobVertexID, Map<String, String>>();
+            var taskAttempts = new HashMap<JobVertexID, Map<Integer, String>>();
             for (var entry : pending.entrySet()) {
                 var id = entry.getKey();
                 int parallelism = topology.get(id).getParallelism();
@@ -596,11 +675,7 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
                             || !task.getOtherConcurrentAttempts().isEmpty()
                             || attempts.putIfAbsent(
                                             index,
-                                            task.getAttempt()
-                                                    + "/"
-                                                    + task.getStartTime()
-                                                    + "/"
-                                                    + task.getTaskmanagerId())
+                                            FlinkThroughputWindows.attemptIdentity(task))
                                     != null) {
                         return null;
                     }
@@ -612,6 +687,7 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
                 identity.computeIfPresent(
                         id.toHexString(), (key, vertex) -> vertex + "/" + attempts);
                 placements.put(id, Map.copyOf(taskPlacement));
+                taskAttempts.put(id, Map.copyOf(attempts));
             }
             String key =
                     job.getJobId()
@@ -623,7 +699,8 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
                             + identity;
             return new RuntimeObservation(
                     UUID.nameUUIDFromBytes(key.getBytes(StandardCharsets.UTF_8)).toString(),
-                    Map.copyOf(placements));
+                    Map.copyOf(placements),
+                    Map.copyOf(taskAttempts));
         }
     }
 

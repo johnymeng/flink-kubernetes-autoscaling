@@ -461,6 +461,29 @@ public class AutoScalerOptions {
                     .withDescription(
                             "Bind A4S requests to the execution token of the patched Flink runtime.");
 
+    public static final ConfigOption<Boolean> A4S_THROUGHPUT_CALIBRATION_ENABLED =
+            autoScalerConfig("a4s.throughput-calibration.enabled")
+                    .booleanType()
+                    .defaultValue(false)
+                    .withDescription(
+                            "Use backlogged same-attempt Flink input counters for standalone A4S.");
+
+    public static final ConfigOption<Duration> A4S_THROUGHPUT_CALIBRATION_WINDOW =
+            autoScalerConfig("a4s.throughput-calibration.window")
+                    .durationType()
+                    .defaultValue(Duration.ofSeconds(20))
+                    .withDescription(
+                            "Minimum duration of each same-attempt throughput window. "
+                                    + "Calibration can pool up to three consecutive windows.");
+
+    public static final ConfigOption<Double> A4S_THROUGHPUT_CALIBRATION_WEIGHT =
+            autoScalerConfig("a4s.throughput-calibration.observation-weight")
+                    .doubleType()
+                    .defaultValue(0.75)
+                    .withDescription(
+                            "Weight of pooled local throughput. The fixed-latency estimate "
+                                    + "is bounded by the observed local rates before blending.");
+
     public static final ConfigOption<Duration> A4S_RUNNER_TIMEOUT =
             autoScalerConfig("a4s.runner.timeout")
                     .durationType()

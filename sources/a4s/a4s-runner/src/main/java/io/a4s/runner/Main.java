@@ -147,6 +147,10 @@ public final class Main {
         if (mode == request.policy.mode) {
             return request;
         }
+        if (request.serviceTimeObservations != null || request.analyticalCostProfiles != null
+                || request.throughputCalibrations != null) {
+            throw new IllegalArgumentException("Explicit cost inputs require the recorded CACHE mode");
+        }
         // A replay override changes only the model's output resource. Constraints and
         // capabilities still come from the captured request and can reject that change.
         var options =

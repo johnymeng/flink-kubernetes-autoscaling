@@ -323,9 +323,22 @@ public class RocksDBNativeMetricOptions implements Serializable {
                                     + "These histograms use fixed-size buckets and are fetched from RocksDB "
                                     + "when requested by the JobManager.");
 
+    public static final ConfigOption<Boolean> MONITOR_WRITE_PRESSURE =
+            ConfigOptions.key("state.backend.rocksdb.metrics.a4s-write-pressure")
+                    .booleanType()
+                    .defaultValue(false)
+                    .withDescription("Monitor timestamped L0 files and writer pressure per column family.");
+
+    private boolean writePressureEnabled;
+
+    public boolean isWritePressureEnabled() {
+        return writePressureEnabled;
+    }
+
     /** Creates a {@link RocksDBNativeMetricOptions} based on an external configuration. */
     public static RocksDBNativeMetricOptions fromConfig(ReadableConfig config) {
         RocksDBNativeMetricOptions options = new RocksDBNativeMetricOptions();
+        options.writePressureEnabled = config.get(MONITOR_WRITE_PRESSURE);
         configurePropertyMetrics(options, config);
         configureStatisticsMetrics(options, config);
         configureStackDistanceHistogram(options, config);

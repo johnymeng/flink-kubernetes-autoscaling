@@ -42,7 +42,12 @@ public final class FixedLatencyModel implements PerformanceModel {
     @Override
     public OptionalLong minimumCacheBytes(
             OperatorMetrics current, int parallelism, List<CachePoint> measuredCurve) {
-        double maximumMissRate = maximumMissRate(parallelism, current.targetRecordsPerSecond);
+        return minimumCacheBytes(parallelism, current.targetRecordsPerSecond, measuredCurve);
+    }
+
+    OptionalLong minimumCacheBytes(
+            int parallelism, double targetRecordsPerSecond, List<CachePoint> measuredCurve) {
+        double maximumMissRate = maximumMissRate(parallelism, targetRecordsPerSecond);
         return maximumMissRate < 0
                 ? OptionalLong.empty()
                 : MissRateCurves.supportedCapacity(measuredCurve, maximumMissRate);

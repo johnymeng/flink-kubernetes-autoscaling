@@ -27,20 +27,33 @@ public final class OperatorDecision {
     public final Long modeledMinimumTotalCacheBytes;
     public final Double predictedRecordsPerSecond;
     public final Double predictionUncertainty;
+    public final String limitingResource;
 
-    @ConstructorProperties({
-        "target",
-        "targetTotalCacheBytes",
-        "modeledMinimumTotalCacheBytes",
-        "predictedRecordsPerSecond",
-        "predictionUncertainty"
-    })
     public OperatorDecision(
             OperatorConfiguration target,
             Long targetTotalCacheBytes,
             Long modeledMinimumTotalCacheBytes,
             Double predictedRecordsPerSecond,
             Double predictionUncertainty) {
+        this(target, targetTotalCacheBytes, modeledMinimumTotalCacheBytes,
+                predictedRecordsPerSecond, predictionUncertainty, null);
+    }
+
+    @ConstructorProperties({
+        "target",
+        "targetTotalCacheBytes",
+        "modeledMinimumTotalCacheBytes",
+        "predictedRecordsPerSecond",
+        "predictionUncertainty",
+        "limitingResource"
+    })
+    public OperatorDecision(
+            OperatorConfiguration target,
+            Long targetTotalCacheBytes,
+            Long modeledMinimumTotalCacheBytes,
+            Double predictedRecordsPerSecond,
+            Double predictionUncertainty,
+            String limitingResource) {
         Objects.requireNonNull(target, "target");
         Checks.require(
                 Objects.equals(targetTotalCacheBytes, target.totalCacheBytes()),
@@ -53,5 +66,6 @@ public final class OperatorDecision {
         this.modeledMinimumTotalCacheBytes = modeledMinimumTotalCacheBytes;
         this.predictedRecordsPerSecond = predictedRecordsPerSecond;
         this.predictionUncertainty = predictionUncertainty;
+        this.limitingResource = limitingResource;
     }
 }
