@@ -189,6 +189,14 @@ public class DefaultValidator implements FlinkResourceValidator {
             return Optional.empty();
         }
         Configuration conf = Configuration.fromMap(confMap);
+        if (AutoScalerOptions.usesStandaloneA4s(conf)
+                && conf.get(AutoScalerOptions.CHECKPOINT_RESCALE_ENABLED)
+                && conf.get(AutoScalerOptions.A4S_CONDITIONAL_JUSTIN_ENABLED)) {
+            return Optional.of(
+                    "The operator checkpoint gate and conditional Justin writes cannot both own a resize. "
+                            + "Unset job.autoscaler.a4s.conditional-justin.enabled to use the operator gate, "
+                            + "or unset job.autoscaler.checkpoint-rescale.enabled to use JobManager checkpoints.");
+        }
         for (String key : FORBIDDEN_CONF_KEYS) {
             if (conf.containsKey(key)) {
                 return Optional.of("Forbidden Flink config key: " + key);

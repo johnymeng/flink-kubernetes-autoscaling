@@ -44,6 +44,7 @@ import java.util.function.Function;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -97,6 +98,23 @@ public class FlinkResourceContextTest {
         var effective = getContext(deployment).getJobAutoScalerContext().getConfiguration();
         assertEquals(engine, effective.get(AutoScalerOptions.A4S_ENGINE));
         assertEquals(enabled, effective.get(AutoScalerOptions.A4S_CONDITIONAL_JUSTIN_ENABLED));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"CORE_EMBEDDED", "CORE_REMOTE"})
+    void explicitCheckpointGateOwnsStandaloneWrites(AutoScalerOptions.A4sEngine engine) {
+        var deployment = TestUtils.buildApplicationCluster();
+        deployment.getSpec().setMode(KubernetesDeploymentMode.NATIVE);
+        var config = deployment.getSpec().getFlinkConfiguration();
+        config.put(AutoScalerOptions.JUSTIN_ENABLED.key(), "true");
+        config.put(AutoScalerOptions.A4S_ENABLED.key(), "true");
+        config.put(AutoScalerOptions.A4S_ENGINE.key(), engine.name());
+        config.put(AutoScalerOptions.CHECKPOINT_RESCALE_ENABLED.key(), "true");
+        config.put(AutoScalerOptions.CHECKPOINT_RESCALE_PRODUCER_PAUSE_ENABLED.key(), "true");
+
+        var effective = getContext(deployment).getJobAutoScalerContext().getConfiguration();
+        assertTrue(effective.get(AutoScalerOptions.CHECKPOINT_RESCALE_ENABLED));
+        assertFalse(effective.get(AutoScalerOptions.A4S_CONDITIONAL_JUSTIN_ENABLED));
     }
 
     @Test

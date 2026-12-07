@@ -80,6 +80,20 @@ public class DefaultValidatorTest {
             new DefaultValidator(new FlinkConfigManager(new Configuration()));
 
     @Test
+    public void rejectsCompetingStandaloneResizeWriters() {
+        testError(
+                deployment -> {
+                    var config = deployment.getSpec().getFlinkConfiguration();
+                    config.put("job.autoscaler.justin.enabled", "true");
+                    config.put("job.autoscaler.a4s.enabled", "true");
+                    config.put("job.autoscaler.a4s.engine", "CORE_REMOTE");
+                    config.put("job.autoscaler.checkpoint-rescale.enabled", "true");
+                    config.put("job.autoscaler.a4s.conditional-justin.enabled", "true");
+                },
+                "The operator checkpoint gate and conditional Justin writes cannot both own a resize.");
+    }
+
+    @Test
     public void testValidationWithoutDefaultConfig() {
         testSuccess(dep -> {});
 

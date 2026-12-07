@@ -18,6 +18,8 @@ runtime:
     - JustinSlotAssignerTest
     - SlotSharingSlotAllocatorTest
     - AdaptiveSchedulerTest#testHasEnoughResources*+testJustinReportsAppliedSlotProfileForInitiallyUnknownGroup
+    - CheckpointCoordinatorTest#freshRescale*+periodicTicksShareFreshCheckpointAndRetryAfterFailure+startingPeriodicSchedulerRetainsPendingFreshTrigger+rescaleWaiterSurvivesFailedCheckpointUntilDurableSuccess
+    - ExecutingTest#failedFreshCheckpointAllowsOneResizeAfterTheNextSuccessfulCheckpoint+pendingRescaleWaitsForCompletionOnceAndRechecksLatestTarget
     - NativeRescaleSlotReuseTest
   flink-state-backends/flink-statebackend-rocksdb:
     - RocksDBNativeMetricMonitorTest
@@ -28,6 +30,8 @@ runtime:
     - RocksIncrementalCheckpointRescalingTest
 operator:
   flink-autoscaler:
+    - JobAutoScalerImplTest
+    - ScalingTrackingTest
     - A4STest
     - ScalingMetricEvaluatorTest
     - ScalingExecutorTest
@@ -35,6 +39,11 @@ operator:
     - MemoryParallelismCurveTest
     - CollectedMissRateCurvesTest
   flink-kubernetes-operator:
+    - FlinkResourceContextTest
+    - DefaultValidatorTest#rejectsCompetingStandaloneResizeWriters
+    - CheckpointRescaleManagerTest
+    - CheckpointCompletionEventsTest
+    - FlinkConfigBuilderTest#checkpointDefaultFollowsTheActiveNativeAutoscaler
     - KubernetesAutoScalerStateStoreTest
     - NativeMemoryScalingTest
     - NativeFlinkServiceTest

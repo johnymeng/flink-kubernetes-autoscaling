@@ -97,22 +97,33 @@ fi
 
 "$javac" --release 11 -cp "$classpath" -d "$trial" "${sources[@]}"
 
-A4S_BIND=127.0.0.1 A4S_PORT=0 "$java" -jar "$runner" > "$trial/runner.log" 2>&1 &
-runner_pid=$!
-owned_pids+=("$runner_pid")
+runner_url=""
+case "${A4S_SMOKE_ENGINE:-CORE_REMOTE}" in
+    CORE_REMOTE)
+        A4S_BIND=127.0.0.1 A4S_PORT=0 "$java" -jar "$runner" > "$trial/runner.log" 2>&1 &
+        runner_pid=$!
+        owned_pids+=("$runner_pid")
 
-for _ in $(seq 1 100); do
-    port=$(sed -n 's/^{"event":"runner_started","port":\([0-9]*\)}$/\1/p' "$trial/runner.log")
-    if [[ -n "$port" ]]; then
-        break
-    fi
-    kill -0 "$runner_pid"
-    sleep 0.1
-done
-if [[ -z "$port" ]]; then
-    echo "The local A4S runner did not report a port. See $trial/runner.log." >&2
-    exit 1
-fi
+        for _ in $(seq 1 100); do
+            port=$(sed -n 's/^{"event":"runner_started","port":\([0-9]*\)}$/\1/p' "$trial/runner.log")
+            if [[ -n "$port" ]]; then
+                break
+            fi
+            kill -0 "$runner_pid"
+            sleep 0.1
+        done
+        if [[ -z "$port" ]]; then
+            echo "The local A4S runner did not report a port. See $trial/runner.log." >&2
+            exit 1
+        fi
+        runner_url="http://127.0.0.1:$port"
+        ;;
+    CORE_EMBEDDED) ;;
+    *)
+        echo "A4S_SMOKE_ENGINE must be CORE_EMBEDDED or CORE_REMOTE" >&2
+        exit 2
+        ;;
+esac
 
 A4S_SNAPSHOT_DIR="$trial" timeout -k 5s 120s "$java" \
     --add-opens java.base/java.lang=ALL-UNNAMED \
@@ -121,9 +132,9 @@ A4S_SNAPSHOT_DIR="$trial" timeout -k 5s 120s "$java" \
     --add-opens java.base/java.net=ALL-UNNAMED \
     --add-opens java.base/sun.nio.ch=ALL-UNNAMED \
     --add-opens java.base/java.nio=ALL-UNNAMED \
-    -cp "$trial:$classpath" "$driver" "http://127.0.0.1:$port" "$trial" "${broker_args[@]}" \
+    -cp "$trial:$classpath" "$driver" "$runner_url" "$trial" "${broker_args[@]}" \
     2>&1 | tee "$trial/rescale.log"
 
 "$java" -jar "$runner" replay --verify \
     --input "$trial/local-adaptive.jsonl" --output "$trial/replay.jsonl"
-echo "Replayed and verified the recorded remote recommendation."
+echo "Replayed and verified the recorded standalone recommendation."

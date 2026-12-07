@@ -18,6 +18,7 @@
 
 package org.apache.flink.runtime.rest.handler.job.justin;
 
+import org.apache.flink.a4s.core.RunningRescaleExecution;
 import org.apache.flink.api.common.JobID;
 import org.apache.flink.api.common.time.Time;
 import org.apache.flink.runtime.clusterframework.types.ResourceProfile;
@@ -53,17 +54,29 @@ class JustinResourceRequirementsHandlerTest {
 
     @ParameterizedTest
     @CsvSource({
-        "false,false,false",
-        "false,false,true",
-        "false,true,false",
-        "false,true,true",
-        "true,false,false",
-        "true,false,true",
-        "true,true,false",
-        "true,true,true"
+        "false,false,false,false",
+        "false,false,false,true",
+        "false,false,true,false",
+        "false,false,true,true",
+        "false,true,false,false",
+        "false,true,false,true",
+        "false,true,true,false",
+        "false,true,true,true",
+        "true,false,false,false",
+        "true,false,false,true",
+        "true,false,true,false",
+        "true,false,true,true",
+        "true,true,false,false",
+        "true,true,false,true",
+        "true,true,true,false",
+        "true,true,true,true"
     })
     void resourceMetadataIsIndependentlyOptIn(
-            boolean includeApplied, boolean includeToken, boolean includeDefault) throws Exception {
+            boolean includeApplied,
+            boolean includeToken,
+            boolean includeDefault,
+            boolean includeRunning)
+            throws Exception {
         final JobID jobId = new JobID();
         final JobVertexID vertexId = new JobVertexID();
         final ResourceProfile requested =
@@ -80,7 +93,11 @@ class JustinResourceRequirementsHandlerTest {
                                         applied,
                                         true)),
                         "execution-token",
-                        includeDefault);
+                        includeDefault,
+                        new RunningRescaleExecution(
+                                "epoch",
+                                123L,
+                                Collections.singletonMap(vertexId.toHexString(), 1)));
         final RestfulGateway gateway =
                 new TestingRestfulGateway() {
                     @Override
@@ -107,6 +124,9 @@ class JustinResourceRequirementsHandlerTest {
                         Time.seconds(5),
                         Collections.emptyMap());
         final Map<String, List<String>> query = new HashMap<>();
+        if (includeRunning) {
+            query.put("include-running-execution", Collections.singletonList("true"));
+        }
         if (includeApplied) {
             query.put("include-applied-profile", Collections.singletonList("true"));
         }
@@ -143,6 +163,10 @@ class JustinResourceRequirementsHandlerTest {
                         .get();
         assertThat(decoded.getExecutionToken())
                 .isEqualTo(includeToken ? Optional.of("execution-token") : Optional.empty());
+        assertThat(root.has("runningExecution")).isEqualTo(includeRunning);
+        if (includeRunning) {
+            assertThat(root.at("/runningExecution/id").asText()).isEqualTo("epoch");
+        }
         assertThat(vertex.has("defaultSlot")).isEqualTo(includeDefault);
         assertThat(decoded.getResourceProfile(vertexId))
                 .isEqualTo(includeDefault ? ResourceProfile.UNKNOWN : requested);

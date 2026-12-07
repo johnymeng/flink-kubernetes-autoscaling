@@ -15,16 +15,7 @@
  * limitations under the License.
  */
 
-import java.net.URI;
-import java.nio.file.Path;
-import java.time.Duration;
-import java.time.Instant;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.concurrent.ConcurrentLinkedQueue;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
+import org.apache.flink.a4s.core.CheckpointRescaleOptions;
 import org.apache.flink.a4s.core.MissRateCurve;
 import org.apache.flink.api.common.JobID;
 import org.apache.flink.api.common.JobStatus;
@@ -67,6 +58,8 @@ import org.apache.flink.runtime.rest.messages.job.justin.JustinResourceRequireme
 import org.apache.flink.runtime.rest.messages.job.justin.JustinResourceRequirementsUpdateHeaders;
 import org.apache.flink.runtime.state.FunctionInitializationContext;
 import org.apache.flink.runtime.state.FunctionSnapshotContext;
+import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.databind.JsonNode;
+import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.flink.streaming.api.checkpoint.CheckpointedFunction;
 import org.apache.flink.streaming.api.datastream.DataStream;
 import org.apache.flink.streaming.api.datastream.SingleOutputStreamOperator;
@@ -75,6 +68,20 @@ import org.apache.flink.streaming.api.functions.KeyedProcessFunction;
 import org.apache.flink.streaming.api.functions.sink.SinkFunction;
 import org.apache.flink.streaming.api.functions.source.RichParallelSourceFunction;
 import org.apache.flink.util.Collector;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public final class LocalAdaptiveA4sSmoke {
     interface Workload {
@@ -206,6 +213,11 @@ public final class LocalAdaptiveA4sSmoke {
         conf.set(RestOptions.BIND_ADDRESS, "127.0.0.1");
         conf.set(RestOptions.BIND_PORT, "0");
         conf.set(JobManagerOptions.SCHEDULER, JobManagerOptions.SchedulerType.Adaptive);
+        conf.set(CheckpointRescaleOptions.DEFAULT_TO_FRESH, true);
+        var engine =
+                AutoScalerOptions.A4sEngine.valueOf(
+                        System.getenv().getOrDefault("A4S_SMOKE_ENGINE", "CORE_REMOTE"));
+        check(engine != AutoScalerOptions.A4sEngine.LEGACY, "Expected a standalone engine");
         conf.set(JobManagerOptions.RESOURCE_WAIT_TIMEOUT, Duration.ofSeconds(2));
         conf.set(JobManagerOptions.RESOURCE_STABILIZATION_TIMEOUT, Duration.ofMillis(200));
         conf.set(TaskManagerOptions.CPU_CORES, 2.0);
@@ -233,7 +245,7 @@ public final class LocalAdaptiveA4sSmoke {
                         StreamExecutionEnvironment.getExecutionEnvironment()
                                 .setParallelism(1)
                                 .setMaxParallelism(8);
-                env.enableCheckpointing(250);
+                env.enableCheckpointing(2000);
                 env.getCheckpointConfig()
                         .setCheckpointStorage(evidence.resolve("checkpoints").toUri());
                 env.setStateBackend(new EmbeddedRocksDBStateBackend(true));
@@ -265,8 +277,7 @@ public final class LocalAdaptiveA4sSmoke {
 
                 var plannerConfig = new Configuration();
                 plannerConfig.set(AutoScalerOptions.A4S_ENABLED, true);
-                plannerConfig.set(
-                        AutoScalerOptions.A4S_ENGINE, AutoScalerOptions.A4sEngine.CORE_REMOTE);
+                plannerConfig.set(AutoScalerOptions.A4S_ENGINE, engine);
                 plannerConfig.set(AutoScalerOptions.JUSTIN_ENABLED, true);
                 plannerConfig.set(AutoScalerOptions.MEMORY_TUNING_ENABLED, false);
                 plannerConfig.set(AutoScalerOptions.VERTEX_MIN_PARALLELISM, 1);
@@ -280,7 +291,9 @@ public final class LocalAdaptiveA4sSmoke {
                         AutoScalerOptions.A4S_MANAGED_MEMORY_OVERRIDE_MB,
                         Math.toIntExact(
                                 statefulProfile.getManagedMemory().getBytes() / (1024L * 1024L)));
-                plannerConfig.set(AutoScalerOptions.A4S_RUNNER_URL, runnerUrl);
+                if (engine == AutoScalerOptions.A4sEngine.CORE_REMOTE) {
+                    plannerConfig.set(AutoScalerOptions.A4S_RUNNER_URL, runnerUrl);
+                }
                 plannerConfig.set(
                         AutoScalerOptions.A4S_SNAPSHOT_RECORD_FILE, "local-adaptive.jsonl");
                 var ctx =
@@ -331,7 +344,7 @@ public final class LocalAdaptiveA4sSmoke {
                                 now,
                                 topology,
                                 new DelayedScaleDown()),
-                        "Remote A4S executor did not produce a plan");
+                        "A4S executor did not produce a plan");
                 var parallelisms = state.getParallelismOverrides(ctx);
                 var profiles = state.getResourceProfileOverrides(ctx);
                 check(
@@ -347,7 +360,8 @@ public final class LocalAdaptiveA4sSmoke {
                                 .equals(statefulProfile),
                         "Stateful profile changed");
                 System.out.println(
-                        "The executor stored the remote A4S plan with source parallelism 1 and stateful parallelism 2.");
+                        "The executor stored the A4S plan with source parallelism 1 and stateful"
+                            + " parallelism 2.");
 
                 var builder = JustinResourceRequirements.newBuilder();
                 for (var kv : parallelisms.entrySet()) {
@@ -358,15 +372,58 @@ public final class LocalAdaptiveA4sSmoke {
                             target,
                             ResourceProfileParser.parse(profiles.get(kv.getKey())));
                 }
+                var baseline = requirements(client, id);
+                String executionToken = baseline.getExecutionToken().orElseThrow();
+                check(
+                        baseline.getStatefulRescaleAvailable().orElse(false),
+                        "No retained checkpoint");
+                var stats = checkpointStats(address, id);
+                check(
+                        "FRESH".equals(stats.path("rescale_checkpoint_mode").asText()),
+                        "FRESH mode missing");
+                var predecessor = stats.path("latest").path("completed").path("id").asLong(-1);
+                check(predecessor >= 0, "Missing completed checkpoint");
+                var target =
+                        new JustinResourceRequirements(
+                                builder.build().getJobVertexParallelisms(), executionToken);
                 var header = JustinResourceRequirementsUpdateHeaders.INSTANCE;
                 var update = header.getUnresolvedMessageParameters();
                 update.jobPathParameter.resolve(id);
-                client.sendRequest(
-                                header, update, new JustinResourceRequirementsBody(builder.build()))
+                client.sendRequest(header, update, new JustinResourceRequirementsBody(target))
                         .get(10, TimeUnit.SECONDS);
 
                 var after = awaitRunning(client, id, 2);
-                var afterProfiles = requirements(client, id).getJobVertexParallelisms();
+                var restored = awaitRestored(address, id, predecessor);
+                var live = requirements(client, id);
+                check(
+                        !executionToken.equals(live.getExecutionToken().orElseThrow()),
+                        "Execution token did not advance");
+                var stale =
+                        new JustinResourceRequirements(
+                                baseline.getJobVertexParallelisms(), executionToken);
+                try {
+                    client.sendRequest(header, update, new JustinResourceRequirementsBody(stale))
+                            .get(10, TimeUnit.SECONDS);
+                    throw new AssertionError("Retired execution token accepted");
+                } catch (java.util.concurrent.ExecutionException ex) {
+                    var error =
+                            org.apache.flink.util.ExceptionUtils.findThrowable(
+                                            ex,
+                                            org.apache.flink.runtime.rest.util.RestClientException
+                                                    .class)
+                                    .orElseThrow(() -> ex);
+                    check(
+                            error.getHttpResponseStatus().code() == 409,
+                            "Expected conflict for stale target");
+                }
+                System.out.println(
+                        engine
+                                + " restored checkpoint "
+                                + restored
+                                + " after previously completed "
+                                + predecessor
+                                + " and rejected the stale target with HTTP 409.");
+                var afterProfiles = live.getJobVertexParallelisms();
                 check(after.getJobId().equals(before.getJobId()), "Job ID changed");
                 check(
                         after.getTimestamps().get(JobStatus.RUNNING)
@@ -380,7 +437,8 @@ public final class LocalAdaptiveA4sSmoke {
                                 afterProfiles.get(stateful).getAppliedResourceProfile()),
                         "Stateful profile differs after rescale");
                 System.out.println(
-                        "Justin applied stateful parallelism 2 and preserved both exact slot profiles in a new running epoch.");
+                        "Justin applied stateful parallelism 2 and preserved both exact slot"
+                            + " profiles in a new running epoch.");
 
                 workload.publish(101, 200);
                 workload.awaitResults(200);
@@ -403,7 +461,9 @@ public final class LocalAdaptiveA4sSmoke {
                             "Unexpected keyed count for ID " + i);
                 }
                 System.out.println(
-                        "Verified all 200 unique IDs and keyed counts after the remote A4S-driven checkpoint rescale.");
+                        "Verified all 200 unique IDs and keyed counts after the "
+                                + engine
+                                + " checkpoint rescale.");
             }
         } finally {
             cluster.closeAsync().get(20, TimeUnit.SECONDS);
@@ -458,10 +518,40 @@ public final class LocalAdaptiveA4sSmoke {
         var params = header.getUnresolvedMessageParameters();
         params.jobPathParameter.resolve(jobId);
         params.includeAppliedProfile.resolve(List.of(true));
+        params.includeExecutionToken.resolve(List.of(true));
+        params.includeRunningExecution.resolve(List.of(true));
         return client.sendRequest(header, params, EmptyRequestBody.getInstance())
                 .get(5, TimeUnit.SECONDS)
                 .asJobResourceRequirements()
                 .orElseThrow();
+    }
+
+    private static long awaitRestored(URI address, JobID jobId, long predecessor) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+        do {
+            long restored =
+                    checkpointStats(address, jobId)
+                            .path("latest")
+                            .path("restored")
+                            .path("id")
+                            .asLong(-1);
+            if (restored > predecessor) {
+                return restored;
+            }
+            Thread.sleep(100);
+        } while (System.nanoTime() - deadline < 0);
+        throw new AssertionError("No restore from a checkpoint newer than " + predecessor);
+    }
+
+    private static JsonNode checkpointStats(URI address, JobID jobId) throws Exception {
+        var request =
+                HttpRequest.newBuilder(address.resolve("/jobs/" + jobId + "/checkpoints"))
+                        .timeout(Duration.ofSeconds(5))
+                        .GET()
+                        .build();
+        var reply = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString());
+        check(reply.statusCode() == 200, "Checkpoint statistics unavailable");
+        return new ObjectMapper().readTree(reply.body());
     }
 
     private static void check(boolean valid, String message) {

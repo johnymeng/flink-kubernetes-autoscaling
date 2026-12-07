@@ -74,6 +74,7 @@ public abstract class FlinkResourceContext<CR extends AbstractFlinkResource<?, ?
         conf.set(
                 conditionalJustin,
                 AutoScalerOptions.usesStandaloneA4s(conf)
+                        && !conf.get(AutoScalerOptions.CHECKPOINT_RESCALE_ENABLED)
                         && conf.getOptional(conditionalJustin).orElse(nativeApplication));
         conf.set(
                 AutoScalerOptions.FLINK_CLIENT_TIMEOUT,
