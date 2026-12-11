@@ -13,6 +13,9 @@
 
 namespace ROCKSDB_NAMESPACE {
 
+// AGENT NOTE: MUST FIX: Superseded offline prototype (dead Decay(), unbounded memory,
+// unscaled distance bins where scale_ cancels out in DumpMRC, and no ctor validation so
+// sampling_ratio <= 0 gives +inf / negative-to-uint64 UB). Prefer util/shards.
 ShardsMRC::ShardsMRC(double sampling_ratio, uint64_t num_bins,
                      uint64_t bin_size, uint64_t hash_seed)
     : sampling_ratio_(sampling_ratio),
@@ -42,6 +45,8 @@ void ShardsMRC::ProcessAccess(const Slice& block_key, bool no_insert) {
   if (h > threshold_) {
     // Not sampled. Timestamp still advances so stack distances through the
     // unsampled access stream remain correct for sampled blocks.
+    // AGENT NOTE: MUST FIX: Misleading comment — timestamp_tree_ holds only sampled
+    // blocks and order_of_key counts tree elements, ignoring unsampled timestamp gaps.
     return;
   }
   ++num_entries_processed_;

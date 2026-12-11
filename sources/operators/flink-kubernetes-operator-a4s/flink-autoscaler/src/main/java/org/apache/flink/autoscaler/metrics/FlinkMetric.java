@@ -58,6 +58,9 @@ public enum FlinkMetric {
     NUM_TASK_SLOTS_TOTAL(s -> s.equals("taskSlotsTotal")),
     NUM_TASK_SLOTS_AVAILABLE(s -> s.equals("taskSlotsAvailable")),
 
+    // AGENT NOTE: MUST FIX: State-latency collection is broken — wrong suffixes
+    // (`.aggregateState*` vs Flink `.aggregatingState*`; `.mapStatPuttLatency_p90` typo vs
+    // `.mapStatePutLatency_p90`), and all 10 `*_COUNT` predicates are hardcoded `s -> false`.
     LIST_STATE_GET_MEAN_LATENCY(s -> s.endsWith(".listStateGetLatency_p90")),
     MAP_STATE_GET_MEAN_LATENCY(s -> s.endsWith(".mapStateGetLatency_p90")),
     VALUE_STATE_GET_MEAN_LATENCY(s -> s.endsWith(".valueStateGetLatency_p90")),

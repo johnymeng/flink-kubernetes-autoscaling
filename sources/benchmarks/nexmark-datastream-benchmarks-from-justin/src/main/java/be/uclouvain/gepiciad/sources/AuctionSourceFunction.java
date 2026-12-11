@@ -11,6 +11,10 @@ import java.util.Random;
 /**
  * A ParallelSourceFunction that generates Nexmark Person data
  */
+// AGENT NOTE: MUST FIX: (1) No CheckpointedFunction / checkpoint lock -> eventsCountSoFar
+// resets to 0 on rescale/recovery; (2) ignores subtask index/count -> 100% duplicate streams
+// when p > 1; (3) event-time advances at rate-proportional pace (diverges from PersonSource,
+// inflating Q8 window state unboundedly when rates differ); (4) inner loop ignores `running`.
 public class AuctionSourceFunction extends RichParallelSourceFunction<Auction> {
 
     private volatile boolean running = true;

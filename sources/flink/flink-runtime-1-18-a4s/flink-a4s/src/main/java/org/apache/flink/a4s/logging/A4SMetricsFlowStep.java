@@ -22,6 +22,8 @@ package org.apache.flink.a4s.logging;
  * Stages in the A4S stack-distance histogram and MRC pipeline for consolidated logging ({@code A4S
  * [stage]: ...}).
  */
+// AGENT NOTE: MUST FIX: Dead code — 14 of 17 enum values are unreferenced (only
+// ROCKSDB_HISTOGRAM_UPDATED, ROCKSDB_HISTOGRAM_UPDATE_FAILED, and HANDLER_FAILED are used).
 public enum A4SMetricsFlowStep {
     ROCKSDB_HISTOGRAM_UPDATED,
     ROCKSDB_HISTOGRAM_UPDATE_FAILED,

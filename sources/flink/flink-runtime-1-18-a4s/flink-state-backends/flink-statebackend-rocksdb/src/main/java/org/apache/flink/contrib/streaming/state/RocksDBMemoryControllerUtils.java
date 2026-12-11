@@ -49,6 +49,7 @@ public class RocksDBMemoryControllerUtils {
      * @param factory creates Write Buffer Manager and Bock Cache
      * @return memory controllable RocksDB shared resources.
      */
+    // AGENT NOTE: MUST FIX: Dead 10-arg internal compatibility overload (0 callers).
     public static RocksDBSharedResources allocateRocksDBSharedResources(
             long totalMemorySize,
             double writeBufferRatio,
@@ -102,6 +103,8 @@ public class RocksDBMemoryControllerUtils {
                         quickMrcGhostCacheMultiplier,
                         quickMrcSamplingRate,
                         quickMrcHistogramBinSize);
+        // AGENT NOTE: MUST FIX: Native cache handle is leaked if enableShardsMrc or
+        // createWriteBufferManager throws an exception before returning RocksDBSharedResources.
         // Enable SHARDS before the write buffer manager or any DB uses the cache.
         if (shardsMrc != null) {
             factory.enableShardsMrc(cache, shardsMrc);
@@ -242,6 +245,7 @@ public class RocksDBMemoryControllerUtils {
 
     /** Factory for Write Buffer Manager and Bock Cache. */
     public interface RocksDBMemoryFactory extends Serializable {
+        // AGENT NOTE: MUST FIX: Dead 7-arg default createCache overload (0 callers).
         default Cache createCache(
                 long cacheCapacity,
                 double highPriorityPoolRatio,
@@ -274,6 +278,8 @@ public class RocksDBMemoryControllerUtils {
         WriteBufferManager createWriteBufferManager(long writeBufferManagerCapacity, Cache cache);
 
         default void enableShardsMrc(Cache cache, ShardsMrcSettings settings) {
+            // AGENT NOTE: MUST FIX: Unguarded downcast to LRUCache throws ClassCastException
+            // if a RocksDBMemoryFactory supplies a non-LRUCache Cache implementation.
             ((LRUCache) cache)
                     .enableShardsMrc(
                             settings.getSamplingRate(),

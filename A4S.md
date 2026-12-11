@@ -2,6 +2,8 @@
 
 This is the high-level documentation of the A4S logic flow across the Flink Kubernetes Operator, Flink Runtime, and RocksDB. It includes key files where the majority of the implementation and application logic lives. For how to deploy the stack, see [README.md](README.md).
 
+<!-- AGENT NOTE: MUST FIX: Dead link to docs/a4s-standalone.md (absent), omits default
+job.autoscaler.a4s.engine=LEGACY + standalone config keys, and uses unquoted YAML booleans. -->
 For the standalone service, see [Standalone A4S](docs/a4s-standalone.md) for
 the versioned API, build, deployment, embedded and remote modes, and replay.
 

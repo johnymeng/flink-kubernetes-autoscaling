@@ -202,6 +202,8 @@ public class InMemoryAutoScalerStateStore<KEY, Context extends JobAutoScalerCont
         a4sIntents.remove(jobContext.getJobKey());
     }
 
+    // AGENT NOTE: MUST FIX: Missing `resourceProfileOverridesStore.remove(...)`; leaves
+    // orphaned profile overrides when autoscaler is disabled with JUSTIN_ENABLED=true.
     @Override
     public void clearAll(Context jobContext) {
         removeA4sScalingIntent(jobContext);

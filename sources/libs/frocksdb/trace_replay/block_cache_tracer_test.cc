@@ -437,6 +437,8 @@ TEST_F(BlockCacheTracerTest, HumanReadableTrace) {
     ASSERT_EQ(kNumKeysInBlock, read_record.num_keys_in_block);
     ASSERT_EQ(kReferencedDataSize, read_record.referenced_data_size);
     ASSERT_EQ(record.block_key.size(), read_record.block_key.size());
+    // AGENT NOTE: MUST FIX: Tautology comparing record.referenced_key.size() to itself
+    // instead of read_record.referenced_key.size().
     ASSERT_EQ(record.referenced_key.size(), record.referenced_key.size());
     ASSERT_EQ(112, BlockCacheTraceHelper::GetTableId(read_record));
     ASSERT_EQ(3, BlockCacheTraceHelper::GetSequenceNumber(read_record));

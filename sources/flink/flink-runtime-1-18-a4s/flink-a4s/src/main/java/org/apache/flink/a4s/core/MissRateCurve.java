@@ -166,6 +166,10 @@ public class MissRateCurve {
 
         // We say we're entering a plateau region if the rate of decrease
         // in missrate between consecutive points is less than some threshold
+        // AGENT NOTE: MUST FIX: Bypassed by live integrated A4S via
+        // MemoryParallelismCurve.forBlockAccessCost (now reached only via legacy
+        // fromMissRateCurve / CompareLegacyA4s), but fixed per-step delta (< 0.01) still
+        // fires at i=1 on SHARDS 1 MiB or zero-padded QuickMRC bins, returning points[0].
         for (int i = 1; i < points.size(); i++) {
             double currentDifference = points.get(i - 1).getMissRate() - points.get(i).getMissRate();
             if (currentDifference < 0.01) {

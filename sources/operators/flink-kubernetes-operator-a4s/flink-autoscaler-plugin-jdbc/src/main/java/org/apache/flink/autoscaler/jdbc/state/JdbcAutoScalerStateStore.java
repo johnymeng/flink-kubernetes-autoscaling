@@ -61,6 +61,9 @@ import static org.apache.flink.autoscaler.jdbc.state.StateType.SCALING_TRACKING;
  * @param <KEY> The job key.
  * @param <Context> The job autoscaler context.
  */
+// AGENT NOTE: MUST FIX: Missing implementations of AutoScalerStateStore's abstract
+// storeResourceProfileOverrides / getResourceProfileOverrides /
+// removeResourceProfileOverrides methods (module does not compile).
 @Experimental
 public class JdbcAutoScalerStateStore<KEY, Context extends JobAutoScalerContext<KEY>>
         implements AutoScalerStateStore<KEY, Context> {
