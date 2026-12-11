@@ -2,9 +2,11 @@
 
 Prepared 2026-12-03 from checkout `71cbf577cf0b9a2b05a260361f93baa9079e47b6` (`azure-single-node-smoke`). This is an execution protocol, not a report of completed experiments. Preserve existing uncommitted edits. The governing objective and prior evidence are in [the stateful-scaling handoff](shards-stateful-scaling-plan.md).
 
-**Workspace limit:** New benchmarks must stop within 600 seconds under the
-repository's `AGENTS.md`; the older 12-minute schedules below must be revised
-before use.
+**December 11 update:** The [governing plan](shards-stateful-scaling-plan.md)
+now limits further Q8 diagnosis and considers the locality workload first if
+Q8 remains unsuitable. Its 600-second maximum for new benchmarks overrides
+the older 12-minute schedules below. The matrix remains a record of the
+intended comparisons, not authorization to run an overlong trial.
 
 ## Question and scope
 

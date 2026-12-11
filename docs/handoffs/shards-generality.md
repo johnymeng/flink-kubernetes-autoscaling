@@ -2,9 +2,11 @@
 
 Prepared locally on 2026-12-03. No cloud resources were changed and no performance or restore result is claimed.
 
-**Workspace limit:** New benchmarks must stop within 600 seconds under the
-repository's `AGENTS.md`; the older 720-second examples below must be revised
-before use.
+**December 11 update:** This workload is now the first alternative if the
+limited Q8 output-path check does not identify a practical fix. Follow the
+qualification and 600-second cutoff in [the governing plan](shards-stateful-scaling-plan.md);
+the older 720-second examples below exceed that cutoff and must not be run as
+written. No live locality or Q5 result has been obtained.
 
 ## Executable controlled workload
 
