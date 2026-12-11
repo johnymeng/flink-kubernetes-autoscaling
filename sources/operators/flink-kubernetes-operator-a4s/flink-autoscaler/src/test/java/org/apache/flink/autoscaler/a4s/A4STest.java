@@ -147,6 +147,8 @@ public class A4STest {
         assertThat(result.get().get(operator2).getMemoryMB()).isEqualTo(600.0);
     }
 
+    // AGENT NOTE: MUST FIX: Misleading test name — asserts operator1 is omitted from the
+    // decision map, not placed with 0 MB.
     @Test
     void testPlace_operatorWithMissingMPC_usesZeroMemory() {
         JobVertexID operator1 = new JobVertexID();

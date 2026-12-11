@@ -203,6 +203,9 @@ class StabilityTracker:
         self._close_complete_windows(now)
         self._accept_if_complete(now, kafka_lag)
 
+    # AGENT NOTE: MUST FIX: Confirmation guard never re-checks producer.active,
+    # resource_fingerprint, job_state == RUNNING, or lag spikes during confirmation_seconds,
+    # and commits stale `self.candidate_status` instead of current `accepted_status`.
     def _accept_if_complete(self, now: float, kafka_lag: float | None) -> None:
         if (
             self.pass_streak < self.required_windows
@@ -503,6 +506,8 @@ def cluster_state(deployment: str, namespace: str, configmap_name: str) -> Clust
     transaction = parse_transaction(
         data.get("checkpointRescaleTransaction", ""), annotation_phase
     )
+    # AGENT NOTE: MUST FIX: Misclassifies A4S deployments as "justin" because A4S also sets
+    # job.autoscaler.justin.enabled=true alongside job.autoscaler.a4s.enabled=true.
     algorithm = (
         "justin"
         if str(config.get("job.autoscaler.justin.enabled", "false")).lower() == "true"

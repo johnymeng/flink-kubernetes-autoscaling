@@ -135,6 +135,9 @@ def join_timeline(path, spec, windows, events):
 
 def pod_resources_by_period(samples, start, end):
     """Use cumulative container counters captured inside the observed interval."""
+    # AGENT NOTE: MUST FIX: Expects container `"runner"`, whereas cluster/a4s/runner.yaml
+    # names it `"a4s"` (silently yields None for runner resources); script also uses `assert`
+    # for data validation (skipped under `-O`) and requires Q8 flags/metrics absent on main.
     roles = {
         "flink": ("flink-main-container", 3),
         "operator": ("flink-kubernetes-operator", 1),

@@ -200,6 +200,9 @@ public class NativeFlinkService extends AbstractFlinkService {
 
         var justinEnabled = deployConfig.get(AutoScalerOptions.JUSTIN_ENABLED);
 
+        // AGENT NOTE: MUST FIX: Bypasses supportsInPlaceScaling(resource, observeConfig) when
+        // justinEnabled is true, ignoring JOB_UPGRADE_INPLACE_SCALING_ENABLED=false, scheduler
+        // type, FlinkVersion < 1.18, session clusters, and terminal/reconciling job checks.
         if (justinEnabled) {
             return justin(ctx, deployConfig);
         }
@@ -348,6 +351,10 @@ public class NativeFlinkService extends AbstractFlinkService {
             var response = headers.readAppliedRequirements(client, jobId, timeout, true);
             var live = response.asJustinResourceRequirements().orElseThrow();
             var token = response.executionToken();
+            // AGENT NOTE: MUST FIX: Permanent PENDING livelock if (1) any vertex in target is
+            // FINISHED (allMatch requires RUNNING count == parallelism for every vertex), or
+            // (2) Flink cannot schedule/apply the accepted target (`expiresAtMillis` is never
+            // checked once target.equals(live), freezing the autoscaler permanently).
             if (target.equals(live)) {
                 if (token.isEmpty() || !hasAppliedProfiles(live, target)) {
                     return A4sIntentResult.PENDING;

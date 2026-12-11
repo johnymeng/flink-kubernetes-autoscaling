@@ -46,6 +46,9 @@ public class StackDistanceHistogram implements Serializable {
                 null);
     }
 
+    // AGENT NOTE: MUST FIX: Missing numPartitions > 0 validation and required=true on JSON
+    // properties; omitted numPartitions silently defaults to 0 -> 0-byte MRC points. Also
+    // getHistogramFingerprint() ignores the `shards` header.
     @JsonCreator
     public StackDistanceHistogram(
             @JsonProperty("bucketCounts") long[] bucketCounts,
@@ -322,6 +325,8 @@ public class StackDistanceHistogram implements Serializable {
         private final long trackedBytes;
         private final long estimatorNanos;
 
+        // AGENT NOTE: MUST FIX: Missing `sampledRefs <= totalRefs` validation and missing
+        // `required = true` on @JsonProperty fields (omitted fields silently default to 0).
         @JsonCreator
         public ShardsHeader(
                 @JsonProperty("samplingRate") double samplingRate,

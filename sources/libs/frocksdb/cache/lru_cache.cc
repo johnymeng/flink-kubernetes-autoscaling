@@ -129,6 +129,8 @@ LRUCacheShard::LRUCacheShard(size_t capacity, bool strict_capacity_limit,
       quick_mrc_resident_units_(0),
       quick_mrc_complete_miss_count_(0) {
   set_metadata_charge_policy(metadata_charge_policy);
+  // AGENT NOTE: MUST FIX: UB casting std::ceil(1.0 / quick_mrc_sampling_rate_) to uint32_t
+  // when rate < 2^-32; overflowed 0 then silently wraps to denominator=1 (100% sampling).
   if (quick_mrc_sampling_rate_ >= 1.0) {
     quick_mrc_sampling_denominator_ = 1;
   } else if (quick_mrc_sampling_rate_ > 0.0) {
@@ -184,6 +186,9 @@ void LRUCacheShard::QuickMRCRecordDistance(size_t stack_distance,
   if (quick_mrc_histogram_bin_size_ == 0) {
     return;
   }
+  // AGENT NOTE: MUST FIX: Off-by-one bin indexing. stack_distance >= 1 for positive-charge
+  // hits, so dividing without `- 1` leaves bin 0 empty and shifts exact-N working sets by
+  // +1 bin (num_shards_ bins after whole-cache merging), predicting 100% miss at cap N.
   const size_t bin = stack_distance / quick_mrc_histogram_bin_size_;
   if (quick_mrc_histogram_.size() <= bin) {
     quick_mrc_histogram_.resize(bin + 1, 0);
@@ -311,6 +316,9 @@ bool LRUCacheShard::QuickMRCProbeGhost(const Slice& key) {
   quick_mrc_ghost_lru_.erase(lru_iter);
   quick_mrc_ghost_index_.erase(it);
 
+  // AGENT NOTE: MUST FIX: Ghost-cache corruption. Re-inserting on ProbeGhost without
+  // removing on Insert leaves keys in both resident and ghost caches simultaneously,
+  // double-counting distance and evicting real evicted entries from the ghost cache.
   QuickMRCEnsureFrontBucket(&quick_mrc_ghost_buckets_);
   quick_mrc_ghost_buckets_.front().size += charge_units;
   quick_mrc_ghost_lru_.push_front(key.ToString());
@@ -591,6 +599,9 @@ bool LRUCacheShard::Release(Cache::Handle* handle, bool force_erase) {
         // Take this opportunity and remove the item
         table_.Remove(e->key(), e->hash);
         e->SetInCache(false);
+        // AGENT NOTE: MUST FIX: WriteBufferManager dummy reservations and no-fill dummy
+        // handles call Release(..., force_erase=true), inserting unique dummy keys into
+        // the ghost cache and displacing real evicted data blocks.
         if (quick_mrc_enabled_) {
           QuickMRCRemoveCacheHandleFromBucket(e);
           if (quick_mrc_resident_entries_ > 0) {
@@ -682,6 +693,9 @@ Status LRUCacheShard::Insert(const Slice& key, uint32_t hash, void* value,
         s = Status::OkOverwritten();
         assert(old->InCache());
         old->SetInCache(false);
+        // AGENT NOTE: MUST FIX: Overwrite of a duplicate key (e.g. concurrent miss) inserts
+        // the just-inserted resident key into the ghost cache while it stays resident; also
+        // Insert() never removes re-admitted keys from quick_mrc_ghost_index_.
         if (quick_mrc_enabled_) {
           QuickMRCRemoveCacheHandleFromBucket(old);
           if (quick_mrc_resident_entries_ > 0) {
@@ -728,6 +742,8 @@ void LRUCacheShard::Erase(const Slice& key, uint32_t hash) {
     if (e != nullptr) {
       assert(e->InCache());
       e->SetInCache(false);
+      // AGENT NOTE: MUST FIX: Erase() feeds invalidated/dummy keys (e.g. no-fill cleanup)
+      // into the ghost cache, polluting ghost history.
       if (quick_mrc_enabled_) {
         QuickMRCRemoveCacheHandleFromBucket(e);
         if (quick_mrc_resident_entries_ > 0) {
@@ -796,6 +812,9 @@ uint64_t LRUCacheShard::GetQuickMRCCompleteMissCount() const {
   return quick_mrc_complete_miss_count_;
 }
 
+// AGENT NOTE: MUST FIX: ResetQuickMRCStats wipes ghost history on every 5s Flink poll,
+// rebuilds quick_mrc_cache_buckets_ in hash-table order (destroying LRU recency), and
+// runs unconditionally (locking & scanning all entries) even when !quick_mrc_enabled_.
 void LRUCacheShard::ResetQuickMRCStats() {
   MutexLock l(&mutex_);
   quick_mrc_histogram_.clear();
@@ -956,6 +975,9 @@ std::shared_ptr<Cache> NewLRUCache(
   if (num_shard_bits >= 20) {
     return nullptr;  // the cache cannot be sharded into too many fine pieces
   }
+  // AGENT NOTE: MUST FIX: NaN bypasses `< 0.0 || > 1.0` checks, sampling_rate == 0.0 is
+  // accepted (disables resident-hit recording while still counting ghost hits/misses -> 100%
+  // miss bias), and invalid QuickMRC params return nullptr even if quick_mrc_enabled=false.
   if (high_pri_pool_ratio < 0.0 || high_pri_pool_ratio > 1.0) {
     // invalid high_pri_pool_ratio
     return nullptr;

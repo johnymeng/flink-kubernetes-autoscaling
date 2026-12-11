@@ -717,6 +717,8 @@ public class JobManagerOptions {
                                                             code(UNFINISHED_PRODUCERS.name())))
                                             .build());
 
+    // AGENT NOTE: MUST FIX: Dead options — SHARED_SLOT and JUSTIN_ENABLED have zero
+    // references anywhere in flink-runtime-1-18-a4s.
     public static final ConfigOption<Boolean> SHARED_SLOT =
             key("jobmanager.shared-slot")
                     .booleanType()

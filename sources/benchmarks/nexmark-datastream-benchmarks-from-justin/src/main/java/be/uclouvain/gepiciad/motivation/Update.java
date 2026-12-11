@@ -44,6 +44,8 @@ public class Update {
 
         @Override
         public void open(Configuration parameters) {
+            // AGENT NOTE: MUST FIX: Embedding subtask `index` in ValueStateDescriptor name
+            // orphans restored keyed state in old column families on any rescale.
             int index = getRuntimeContext().getIndexOfThisSubtask();
             valueState =
                     getRuntimeContext()

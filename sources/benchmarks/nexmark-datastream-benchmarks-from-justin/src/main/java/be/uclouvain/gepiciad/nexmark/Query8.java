@@ -63,6 +63,10 @@ public class Query8 {
 
         env.setParallelism(params.getInt("p-window", 1));
 
+        // AGENT NOTE: MUST FIX: Evaluates params.getInt("auction-srcRate") without a default,
+        // crashing startup whenever --auction-srcRate is omitted. Also `disabledOperatorChaining`
+        // conflicts with `disableOperatorChaining` in Query5/Query11, and `exclusiveSlots`
+        // omits slotSharingGroup on assignTimestampsAndWatermarks and the sink.
         logger.debug(String.valueOf(params.getInt("auction-srcRate")));
 
         SingleOutputStreamOperator<Person> personSource = env.addSource(new PersonSourceFunction(personSrcRate))

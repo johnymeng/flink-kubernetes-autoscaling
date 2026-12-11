@@ -126,6 +126,8 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
     private final ScalingConfigurations scalingConfigurations;
     private final Flink118A4sAdapter a4s = new Flink118A4sAdapter();
 
+    // AGENT NOTE: MUST FIX: Unsynchronized static HashMap accessed across reconciliation
+    // threads, never cleaned up on job deletion, and lost on operator restart.
     private static final HashMap<JobID, Integer> periods = new HashMap<>();
 
     public ScalingExecutor(
@@ -210,6 +212,9 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
         if (a4sEnabled && !standaloneA4s) {
             var decisions =
                     new A4S(jobTopology, evaluatedMetrics, scalingSummaries).makeDecision(conf);
+            // AGENT NOTE: MUST FIX: When A4S.makeDecision() returns empty Map.of() (infeasible),
+            // `!scalingSummaries.isEmpty()` still enters and falls through to raw DS2
+            // scalingSummaries with unchanged memory profiles instead of holding.
             if (!decisions.isEmpty() || !scalingSummaries.isEmpty()) {
                 var currentRequirements =
                         currentLayout == null ? readResourceRequirements(context) : currentLayout;
@@ -248,6 +253,9 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
                                 conf.get(A4S_MANAGED_MEMORY_OVERRIDE_ENABLED)
                                         ? conf.get(A4S_MANAGED_MEMORY_OVERRIDE_MB)
                                         : decision.getMemoryMB() + conf.get(A4S_MEMORY_BASE_MB);
+                        // AGENT NOTE: MUST FIX: Rejects memoryMb <= 0, crashing whenever
+                        // A4S_MANAGED_MEMORY_OVERRIDE_ENABLED=true with default MB=0 or when
+                        // decision.getMemoryMB()==0 and A4S_MEMORY_BASE_MB==0.
                         if (!Double.isFinite(memoryMb) || memoryMb <= 0) {
                             throw new IllegalArgumentException(
                                     "Invalid A4S managed memory: " + memoryMb);
@@ -452,6 +460,10 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
             return false;
         }
 
+        // AGENT NOTE: MUST FIX: Persists scalingHistory, an unclosed ScalingRecord, clears
+        // delayedScaleDown, and increments numScalings BEFORE conditional intent submission;
+        // if reconcileA4sIntent discards the intent, phantom history and an open
+        // ScalingRecord remain (corrupting restart tracking on memory-only intents).
         if (conditionalJustin) {
             var lowerBounds = new HashMap<String, Integer>();
             for (var entry : parallelismOverrides.entrySet()) {
@@ -928,6 +940,9 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
                 currentNumTms, newNumTms, taskManagerCpu, taskManagerMemory);
     }
 
+    // AGENT NOTE: MUST FIX: Silently bypassed on Flink 1.18 (JobDetailsInfo never emits
+    // slotSharingGroupId so slotSharingGroupMapping is always empty). Also ignores
+    // unchanged vertices and uses integer floor division `totalSlots / numSlotsPerTm`.
     private static boolean scalingWouldExceedLegacyA4sQuota(
             Configuration tunedConfig,
             JobTopology jobTopology,
@@ -1228,6 +1243,9 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
         return !scaleEnabled || isExcluded;
     }
 
+    // AGENT NOTE: MUST FIX: conf.get(TaskManagerOptions.TOTAL_PROCESS_MEMORY) NPEs if
+    // process memory is unset (e.g. taskmanager.memory.flink.size used); same in overload
+    // below. Also hardcoded profiles ignore configured TM memory layout.
     private static ResourceProfile getResourceProfile(Configuration conf, int memoryLevel) {
         var memory = conf.get(TaskManagerOptions.TOTAL_PROCESS_MEMORY);
         if (memory.getGibiBytes() > 3) { // 4 GB
@@ -1273,6 +1291,10 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
         }
     }
 
+    // AGENT NOTE: MUST FIX: Mutates currentScalingConf without updating scalingSummaries
+    // (corrupting events, quota checks, scalingHistory, and restart tracking). Also has
+    // no `else` branch when parallelism is unchanged (wipes memoryLevel to 0), logs
+    // inverted "Justin: Cant scale up" when scaling up, and forces `p=1` on first decision.
     /** Original Justin scaling policy (fallback when A4S is disabled). */
     private void policy(
             Context context,
@@ -1406,6 +1428,8 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
                                                 || information.getAvgStateLatency()
                                                         > conf.get(
                                                                 STATE_ACCESS_LATENCY_THRESHOLD)) {
+                                            // AGENT NOTE: MUST FIX: Hardcodes p=1 on first
+                                            // decision, scaling p>1 jobs down to 1!
                                             information.setParallelism(1);
                                             information.setMemoryLevel(1);
                                             information.setVerticalScaling(true);

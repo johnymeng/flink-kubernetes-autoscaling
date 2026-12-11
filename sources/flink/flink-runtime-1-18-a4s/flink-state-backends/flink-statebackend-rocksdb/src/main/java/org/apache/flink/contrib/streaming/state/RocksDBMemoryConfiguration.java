@@ -282,6 +282,10 @@ public final class RocksDBMemoryConfiguration implements Serializable {
 
     // ------------------------------------------------------------------------
 
+    // AGENT NOTE: MUST FIX: validate() does not check lruCacheNumShardBits (< 20),
+    // highPriorityPoolRatio, writeBufferRatio (negative/NaN/>=3), or quickMrc* bounds.
+    // Invalid config values cause native NewLRUCache to return nullptr -> JVM SIGSEGV in
+    // enableShardsMrc/getStackDistanceHistogram even when quickMrcEnabled is false.
     /** Validates if the configured options are valid with respect to one another. */
     public void validate() {
         if (getMrcEstimator() == A4SMrcEstimator.SHARDS) {
@@ -313,6 +317,9 @@ public final class RocksDBMemoryConfiguration implements Serializable {
      * on the other object take precedence, and the values from the configuration are used if no
      * values are set on the other config object.
      */
+    // AGENT NOTE: MUST FIX: Assigns fields directly from config, bypassing all setter
+    // validation (e.g. fixedMemoryPerSlot, writeBufferRatio, highPriorityPoolRatio,
+    // lruCacheNumShardBits, quickMrc*). Pair with missing checks in validate().
     public static RocksDBMemoryConfiguration fromOtherAndConfiguration(
             RocksDBMemoryConfiguration other, ReadableConfig config) {
 

@@ -1316,6 +1316,10 @@ public class AdaptiveScheduler
             ExecutionGraph executionGraph, ReservedSlots reservedSlots) {
         for (ExecutionVertex executionVertex : executionGraph.getAllExecutionVertices()) {
             boolean assigned = false;
+            // AGENT NOTE: MUST FIX: Infinite `Thread.sleep(1000)` loop on the JobMaster main
+            // thread whenever reservedSlots.getSlotFor(...) throws (already fixed in
+            // flink-runtime-1-18-a4s). Paired with partial assignments in JustinSlotAssigner,
+            // dead `if (true)` guards, ResourceProfile issues, and TimerGauge double-counting.
             do {
                 try {
                     final LogicalSlot assignedSlot = reservedSlots.getSlotFor(executionVertex.getID());

@@ -1599,6 +1599,9 @@ Status BlockBasedTable::MaybeReadBlockAndLoadToCache(
     }
     // PutDataBlockToCache bypasses the cache for borrowed bytes, for example
     // an uncompressed data block backed directly by a memory-mapped file.
+    // AGENT NOTE: MUST FIX: If ReadBlockContents or PutDataBlockToCache fails (e.g. I/O
+    // error or strict_capacity_limit), value is nullptr so usage=0 and no_insert=false,
+    // admitting a 0-byte phantom block into SHARDS on kUserIterator (and batched MultiGet).
     const bool no_insert =
         no_io || !ro.fill_cache || (value && !value->own_bytes());
     if (BlockCacheTraceHelper::IsGetOrMultiGetOnDataBlock(
@@ -2400,6 +2403,9 @@ Status BlockBasedTable::Get(const ReadOptions& read_options, const Slice& key,
           &lookup_data_block_context,
           /*s=*/Status(), /*prefetch_buffer*/ nullptr);
 
+      // AGENT NOTE: MUST FIX: Breaking here skips RecordShardsMrcAccess (line ~2447) and
+      // block_cache_tracer_->WriteBlockAccess, silently dropping kBlockCacheTier (no_io)
+      // cache misses in Get() (inconsistent with MultiGet()).
       if (no_io && biter.status().IsIncomplete()) {
         // couldn't get block from block_cache
         // Update Saver.state to Found because we are only looking for

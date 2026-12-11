@@ -97,6 +97,11 @@ public class CustomRocksDBOptionsFactoryKubernetesJustin implements RocksDBOptio
     private static final int FIXED_PREFIX_BYTES = 22;
     private static final int BLOOM_FILTER_BITS_PER_KEY = 10;
 
+    // AGENT NOTE: MUST FIX: Under state.backend.rocksdb.memory.managed=true, allocates unused
+    // native LRUCache, 92 MiB WriteBufferManager (starving caches <= 110 MiB), and
+    // StatsLevel.ALL before Flink overwrites them; under managed=false, replaces Flink's
+    // shared cache and bypasses A4S MRC instrumentation. Uses sun.misc.Unsafe on
+    // Thread.target and falls back to static cachedStats (ignoring A4S/Justin resizes).
     @Override
     public DBOptions createDBOptions(DBOptions currentOptions, Collection<AutoCloseable> handlesToClose) {
         MemoryLayout layout = resolveMemoryLayout();
@@ -339,6 +344,8 @@ public class CustomRocksDBOptionsFactoryKubernetesJustin implements RocksDBOptio
         if (FIXED_PREFIX_BYTES <= 0) {
             return;
         }
+        // AGENT NOTE: MUST FIX: Hardcodes q9_unique 22-byte prefix extractor globally (plus
+        // setWholeKeyFiltering(false) + setTotalOrderSeek(true)) across all queries/CFs.
         LOG.info("Enabling fixed-length prefix extractor ({} bytes) for q9_unique state CFs.", FIXED_PREFIX_BYTES);
         options.useFixedLengthPrefixExtractor(FIXED_PREFIX_BYTES);
         options.setOptimizeFiltersForHits(true);

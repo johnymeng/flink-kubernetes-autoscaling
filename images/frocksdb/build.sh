@@ -8,6 +8,9 @@ IMAGE_NAME="rocksdb-builder-jammy"
 
 # This version of rocksdb must be built on Ubuntu 22.04 due to dependency on glibc 2.35
 # We use a lightweight Docker image to ensure consistency
+# AGENT NOTE: MUST FIX: Sends CWD (.) as Docker build context despite zero COPY instructions,
+# runs container as root (leaving root-owned files in java/target), omits
+# DISABLE_WARNING_AS_ERROR=1 in docker-build-linux-ubuntu.sh, and uses unquoted glob `cp`.
 docker build -t ${IMAGE_NAME} -f ${REPO_ROOT}/images/frocksdb/Dockerfile .
 docker run --rm \
     -v "${FROCKSDB_SOURCE}:/rocksdb-host:ro" \

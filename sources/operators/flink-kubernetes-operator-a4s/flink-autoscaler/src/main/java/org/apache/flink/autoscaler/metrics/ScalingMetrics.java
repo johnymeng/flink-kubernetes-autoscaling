@@ -283,6 +283,8 @@ public class ScalingMetrics {
         double cacheHits = hits.getSum();
         double cacheMisses = misses.getSum();
 
+        // AGENT NOTE: MUST FIX: Sets rate=0.0 when cacheHits > 0 and cacheMisses == 0
+        // (100% cache hit rate!), misclassifying 100%-hit stateful vertices as hitless.
         double rate = 0.0;
         if (cacheHits != 0 && cacheMisses != 0) {
             rate = cacheHits / (cacheHits + cacheMisses);
@@ -308,6 +310,9 @@ public class ScalingMetrics {
         var busyTimeAggregator = conf.get(AutoScalerOptions.BUSY_TIME_AGGREGATOR);
         var busyTimeMsPerSecond =
                 busyTimeAggregator.get(flinkMetrics.get(FlinkMetric.BUSY_TIME_PER_SEC));
+        // AGENT NOTE: MUST FIX: TRUE_PROCESSING_RATE is not in scalingMetrics yet during
+        // collection (computed later in ScalingMetricEvaluator) -> NPE if *_COUNT matches;
+        // also ScalingMetricEvaluator never propagates state latency, keeping avg = 0.0.
         var numRecordsInPerSecond = scalingMetrics.get(ScalingMetric.TRUE_PROCESSING_RATE);
 
         if (flinkMetrics.keySet().stream()
@@ -424,6 +429,8 @@ public class ScalingMetrics {
             scalingMetrics.put(ScalingMetric.REDUCING_STATE_GET_MEAN_LATENCY, meanGetLatency);
             scalingMetrics.put(ScalingMetric.REDUCING_STATE_ADD_MEAN_LATENCY, meanPutLatency);
             if (!Double.isNaN(countGetLatency) || !Double.isNaN(countPutLatency)) {
+                // AGENT NOTE: MUST FIX: Copy-paste uses AGGREGATE_STATE_GET_COUNT instead
+                // of REDUCING_STATE_GET_COUNT.
                 scalingMetrics.put(ScalingMetric.AGGREGATE_STATE_GET_COUNT, countGetLatency);
                 scalingMetrics.put(ScalingMetric.REDUCING_STATE_ADD_COUNT, countPutLatency);
                 var absoluteBusyTime =

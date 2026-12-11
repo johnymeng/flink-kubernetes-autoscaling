@@ -241,6 +241,8 @@ public class RocksDBNativeMetricMonitor implements Closeable {
         if (metricView.isClosed()) {
             return;
         }
+        // AGENT NOTE: MUST FIX: TOCTOU race with close() — statistics != null is checked
+        // outside synchronized (lock) and never re-checked inside lock -> NPE on ViewUpdater.
         if (statistics != null) {
             synchronized (lock) {
                 metricView.setValue(statistics.getTickerCount(metricView.tickerType));
@@ -404,6 +406,10 @@ public class RocksDBNativeMetricMonitor implements Closeable {
                                     new long[0], 0L, 1, bucketSizeScaling, cacheItemSizeBytes);
         }
 
+        // AGENT NOTE: MUST FIX: QuickMRC (default) has no shared-cache ownership guard (two
+        // stateful operators in one slot double-reset the shared cache), calls
+        // resetQuickMRCStats() every 5s even when QuickMRC is off, and when viewLruCache is
+        // null emits an empty histogram (reported as NO_SAMPLES instead of UNAVAILABLE).
         @Override
         public void update() {
             synchronized (lock) {
@@ -487,6 +493,8 @@ public class RocksDBNativeMetricMonitor implements Closeable {
             }
         }
 
+        // AGENT NOTE: MUST FIX: getValue() checks rocksDB == null || isClosed() only when
+        // shardsEnabled == true; QuickMRC gauges keep returning stale histograms after close.
         @Override
         public String getValue() {
             StackDistanceHistogram histogram;
