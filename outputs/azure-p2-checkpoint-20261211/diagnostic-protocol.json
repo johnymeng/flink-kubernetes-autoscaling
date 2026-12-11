@@ -1,0 +1,11 @@
+{
+  "question": "Does changing checkpoint interval from 10s to 30s reduce host I/O pressure or improve P2 Q8 service?",
+  "comparison": "q8-cal-p2-20261211; diagnostic only, no estimator or policy conclusion",
+  "changes": [
+    "execution.checkpointing.interval: 10s to 30s"
+  ],
+  "same": "same image, workload JAR, SHARDS, fixed P2, three 180s 9k/15k/20k staircase, 1024m managed, independent output oracle",
+  "scientific_cutoff": "900 seconds including startup and drain; retain failure",
+  "budget": "30 minute independent deallocation; $0.15/hour VM list rate, 5 minute cleanup reserve, noncompute costs extra and under $1 per experiment",
+  "created_utc": "2026-12-11T17:48:21.993775+00:00"
+}

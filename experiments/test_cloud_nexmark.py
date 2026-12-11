@@ -22,6 +22,28 @@ RATES = {"q4": 40_000, "q8": 80_000, "q9": 40_000, "q18": 97_827, "q19": 59_783,
 
 
 class CloudNexmarkTest(unittest.TestCase):
+    def test_temporary_azure_smoke_has_bounded_cpu_and_secret_references(self):
+        settings = {"PATH": os.environ["PATH"], "CLOUD_PROVIDER": "azure",
+                    "REGISTRY": "bench.azurecr.io", "CLOUD_STATE_URI": "wasbs://flink@account.blob.core.windows.net",
+                    "CLOUD_Q8_IMAGE": "bench.azurecr.io/q8:timed", "CLOUD_AZURE_STORAGE_SECRET": "azure-storage-key"}
+        args = argparse.Namespace(query="q8", policy="a4s", run_id="smoke", context="test",
+                                  namespace="benchmark", duration_sec=60, sample_interval_sec=5,
+                                  ready_timeout_sec=300, checkpoint_interval="1m", tps=1000,
+                                  manifest=Path(__file__).resolve().parents[1] / "cluster/cloud/azure-q8/temporary-single-node/q8-smoke.json")
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, settings, clear=True):
+            manifest, _, run = prepare(args, Path(directory))
+        spec = manifest["spec"]
+        self.assertEqual(run["offered_rate"], 1000)
+        self.assertEqual(spec["jobManager"]["resource"]["cpu"], 0.5)
+        self.assertEqual(spec["taskManager"]["resource"]["cpu"], 1)
+        self.assertEqual(spec["flinkConfiguration"]["taskmanager.cpu.cores"], "1")
+        self.assertEqual(spec["flinkConfiguration"]["fs.azure.account.keyprovider.account.blob.core.windows.net"],
+                         "org.apache.flink.fs.azurefs.EnvironmentVariableKeyProvider")
+        for role in ("jobManager", "taskManager"):
+            container = spec[role]["podTemplate"]["spec"]["containers"][0]
+            variable = next(v for v in container["env"] if v["name"] == "AZURE_STORAGE_KEY")
+            self.assertEqual(variable["valueFrom"]["secretKeyRef"]["name"], "azure-storage-key")
+
     def test_standard_matrix(self):
         for provider, (registry, state) in PROFILES.items():
             for query, rate in RATES.items():

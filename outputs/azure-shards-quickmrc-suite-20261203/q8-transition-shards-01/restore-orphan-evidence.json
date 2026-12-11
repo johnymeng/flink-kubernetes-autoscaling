@@ -1,0 +1,46 @@
+{
+  "offset_restore": [
+    {
+      "source": "Persons",
+      "partition": 1,
+      "checkpoint": 12,
+      "restored_next": 3820,
+      "snapshot_next": 3820
+    },
+    {
+      "source": "Persons",
+      "partition": 0,
+      "checkpoint": 12,
+      "restored_next": 3820,
+      "snapshot_next": 3820
+    },
+    {
+      "source": "Auctions",
+      "partition": 0,
+      "checkpoint": 12,
+      "restored_next": 13373,
+      "snapshot_next": 13373
+    },
+    {
+      "source": "Auctions",
+      "partition": 1,
+      "checkpoint": 12,
+      "restored_next": 13373,
+      "snapshot_next": 13373
+    }
+  ],
+  "offset_restore_exact": true,
+  "orphan": "partial-output/2026-12-03--19/.part-0-2.inprogress.9c44a792-cb4a-482d-bfde-0c0bc19d492e",
+  "orphan_size": 115486,
+  "orphan_sha256": "fc818c9bb221e30d6d0e3d487b0f79240d18f1725e626a49edb4b38bcd7d536f",
+  "orphan_lines": 2800,
+  "orphan_is_prefix_of_final_same_part": false,
+  "final_same_part_size": 115678,
+  "orphan_last_complete_row": "70000\t1172\t1512\tU2F1bCBTbWl0aA==\t87974280",
+  "final_same_part_last_row": "90000\t1206\t1649\tUGV0ZXIgU3BlbmNlcg==\t42440767",
+  "orphan_row_multiplicities_all_in_final": true,
+  "orphan_rows_absent_from_final": 0,
+  "orphan_window_ids": [
+    "70000"
+  ]
+}

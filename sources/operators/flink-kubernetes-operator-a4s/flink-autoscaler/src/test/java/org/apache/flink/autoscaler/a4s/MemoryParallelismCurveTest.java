@@ -114,17 +114,41 @@ public class MemoryParallelismCurveTest {
     }
 
     @Test
-    void testFromMissRateCurve_negativeMissRateThrowsException() {
-        MissRateCurve mrc = new MissRateCurve(List.of(new MissRateCurve.Point(100L, 0.5)));
+    void testInfeasiblePrefixDoesNotHideLaterFeasibleParallelism() {
+        MissRateCurve mrc = new MissRateCurve(List.of(new MissRateCurve.Point(1048576L, 0.25)));
+        MemoryParallelismCurve mpc =
+                MemoryParallelismCurve.fromMissRateCurve(100.0, 0.02, 0.01, 1, 3, mrc);
+        assertThat(mpc.getPoints())
+                .extracting(MemoryParallelismCurve.Point::getParallelism)
+                .containsExactly(2, 3);
+        assertThat(mpc.getMemoryMbForParallelism(2)).contains(1.0);
+    }
 
-        assertThrows(
-                IllegalStateException.class,
-                () ->
-                        MemoryParallelismCurve.fromMissRateCurve(
-                                1000.0, // targetThroughput
-                                5e-2, // missLatencySec
-                                5e-3, // hitLatencySec
-                                1, 24, mrc));
+    @Test
+    void testAzureUnsupportedTargetDoesNotBecomeTwelveMiBAllocation() {
+        MissRateCurve mrc =
+                new MissRateCurve(
+                        List.of(
+                                new MissRateCurve.Point(4L << 20, 0.18565),
+                                new MissRateCurve.Point(8L << 20, 0.09327),
+                                new MissRateCurve.Point(12L << 20, 0.06103),
+                                new MissRateCurve.Point(16L << 20, 0.05299),
+                                new MissRateCurve.Point(88L << 20, 0.04262)));
+        MemoryParallelismCurve mpc =
+                MemoryParallelismCurve.fromMissRateCurve(
+                        28729.75, 0.005, 0.000005, 1, 2, mrc);
+        assertThat(mpc.getPoints()).isEmpty();
+    }
+
+    @Test
+    void infeasibleCandidatesDoNotChangeObservedParallelismConversion() {
+        MissRateCurve pooled = new MissRateCurve(List.of(new MissRateCurve.Point(8L << 20, 0.25)));
+        MemoryParallelismCurve mpc =
+                MemoryParallelismCurve.fromMissRateCurve(100.0, 0.02, 0.01, 1, 3, 2, pooled);
+        assertThat(mpc.getPoints())
+                .extracting(MemoryParallelismCurve.Point::getParallelism)
+                .containsExactly(2, 3);
+        assertThat(mpc.getMemoryMbForParallelism(2)).contains(4.0);
     }
 
     @Test
@@ -165,7 +189,7 @@ public class MemoryParallelismCurveTest {
                         5e-6, // hitLatencySec
                         1, 24, mrc);
 
-        assertThat(mpc.getPoints().size()).isEqualTo(24);
+        assertThat(mpc.getPoints()).isEmpty();
     }
 
     @Test

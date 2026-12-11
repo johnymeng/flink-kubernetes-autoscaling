@@ -1,0 +1,867 @@
+{
+  "passed": false,
+  "memory_base_mb": 128,
+  "memory_reservation_semantics": "Common executor reservation added to selected curve memory and subtracted from heuristic search budget; not a calibrated cache conversion",
+  "reserve_activation": "applies to each eligible A4S decision; requested/applied profiles and operator logs retained",
+  "applied_resource_changes": [
+    {
+      "timestamp_epoch": 1797010138.862987,
+      "profiles": {
+        "e5dc3261a4de71d5506237dae352fa0c": {
+          "cpuCores": {
+            "name": "CPU",
+            "value": 0.42857142,
+            "zero": false
+          },
+          "taskHeapMemory": {
+            "bytes": 162019970,
+            "kibiBytes": 158222,
+            "mebiBytes": 154,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "taskOffHeapMemory": {
+            "bytes": 0,
+            "kibiBytes": 0,
+            "mebiBytes": 0,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "managedMemory": {
+            "bytes": 153391689,
+            "kibiBytes": 149796,
+            "mebiBytes": 146,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "networkMemory": {
+            "bytes": 39306620,
+            "kibiBytes": 38385,
+            "mebiBytes": 37,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "extendedResources": {},
+          "totalMemory": {
+            "bytes": 354718279,
+            "kibiBytes": 346404,
+            "mebiBytes": 338,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "operatorsMemory": {
+            "bytes": 315411659,
+            "kibiBytes": 308019,
+            "mebiBytes": 300,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          }
+        },
+        "37bf11d72bb3dcae58e8c3f241d7355a": {
+          "cpuCores": {
+            "name": "CPU",
+            "value": 0.42857142,
+            "zero": false
+          },
+          "taskHeapMemory": {
+            "bytes": 162019970,
+            "kibiBytes": 158222,
+            "mebiBytes": 154,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "taskOffHeapMemory": {
+            "bytes": 0,
+            "kibiBytes": 0,
+            "mebiBytes": 0,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "managedMemory": {
+            "bytes": 153391689,
+            "kibiBytes": 149796,
+            "mebiBytes": 146,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "networkMemory": {
+            "bytes": 39306620,
+            "kibiBytes": 38385,
+            "mebiBytes": 37,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "extendedResources": {},
+          "totalMemory": {
+            "bytes": 354718279,
+            "kibiBytes": 346404,
+            "mebiBytes": 338,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "operatorsMemory": {
+            "bytes": 315411659,
+            "kibiBytes": 308019,
+            "mebiBytes": 300,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          }
+        },
+        "d5c42c53fc79853c32063f2a0f754f1e": {
+          "cpuCores": {
+            "name": "CPU",
+            "value": 0.42857142,
+            "zero": false
+          },
+          "taskHeapMemory": {
+            "bytes": 162019970,
+            "kibiBytes": 158222,
+            "mebiBytes": 154,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "taskOffHeapMemory": {
+            "bytes": 0,
+            "kibiBytes": 0,
+            "mebiBytes": 0,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "managedMemory": {
+            "bytes": 153391689,
+            "kibiBytes": 149796,
+            "mebiBytes": 146,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "networkMemory": {
+            "bytes": 39306620,
+            "kibiBytes": 38385,
+            "mebiBytes": 37,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "extendedResources": {},
+          "totalMemory": {
+            "bytes": 354718279,
+            "kibiBytes": 346404,
+            "mebiBytes": 338,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "operatorsMemory": {
+            "bytes": 315411659,
+            "kibiBytes": 308019,
+            "mebiBytes": 300,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          }
+        }
+      }
+    },
+    {
+      "timestamp_epoch": 1797010869.8334637,
+      "profiles": {
+        "e5dc3261a4de71d5506237dae352fa0c": null,
+        "37bf11d72bb3dcae58e8c3f241d7355a": {
+          "cpuCores": {
+            "name": "CPU",
+            "value": 0.42857142,
+            "zero": false
+          },
+          "taskHeapMemory": {
+            "bytes": 162019970,
+            "kibiBytes": 158222,
+            "mebiBytes": 154,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "taskOffHeapMemory": {
+            "bytes": 0,
+            "kibiBytes": 0,
+            "mebiBytes": 0,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "managedMemory": {
+            "bytes": 153391689,
+            "kibiBytes": 149796,
+            "mebiBytes": 146,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "networkMemory": {
+            "bytes": 39306620,
+            "kibiBytes": 38385,
+            "mebiBytes": 37,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "extendedResources": {},
+          "totalMemory": {
+            "bytes": 354718279,
+            "kibiBytes": 346404,
+            "mebiBytes": 338,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "operatorsMemory": {
+            "bytes": 315411659,
+            "kibiBytes": 308019,
+            "mebiBytes": 300,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          }
+        },
+        "d5c42c53fc79853c32063f2a0f754f1e": {
+          "cpuCores": {
+            "name": "CPU",
+            "value": 0.42857142,
+            "zero": false
+          },
+          "taskHeapMemory": {
+            "bytes": 162019970,
+            "kibiBytes": 158222,
+            "mebiBytes": 154,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "taskOffHeapMemory": {
+            "bytes": 0,
+            "kibiBytes": 0,
+            "mebiBytes": 0,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "managedMemory": {
+            "bytes": 153391689,
+            "kibiBytes": 149796,
+            "mebiBytes": 146,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "networkMemory": {
+            "bytes": 39306620,
+            "kibiBytes": 38385,
+            "mebiBytes": 37,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "extendedResources": {},
+          "totalMemory": {
+            "bytes": 354718279,
+            "kibiBytes": 346404,
+            "mebiBytes": 338,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "operatorsMemory": {
+            "bytes": 315411659,
+            "kibiBytes": 308019,
+            "mebiBytes": 300,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          }
+        }
+      }
+    }
+  ],
+  "attempt_roster_changes": [
+    {
+      "timestamp_epoch": 1797010138.862987,
+      "roster": {
+        "e5dc3261a4de71d5506237dae352fa0c": [
+          [
+            0,
+            0
+          ],
+          [
+            1,
+            0
+          ]
+        ],
+        "d5c42c53fc79853c32063f2a0f754f1e": [
+          [
+            0,
+            0
+          ],
+          [
+            1,
+            0
+          ]
+        ],
+        "37bf11d72bb3dcae58e8c3f241d7355a": [
+          [
+            0,
+            0
+          ],
+          [
+            1,
+            0
+          ]
+        ]
+      }
+    }
+  ],
+  "startup_checkpoint": {
+    "className": "completed",
+    "id": 1,
+    "status": "COMPLETED",
+    "is_savepoint": false,
+    "savepointFormat": null,
+    "trigger_timestamp": 1797010142712,
+    "latest_ack_timestamp": 1797010142875,
+    "checkpointed_size": 41760,
+    "state_size": 41760,
+    "end_to_end_duration": 163,
+    "alignment_buffered": 0,
+    "processed_data": 0,
+    "persisted_data": 0,
+    "num_subtasks": 6,
+    "num_acknowledged_subtasks": 6,
+    "checkpoint_type": "CHECKPOINT",
+    "tasks": {},
+    "external_path": "file:/a4s-run-state/checkpoints/477617d88f09ddc4e3b1ce303afe27b3/chk-1",
+    "discarded": false
+  },
+  "startup_qualified_epoch": 1797010149.8427012,
+  "finished_epoch": 1797010883.313295,
+  "checkpoint_evidence": {
+    "counts": {
+      "restored": 0,
+      "total": 76,
+      "in_progress": 0,
+      "completed": 74,
+      "failed": 2
+    },
+    "summary": {
+      "checkpointed_size": {
+        "min": 41760,
+        "max": 693615971,
+        "avg": 168660295,
+        "p50": 60465797.5,
+        "p90": 401879228.5,
+        "p95": 523155329.25,
+        "p99": 693615971.0,
+        "p999": 693615971.0
+      },
+      "state_size": {
+        "min": 41760,
+        "max": 2208584941,
+        "avg": 739115638,
+        "p50": 474640335.0,
+        "p90": 1806475893.5,
+        "p95": 2023833704.5,
+        "p99": 2208584941.0,
+        "p999": 2208584941.0
+      },
+      "end_to_end_duration": {
+        "min": 51,
+        "max": 56349,
+        "avg": 5154,
+        "p50": 2042.5,
+        "p90": 11322.0,
+        "p95": 12962.75,
+        "p99": 56349.0,
+        "p999": 56349.0
+      },
+      "alignment_buffered": {
+        "min": 0,
+        "max": 0,
+        "avg": 0,
+        "p50": 0.0,
+        "p90": 0.0,
+        "p95": 0.0,
+        "p99": 0.0,
+        "p999": 0.0
+      },
+      "processed_data": {
+        "min": 0,
+        "max": 797681,
+        "avg": 147527,
+        "p50": 48141.0,
+        "p90": 633830.0,
+        "p95": 674603.0,
+        "p99": 797681.0,
+        "p999": 797681.0
+      },
+      "persisted_data": {
+        "min": 0,
+        "max": 0,
+        "avg": 0,
+        "p50": 0.0,
+        "p90": 0.0,
+        "p95": 0.0,
+        "p99": 0.0,
+        "p999": 0.0
+      }
+    },
+    "latest": {
+      "completed": {
+        "className": "completed",
+        "id": 75,
+        "status": "COMPLETED",
+        "is_savepoint": false,
+        "savepointFormat": null,
+        "trigger_timestamp": 1797010881151,
+        "latest_ack_timestamp": 1797010882958,
+        "checkpointed_size": 98323189,
+        "state_size": 486612309,
+        "end_to_end_duration": 1807,
+        "alignment_buffered": 0,
+        "processed_data": 0,
+        "persisted_data": 0,
+        "num_subtasks": 6,
+        "num_acknowledged_subtasks": 6,
+        "checkpoint_type": "CHECKPOINT",
+        "tasks": {},
+        "external_path": "file:/a4s-run-state/checkpoints/477617d88f09ddc4e3b1ce303afe27b3/chk-75",
+        "discarded": true
+      },
+      "savepoint": null,
+      "failed": {
+        "className": "failed",
+        "id": 76,
+        "status": "FAILED",
+        "is_savepoint": false,
+        "savepointFormat": null,
+        "trigger_timestamp": 1797010882980,
+        "latest_ack_timestamp": 1797010882999,
+        "checkpointed_size": 0,
+        "state_size": 0,
+        "end_to_end_duration": 28,
+        "alignment_buffered": 0,
+        "processed_data": 0,
+        "persisted_data": 0,
+        "num_subtasks": 6,
+        "num_acknowledged_subtasks": 2,
+        "checkpoint_type": "CHECKPOINT",
+        "tasks": {},
+        "failure_timestamp": 1797010883008,
+        "failure_message": "TaskManager received a checkpoint request for unknown task 8c47745f3016385cf9544885a42609c6_d5c42c53fc79853c32063f2a0f754f1e_0_0. Failure reason: Task local checkpoint failure."
+      },
+      "restored": null
+    },
+    "history": [
+      {
+        "className": "failed",
+        "id": 76,
+        "status": "FAILED",
+        "is_savepoint": false,
+        "savepointFormat": null,
+        "trigger_timestamp": 1797010882980,
+        "latest_ack_timestamp": 1797010882999,
+        "checkpointed_size": 0,
+        "state_size": 0,
+        "end_to_end_duration": 28,
+        "alignment_buffered": 0,
+        "processed_data": 0,
+        "persisted_data": 0,
+        "num_subtasks": 6,
+        "num_acknowledged_subtasks": 2,
+        "checkpoint_type": "CHECKPOINT",
+        "tasks": {},
+        "failure_timestamp": 1797010883008,
+        "failure_message": "TaskManager received a checkpoint request for unknown task 8c47745f3016385cf9544885a42609c6_d5c42c53fc79853c32063f2a0f754f1e_0_0. Failure reason: Task local checkpoint failure."
+      },
+      {
+        "className": "completed",
+        "id": 75,
+        "status": "COMPLETED",
+        "is_savepoint": false,
+        "savepointFormat": null,
+        "trigger_timestamp": 1797010881151,
+        "latest_ack_timestamp": 1797010882958,
+        "checkpointed_size": 98323189,
+        "state_size": 486612309,
+        "end_to_end_duration": 1807,
+        "alignment_buffered": 0,
+        "processed_data": 0,
+        "persisted_data": 0,
+        "num_subtasks": 6,
+        "num_acknowledged_subtasks": 6,
+        "checkpoint_type": "CHECKPOINT",
+        "tasks": {},
+        "external_path": "file:/a4s-run-state/checkpoints/477617d88f09ddc4e3b1ce303afe27b3/chk-75",
+        "discarded": true
+      },
+      {
+        "className": "completed",
+        "id": 74,
+        "status": "COMPLETED",
+        "is_savepoint": false,
+        "savepointFormat": null,
+        "trigger_timestamp": 1797010872713,
+        "latest_ack_timestamp": 1797010874659,
+        "checkpointed_size": 39863691,
+        "state_size": 448286190,
+        "end_to_end_duration": 1946,
+        "alignment_buffered": 0,
+        "processed_data": 403083,
+        "persisted_data": 0,
+        "num_subtasks": 6,
+        "num_acknowledged_subtasks": 6,
+        "checkpoint_type": "CHECKPOINT",
+        "tasks": {},
+        "external_path": "file:/a4s-run-state/checkpoints/477617d88f09ddc4e3b1ce303afe27b3/chk-74",
+        "discarded": true
+      },
+      {
+        "className": "completed",
+        "id": 73,
+        "status": "COMPLETED",
+        "is_savepoint": false,
+        "savepointFormat": null,
+        "trigger_timestamp": 1797010871611,
+        "latest_ack_timestamp": 1797010872065,
+        "checkpointed_size": 14191933,
+        "state_size": 408662644,
+        "end_to_end_duration": 454,
+        "alignment_buffered": 0,
+        "processed_data": 135764,
+        "persisted_data": 0,
+        "num_subtasks": 6,
+        "num_acknowledged_subtasks": 6,
+        "checkpoint_type": "CHECKPOINT",
+        "tasks": {},
+        "external_path": "file:/a4s-run-state/checkpoints/477617d88f09ddc4e3b1ce303afe27b3/chk-73",
+        "discarded": true
+      },
+      {
+        "className": "completed",
+        "id": 72,
+        "status": "COMPLETED",
+        "is_savepoint": false,
+        "savepointFormat": null,
+        "trigger_timestamp": 1797010871297,
+        "latest_ack_timestamp": 1797010871563,
+        "checkpointed_size": 6780952,
+        "state_size": 423514640,
+        "end_to_end_duration": 266,
+        "alignment_buffered": 0,
+        "processed_data": 858,
+        "persisted_data": 0,
+        "num_subtasks": 6,
+        "num_acknowledged_subtasks": 6,
+        "checkpoint_type": "CHECKPOINT",
+        "tasks": {},
+        "external_path": "file:/a4s-run-state/checkpoints/477617d88f09ddc4e3b1ce303afe27b3/chk-72",
+        "discarded": true
+      },
+      {
+        "className": "completed",
+        "id": 71,
+        "status": "COMPLETED",
+        "is_savepoint": false,
+        "savepointFormat": null,
+        "trigger_timestamp": 1797010870960,
+        "latest_ack_timestamp": 1797010871254,
+        "checkpointed_size": 8463462,
+        "state_size": 416853910,
+        "end_to_end_duration": 294,
+        "alignment_buffered": 0,
+        "processed_data": 1102,
+        "persisted_data": 0,
+        "num_subtasks": 6,
+        "num_acknowledged_subtasks": 6,
+        "checkpoint_type": "CHECKPOINT",
+        "tasks": {},
+        "external_path": "file:/a4s-run-state/checkpoints/477617d88f09ddc4e3b1ce303afe27b3/chk-71",
+        "discarded": true
+      },
+      {
+        "className": "completed",
+        "id": 70,
+        "status": "COMPLETED",
+        "is_savepoint": false,
+        "savepointFormat": null,
+        "trigger_timestamp": 1797010869372,
+        "latest_ack_timestamp": 1797010870922,
+        "checkpointed_size": 48594973,
+        "state_size": 462668361,
+        "end_to_end_duration": 1550,
+        "alignment_buffered": 0,
+        "processed_data": 0,
+        "persisted_data": 0,
+        "num_subtasks": 6,
+        "num_acknowledged_subtasks": 6,
+        "checkpoint_type": "CHECKPOINT",
+        "tasks": {},
+        "external_path": "file:/a4s-run-state/checkpoints/477617d88f09ddc4e3b1ce303afe27b3/chk-70",
+        "discarded": true
+      },
+      {
+        "className": "failed",
+        "id": 69,
+        "status": "FAILED",
+        "is_savepoint": false,
+        "savepointFormat": null,
+        "trigger_timestamp": 1797010869091,
+        "latest_ack_timestamp": -1,
+        "checkpointed_size": 566,
+        "state_size": 566,
+        "end_to_end_duration": 206,
+        "alignment_buffered": 0,
+        "processed_data": 0,
+        "persisted_data": 0,
+        "num_subtasks": 6,
+        "num_acknowledged_subtasks": 0,
+        "checkpoint_type": "CHECKPOINT",
+        "tasks": {},
+        "failure_timestamp": 1797010869297,
+        "failure_message": "TaskManager received a checkpoint request for unknown task 8c47745f3016385cf9544885a42609c6_e5dc3261a4de71d5506237dae352fa0c_0_0. Failure reason: Task local checkpoint failure."
+      },
+      {
+        "className": "completed",
+        "id": 68,
+        "status": "COMPLETED",
+        "is_savepoint": false,
+        "savepointFormat": null,
+        "trigger_timestamp": 1797010812711,
+        "latest_ack_timestamp": 1797010869060,
+        "checkpointed_size": 417868818,
+        "state_size": 417868818,
+        "end_to_end_duration": 56349,
+        "alignment_buffered": 0,
+        "processed_data": 665882,
+        "persisted_data": 0,
+        "num_subtasks": 6,
+        "num_acknowledged_subtasks": 6,
+        "checkpoint_type": "CHECKPOINT",
+        "tasks": {},
+        "external_path": "file:/a4s-run-state/checkpoints/477617d88f09ddc4e3b1ce303afe27b3/chk-68",
+        "discarded": true
+      },
+      {
+        "className": "completed",
+        "id": 67,
+        "status": "COMPLETED",
+        "is_savepoint": false,
+        "savepointFormat": null,
+        "trigger_timestamp": 1797010804171,
+        "latest_ack_timestamp": 1797010810273,
+        "checkpointed_size": 84034210,
+        "state_size": 2208584941,
+        "end_to_end_duration": 6102,
+        "alignment_buffered": 0,
+        "processed_data": 143750,
+        "persisted_data": 0,
+        "num_subtasks": 6,
+        "num_acknowledged_subtasks": 6,
+        "checkpoint_type": "CHECKPOINT",
+        "tasks": {},
+        "external_path": "file:/a4s-run-state/checkpoints/477617d88f09ddc4e3b1ce303afe27b3/chk-67",
+        "discarded": true
+      }
+    ]
+  },
+  "error": "RuntimeError('kubectl failed: cp q8-cal-p2-20261211-evidence:/a4s-run-state/output /home/jzhang/workspace/flink-kubernetes-autoscaling/outputs/azure-p2-20261211/q8-cal-p2-20261211/committed-output: error: unexpected EOF\\n')",
+  "actuation_qualification": {
+    "actions": [
+      {
+        "action": 1,
+        "first_observed_epoch": 1797010869.8334637,
+        "outcome": "incomplete",
+        "reasons": [
+          "incomplete_running_roster"
+        ],
+        "native_target_seen": false,
+        "required_profiles": {},
+        "required_parallelisms": {},
+        "baseline_applied": {
+          "profiles": {
+            "e5dc3261a4de71d5506237dae352fa0c": {
+              "cpuCores": {
+                "name": "CPU",
+                "value": 0.42857142,
+                "zero": false
+              },
+              "taskHeapMemory": {
+                "bytes": 162019970,
+                "kibiBytes": 158222,
+                "mebiBytes": 154,
+                "gibiBytes": 0,
+                "tebiBytes": 0
+              },
+              "taskOffHeapMemory": {
+                "bytes": 0,
+                "kibiBytes": 0,
+                "mebiBytes": 0,
+                "gibiBytes": 0,
+                "tebiBytes": 0
+              },
+              "managedMemory": {
+                "bytes": 153391689,
+                "kibiBytes": 149796,
+                "mebiBytes": 146,
+                "gibiBytes": 0,
+                "tebiBytes": 0
+              },
+              "networkMemory": {
+                "bytes": 39306620,
+                "kibiBytes": 38385,
+                "mebiBytes": 37,
+                "gibiBytes": 0,
+                "tebiBytes": 0
+              },
+              "extendedResources": {},
+              "totalMemory": {
+                "bytes": 354718279,
+                "kibiBytes": 346404,
+                "mebiBytes": 338,
+                "gibiBytes": 0,
+                "tebiBytes": 0
+              },
+              "operatorsMemory": {
+                "bytes": 315411659,
+                "kibiBytes": 308019,
+                "mebiBytes": 300,
+                "gibiBytes": 0,
+                "tebiBytes": 0
+              }
+            },
+            "37bf11d72bb3dcae58e8c3f241d7355a": {
+              "cpuCores": {
+                "name": "CPU",
+                "value": 0.42857142,
+                "zero": false
+              },
+              "taskHeapMemory": {
+                "bytes": 162019970,
+                "kibiBytes": 158222,
+                "mebiBytes": 154,
+                "gibiBytes": 0,
+                "tebiBytes": 0
+              },
+              "taskOffHeapMemory": {
+                "bytes": 0,
+                "kibiBytes": 0,
+                "mebiBytes": 0,
+                "gibiBytes": 0,
+                "tebiBytes": 0
+              },
+              "managedMemory": {
+                "bytes": 153391689,
+                "kibiBytes": 149796,
+                "mebiBytes": 146,
+                "gibiBytes": 0,
+                "tebiBytes": 0
+              },
+              "networkMemory": {
+                "bytes": 39306620,
+                "kibiBytes": 38385,
+                "mebiBytes": 37,
+                "gibiBytes": 0,
+                "tebiBytes": 0
+              },
+              "extendedResources": {},
+              "totalMemory": {
+                "bytes": 354718279,
+                "kibiBytes": 346404,
+                "mebiBytes": 338,
+                "gibiBytes": 0,
+                "tebiBytes": 0
+              },
+              "operatorsMemory": {
+                "bytes": 315411659,
+                "kibiBytes": 308019,
+                "mebiBytes": 300,
+                "gibiBytes": 0,
+                "tebiBytes": 0
+              }
+            },
+            "d5c42c53fc79853c32063f2a0f754f1e": {
+              "cpuCores": {
+                "name": "CPU",
+                "value": 0.42857142,
+                "zero": false
+              },
+              "taskHeapMemory": {
+                "bytes": 162019970,
+                "kibiBytes": 158222,
+                "mebiBytes": 154,
+                "gibiBytes": 0,
+                "tebiBytes": 0
+              },
+              "taskOffHeapMemory": {
+                "bytes": 0,
+                "kibiBytes": 0,
+                "mebiBytes": 0,
+                "gibiBytes": 0,
+                "tebiBytes": 0
+              },
+              "managedMemory": {
+                "bytes": 153391689,
+                "kibiBytes": 149796,
+                "mebiBytes": 146,
+                "gibiBytes": 0,
+                "tebiBytes": 0
+              },
+              "networkMemory": {
+                "bytes": 39306620,
+                "kibiBytes": 38385,
+                "mebiBytes": 37,
+                "gibiBytes": 0,
+                "tebiBytes": 0
+              },
+              "extendedResources": {},
+              "totalMemory": {
+                "bytes": 354718279,
+                "kibiBytes": 346404,
+                "mebiBytes": 338,
+                "gibiBytes": 0,
+                "tebiBytes": 0
+              },
+              "operatorsMemory": {
+                "bytes": 315411659,
+                "kibiBytes": 308019,
+                "mebiBytes": 300,
+                "gibiBytes": 0,
+                "tebiBytes": 0
+              }
+            }
+          },
+          "roster": {
+            "e5dc3261a4de71d5506237dae352fa0c": [
+              [
+                0,
+                0
+              ],
+              [
+                1,
+                0
+              ]
+            ],
+            "d5c42c53fc79853c32063f2a0f754f1e": [
+              [
+                0,
+                0
+              ],
+              [
+                1,
+                0
+              ]
+            ],
+            "37bf11d72bb3dcae58e8c3f241d7355a": [
+              [
+                0,
+                0
+              ],
+              [
+                1,
+                0
+              ]
+            ]
+          }
+        }
+      }
+    ],
+    "incomplete_actions": [
+      1
+    ],
+    "all_observed_actions_qualified": false,
+    "restoration_required": false,
+    "observed_restored_checkpoint_ids": [],
+    "unsupported_job_id_changes": []
+  }
+}

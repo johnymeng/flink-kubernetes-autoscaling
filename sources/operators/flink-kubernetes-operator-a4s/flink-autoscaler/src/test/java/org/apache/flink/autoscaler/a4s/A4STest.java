@@ -41,6 +41,35 @@ import static org.assertj.core.api.Assertions.assertThat;
 /** Tests for {@link A4S}. */
 public class A4STest {
 
+    @Test
+    void testEmptyAndUnsupportedCurvesDoNotProduceMemoryOverrides() {
+        JobVertexID operator = new JobVertexID();
+        A4S a4s = new A4S(new JobTopology(new VertexInfo(operator, Map.of(), 1, 100)),
+                new EvaluatedMetrics(Map.of(), Map.of()), Map.of());
+        for (MemoryParallelismCurve curve : List.of(
+                new MemoryParallelismCurve(1000, List.of()),
+                new MemoryParallelismCurve(1000, List.of(new MemoryParallelismCurve.Point(1, 12))))) {
+            assertThat(a4s.place(Map.of(operator, 2), Map.of(operator, curve), 600).orElseThrow())
+                    .doesNotContainKey(operator);
+            assertThat(a4s.increaseParallelism(Map.of(operator, 2), Map.of(operator, curve))).isEmpty();
+        }
+    }
+
+    @Test
+    void testSparseCurveSearchJumpsToNextFeasiblePoint() {
+        JobVertexID operator = new JobVertexID();
+        MemoryParallelismCurve curve = new MemoryParallelismCurve(1000, List.of(
+                new MemoryParallelismCurve.Point(2, 800),
+                new MemoryParallelismCurve.Point(4, 300)));
+        EvaluatedMetrics metrics = new EvaluatedMetrics(Map.of(operator, Map.of()), Map.of(),
+                Map.of(operator, curve), Map.of());
+        A4S a4s = new A4S(new JobTopology(new VertexInfo(operator, Map.of(), 1, 100)),
+                metrics, Map.of(operator, new ScalingSummary(1, 1, Map.of())));
+        A4S.Decision decision = a4s.makeDecision(new Configuration()).get(operator);
+        assertThat(decision.getParallelism()).isEqualTo(4);
+        assertThat(decision.getMemoryMB()).isEqualTo(300);
+    }
+
     // ==================== Tests for place method ====================
 
     @Test

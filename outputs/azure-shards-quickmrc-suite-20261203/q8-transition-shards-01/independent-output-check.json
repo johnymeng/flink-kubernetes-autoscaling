@@ -1,0 +1,30 @@
+{
+  "passed": false,
+  "pending_files": [
+    "2026-12-03--19/.part-0-2.inprogress.9c44a792-cb4a-482d-bfde-0c0bc19d492e"
+  ],
+  "expected_rows": 167750,
+  "committed_rows": 167750,
+  "committed_parts": 14,
+  "missing_rows": 0,
+  "extra_rows": 0,
+  "missing_examples": [],
+  "extra_examples": [],
+  "oracle_sha256": "f71242253bf4651a67833df3fefd691aac5052ad604559e459a537637919d7b2",
+  "part_sha256": {
+    "2026-12-03--19/part-0-0": "4d2de650165722e068f65f8161cc4cf7916481aeacff547f9ba3b0a42d6e6dfc",
+    "2026-12-03--19/part-0-1": "b145396c9231c7cb68d3c8ea38f9b664d87beffcf2e16fab57599c6f24c47448",
+    "2026-12-03--19/part-0-2": "3d958dbd5553628e614df543f00cffec39e7675e4dcab80667b2945853726a5a",
+    "2026-12-03--19/part-0-3": "09046cacfe743f2d917a1a4a028fa97a61e2b5337d68de827d15ea6f0254eb1a",
+    "2026-12-03--19/part-0-4": "05efd7dcc846d92f5248ab1cfa3a2273ed6a56b608d1b66f1dfd2d52acc39e71",
+    "2026-12-03--19/part-0-5": "89352f60121090c91f462a4796d57e6bb71716991e68b2a944ca0b9b7b3fb142",
+    "2026-12-03--19/part-0-6": "13be7d664e9346ae29832472ec5a4f57b5f3e4756113a235a8a3f4c80f1cc903",
+    "2026-12-03--19/part-0-7": "34b50dea6631f50cc1006fbfc60540168b5632319207f95e2680bd4d3beef35b",
+    "2026-12-03--19/part-1-2": "3bd1db5fe15c1702bb08bc9bb57f7fd2ee3ea853e0aead3222dc536984f0dbe2",
+    "2026-12-03--19/part-1-3": "4f79266763e08c48765404db9b680f9653fc96dd8ffa177d6edc64c45be52d6f",
+    "2026-12-03--19/part-1-4": "06c7fc3486c42142c59be09356ef488debaee3ff9a55bf72c9f1a6ccf98f79aa",
+    "2026-12-03--19/part-1-5": "fec2221355cd7e56d31c6b8235aeb75056e0b9d8a3e8a7b86b4f93dfacf65eb8",
+    "2026-12-03--19/part-1-6": "927657c0368a7944ac09b54d76c2c4e1593732965e2f94a6b53e0fb87c2965b2",
+    "2026-12-03--19/part-1-7": "5ffa94c0c32d55cf428be7d74a7b8ac9cf0b44fb1734a0fc6054ec31fe22c9fd"
+  }
+}

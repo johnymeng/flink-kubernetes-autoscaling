@@ -1,0 +1,12 @@
+{
+  "run_control.py": "6dfd21b0ba6898b63c2bec4a112301112803e19191560f23577971751add72a0",
+  "verify_output.py": "cd4b2c05454aa2827b643eae3b16b773dae66e0697d7ddcbd379ffabe8110841",
+  "verify_output_external.py": "3dc3c95e97ef5dff3be87c3efdcf54b9c470242ce855eee903ce951a19ae1954",
+  "workload/pom.xml": "314a8bcb507d2ea09d6878d53fb69afa7da91727c927c1a6e618cebc020ee25d",
+  "workload/src/main/java/be/uclouvain/gepiciad/sources/Q8InputPlan.java": "934eea93864831b70ccbb9b047109089f5600f5286d2b1c8037446a849c57371",
+  "workload/src/main/java/be/uclouvain/gepiciad/sources/Q8ReplaySource.java": "66ff017ddf6c4b2e058cc6349a7f362e1f88cd3bbc12ceca617c7fa110189fcc",
+  "workload/src/main/java/be/uclouvain/gepiciad/sources/Q8Oracle.java": "f6e2e5e1e2d72cb5b4390cd865dfb2f6a50ffa55454a670d3fb97cd13a3fb7d7",
+  "workload/src/main/java/be/uclouvain/gepiciad/nexmark/Query8.java": "7cb1e25f8d04c251050bbdefd8cc15b3dc4b391ee9f6b5b2c70fd07aa2841db9",
+  "workload_jar": "6036253a4d3feada8e2814c6f0560a4f76abfc776caa0e6a37ea7ed7c5104ad0",
+  "oracle_jar": "6036253a4d3feada8e2814c6f0560a4f76abfc776caa0e6a37ea7ed7c5104ad0"
+}

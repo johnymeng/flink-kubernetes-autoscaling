@@ -1,0 +1,227 @@
+{
+    "apiVersion": "v1",
+    "kind": "Node",
+    "metadata": {
+        "annotations": {
+            "alpha.kubernetes.io/provided-node-ip": "10.0.0.4",
+            "flannel.alpha.coreos.com/backend-data": "{\"VNI\":1,\"VtepMAC\":\"f2:47:e2:48:1e:4a\"}",
+            "flannel.alpha.coreos.com/backend-type": "vxlan",
+            "flannel.alpha.coreos.com/kube-subnet-manager": "true",
+            "flannel.alpha.coreos.com/public-ip": "10.0.0.4",
+            "k3s.io/hostname": "a4s-k3s-smoke",
+            "k3s.io/internal-ip": "10.0.0.4",
+            "k3s.io/node-args": "[\"server\",\"--disable\",\"traefik\",\"--disable\",\"servicelb\",\"--node-label\",\"workload=flink\"]",
+            "k3s.io/node-config-hash": "7FHLE344TLK64LVXJSMGMXLQUJSLJW7PTXEK57SXPYFMLQ3E363Q====",
+            "k3s.io/node-env": "{}",
+            "node.alpha.kubernetes.io/ttl": "0",
+            "volumes.kubernetes.io/controller-managed-attach-detach": "true"
+        },
+        "creationTimestamp": "2026-12-03T02:10:34Z",
+        "finalizers": [
+            "wrangler.cattle.io/node"
+        ],
+        "labels": {
+            "beta.kubernetes.io/arch": "amd64",
+            "beta.kubernetes.io/instance-type": "k3s",
+            "beta.kubernetes.io/os": "linux",
+            "kubernetes.io/arch": "amd64",
+            "kubernetes.io/hostname": "a4s-k3s-smoke",
+            "kubernetes.io/os": "linux",
+            "node-role.kubernetes.io/control-plane": "true",
+            "node.kubernetes.io/instance-type": "k3s",
+            "workload": "flink"
+        },
+        "name": "a4s-k3s-smoke",
+        "resourceVersion": "19391",
+        "uid": "64b3cd91-46f7-4157-b584-70ff44baa378"
+    },
+    "spec": {
+        "podCIDR": "10.42.0.0/24",
+        "podCIDRs": [
+            "10.42.0.0/24"
+        ],
+        "providerID": "k3s://a4s-k3s-smoke"
+    },
+    "status": {
+        "addresses": [
+            {
+                "address": "10.0.0.4",
+                "type": "InternalIP"
+            },
+            {
+                "address": "a4s-k3s-smoke",
+                "type": "Hostname"
+            }
+        ],
+        "allocatable": {
+            "cpu": "4",
+            "ephemeral-storage": "62173523510",
+            "hugepages-1Gi": "0",
+            "hugepages-2Mi": "0",
+            "memory": "16367504Ki",
+            "pods": "110"
+        },
+        "capacity": {
+            "cpu": "4",
+            "ephemeral-storage": "65445814272",
+            "hugepages-1Gi": "0",
+            "hugepages-2Mi": "0",
+            "memory": "16367504Ki",
+            "pods": "110"
+        },
+        "conditions": [
+            {
+                "lastHeartbeatTime": "2026-12-11T17:27:09Z",
+                "lastTransitionTime": "2026-12-03T02:10:34Z",
+                "message": "kubelet has sufficient memory available",
+                "reason": "KubeletHasSufficientMemory",
+                "status": "False",
+                "type": "MemoryPressure"
+            },
+            {
+                "lastHeartbeatTime": "2026-12-11T17:27:09Z",
+                "lastTransitionTime": "2026-12-03T02:10:34Z",
+                "message": "kubelet has no disk pressure",
+                "reason": "KubeletHasNoDiskPressure",
+                "status": "False",
+                "type": "DiskPressure"
+            },
+            {
+                "lastHeartbeatTime": "2026-12-11T17:27:09Z",
+                "lastTransitionTime": "2026-12-03T02:10:34Z",
+                "message": "kubelet has sufficient PID available",
+                "reason": "KubeletHasSufficientPID",
+                "status": "False",
+                "type": "PIDPressure"
+            },
+            {
+                "lastHeartbeatTime": "2026-12-11T17:27:09Z",
+                "lastTransitionTime": "2026-12-03T02:10:34Z",
+                "message": "kubelet is posting ready status",
+                "reason": "KubeletReady",
+                "status": "True",
+                "type": "Ready"
+            }
+        ],
+        "daemonEndpoints": {
+            "kubeletEndpoint": {
+                "Port": 10250
+            }
+        },
+        "declaredFeatures": [
+            "ExtendWebSocketsToKubelet",
+            "InPlacePodLevelResourcesVerticalScaling",
+            "InPlacePodVerticalScalingInitContainers",
+            "RestartAllContainersOnContainerExits"
+        ],
+        "features": {
+            "supplementalGroupsPolicy": true
+        },
+        "images": [
+            {
+                "names": [
+                    "docker.io/library/import-2026-12-03@sha256:4f9c7e768699ccbefaf1808ba5ee1fccfffa06abe49aa70e11c17461419cfa18",
+                    "localhost/a4s-q8-timed:71cbf577"
+                ],
+                "sizeBytes": 1782792644
+            },
+            {
+                "names": [
+                    "docker.io/library/import-2026-12-03@sha256:4f472082802e2a40cca2adff9499254da17a21681d76e113f23baa0500d708b4",
+                    "localhost/a4s-q8-isolated:20261203"
+                ],
+                "sizeBytes": 1682443206
+            },
+            {
+                "names": [
+                    "localhost/a4s-q8:71cbf577"
+                ],
+                "sizeBytes": 1604172198
+            },
+            {
+                "names": [
+                    "localhost/a4s-operator-feasible:20261203"
+                ],
+                "sizeBytes": 486036227
+            },
+            {
+                "names": [
+                    "docker.io/library/import-2026-12-03@sha256:56e1cd516c4f654a7fd2743ddb30d4f93199fa4f0c8347b824d6c9bb255b5670",
+                    "localhost/a4s-operator:71cbf577"
+                ],
+                "sizeBytes": 382369563
+            },
+            {
+                "names": [
+                    "docker.io/rancher/klipper-helm@sha256:391ec9f4824d631c49b52c1e3d10e4a2ced37a784afd75852e34bb2a6c7309b1",
+                    "docker.io/rancher/klipper-helm:v0.13.3-build20261021"
+                ],
+                "sizeBytes": 77490339
+            },
+            {
+                "names": [
+                    "docker.io/rancher/mirrored-coredns-coredns@sha256:7efd3c635b03efd68c4e8398fc45f0d993d0e9ab016f72c1cefb0fd6d01aa286",
+                    "docker.io/rancher/mirrored-coredns-coredns:1.14.7"
+                ],
+                "sizeBytes": 24261571
+            },
+            {
+                "names": [
+                    "docker.io/rancher/mirrored-metrics-server@sha256:d9862115e7c7881280d3d75ca26bda8ffc0fc213315979575bf23ce9826205c0",
+                    "docker.io/rancher/mirrored-metrics-server:v0.9.0"
+                ],
+                "sizeBytes": 23258428
+            },
+            {
+                "names": [
+                    "docker.io/rancher/local-path-provisioner@sha256:e757967a5ec338f6a9b371c5a9688bedaa8c3578ea3dd4db329ea0084be0a86f",
+                    "docker.io/rancher/local-path-provisioner:v0.0.37"
+                ],
+                "sizeBytes": 15066012
+            },
+            {
+                "names": [
+                    "docker.io/rancher/mirrored-pause@sha256:f548e0e8e3dc1896ca956272154dde3314e8cc4fde0a57577ee9fa1c63f5baf4",
+                    "docker.io/rancher/mirrored-pause:3.10.2"
+                ],
+                "sizeBytes": 320805
+            }
+        ],
+        "nodeInfo": {
+            "architecture": "amd64",
+            "bootID": "e3079e83-4282-4784-83f4-188095ed7e7a",
+            "containerRuntimeVersion": "containerd://2.3.7-k3s1",
+            "kernelVersion": "7.0.0-1020-azure",
+            "kubeProxyVersion": "",
+            "kubeletVersion": "v1.37.2+k3s1",
+            "machineID": "b2549fc1dff245308f3adcbb0ab0bfea",
+            "operatingSystem": "linux",
+            "osImage": "Ubuntu 24.04.5 LTS",
+            "runningInUserNamespace": false,
+            "systemUUID": "e700e49a-dd1c-42b3-a6e5-f9a5b06ef052"
+        },
+        "runtimeHandlers": [
+            {
+                "features": {
+                    "recursiveReadOnlyMounts": true,
+                    "userNamespaces": true
+                },
+                "name": ""
+            },
+            {
+                "features": {
+                    "recursiveReadOnlyMounts": true,
+                    "userNamespaces": true
+                },
+                "name": "runc"
+            },
+            {
+                "features": {
+                    "recursiveReadOnlyMounts": false,
+                    "userNamespaces": false
+                },
+                "name": "runhcs-wcow-process"
+            }
+        ]
+    }
+}

@@ -1,0 +1,9 @@
+{
+  "question": "Bound P2 service at a higher offered rate and assess whether it can provide 20% spare capacity above P1",
+  "plan": "180:1667:5833,180:2222:7778,180:2667:9333; total 15k,20k,24k per second",
+  "same": "same Q8 artifact, SHARDS, fixed P2, 30s checkpoints, 1024m managed, bounded independent output oracle",
+  "qualification": "3 minute stages, last 120 seconds analysis, two checkpoints, no growing logical backlog and exact output for sustainable points; retain saturation and failures",
+  "scientific_cutoff": "900s including startup and drain; 30min independent watchdog with at least 5min cleanup",
+  "budget": "$0.15/hour VM list rate, < $1 for this experiment including reserved noncompute; phase costs cumulative",
+  "created_utc": "2026-12-11T18:24:36.693179+00:00"
+}

@@ -1,0 +1,100 @@
+apiVersion: flink.apache.org/v1beta1
+kind: FlinkDeployment
+metadata:
+  name: q8-p1-cp30-20261211
+  namespace: a4s-smoke
+  labels:
+    a4s-run-id: q8-p1-cp30-20261211
+spec:
+  image: localhost/a4s-q8-isolated:20261203
+  imagePullPolicy: IfNotPresent
+  flinkVersion: v1_18
+  serviceAccount: flink
+  flinkConfiguration:
+    taskmanager.numberOfTaskSlots: '7'
+    taskmanager.cpu.cores: '3'
+    taskmanager.memory.managed.size: 1024m
+    state.backend: rocksdb
+    state.backend.rocksdb.memory.managed: 'true'
+    state.backend.rocksdb.a4s.mrc-estimator: shards
+    state.backend.rocksdb.metrics.stack-distance-histogram: 'true'
+    jobmanager.scheduler: adaptive
+    pipeline.max-parallelism: '24'
+    job.autoscaler.enabled: 'false'
+    job.autoscaler.scaling.enabled: 'false'
+    kubernetes.operator.job.upgrade.inplace-scaling.enabled: 'true'
+    execution.checkpointing.interval: 30s
+    high-availability: org.apache.flink.kubernetes.highavailability.KubernetesHaServicesFactory
+    high-availability.storageDir: file:///a4s-run-state/ha
+    state.checkpoints.dir: file:///a4s-run-state/checkpoints
+    state.savepoints.dir: file:///a4s-run-state/savepoints
+    state.backend.rocksdb.metrics.block-cache-capacity: 'true'
+    state.backend.rocksdb.metrics.block-cache-usage: 'true'
+    state.backend.rocksdb.metrics.cur-size-all-mem-tables: 'true'
+    state.backend.rocksdb.metrics.cur-size-active-mem-table: 'true'
+    state.backend.rocksdb.metrics.live-sst-files-size: 'true'
+    state.backend.rocksdb.metrics.bytes-read: 'true'
+    state.backend.rocksdb.metrics.bytes-written: 'true'
+    state.backend.rocksdb.metrics.num-running-flushes: 'true'
+    state.backend.rocksdb.metrics.mem-table-flush-pending: 'true'
+    state.backend.rocksdb.metrics.block-cache-hit: 'true'
+    state.backend.rocksdb.metrics.block-cache-miss: 'true'
+    job.autoscaler.justin.enabled: 'true'
+    job.autoscaler.a4s.enabled: 'true'
+    job.autoscaler.metrics.window: 3m
+    job.autoscaler.stabilization.interval: 2m
+    job.autoscaler.scale-down.interval: 1h
+    job.autoscaler.target.utilization: '0.7'
+    job.autoscaler.target.utilization.boundary: '0.1'
+    job.autoscaler.a4s.memory-base.mb: '128'
+    job.autoscaler.vertex.max-parallelism: '2'
+    job.autoscaler.quota.cpu: '3'
+    job.autoscaler.vertex.exclude.ids: d5c42c53fc79853c32063f2a0f754f1e;e5dc3261a4de71d5506237dae352fa0c
+    job.autoscaler.a4s.cache-metrics.exempt-vertices: d5c42c53fc79853c32063f2a0f754f1e;e5dc3261a4de71d5506237dae352fa0c
+  jobManager:
+    resource:
+      cpu: 0.5
+      memory: 1600m
+  taskManager:
+    resource:
+      cpu: 3
+      memory: 3200m
+  podTemplate:
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: a4s-k3s-smoke
+      containers:
+      - name: flink-main-container
+        volumeMounts:
+        - name: state
+          mountPath: /a4s-run-state
+        env:
+        - name: FLINK_Q8_RELEASE_GATE_PATH
+          value: /a4s-run-state/release
+        - name: FLINK_Q8_REPORT_PENDING_RECORDS
+          value: '1'
+      volumes:
+      - name: state
+        hostPath:
+          path: /var/lib/a4s-runs/q8-p1-cp30-20261211
+          type: DirectoryOrCreate
+  job:
+    jarURI: local:///a4s-run-state/Query8.jar
+    entryClass: be.uclouvain.gepiciad.nexmark.Query8
+    parallelism: 1
+    upgradeMode: last-state
+    args:
+    - --p-person-source
+    - '2'
+    - --p-auction-source
+    - '2'
+    - --p-window
+    - '1'
+    - --q8-input-plan
+    - 180:1000:3500,180:1667:5833,180:2222:7778
+    - --q8-release-epoch-ms
+    - '1797012609949'
+    - --window-size
+    - '10'
+    - --output-path
+    - file:///a4s-run-state/output

@@ -1,0 +1,733 @@
+{
+  "passed": true,
+  "memory_base_mb": 128,
+  "memory_reservation_semantics": "Common executor reservation added to selected curve memory and subtracted from heuristic search budget; not a calibrated cache conversion",
+  "reserve_activation": "applies to each eligible A4S decision; requested/applied profiles and operator logs retained",
+  "applied_resource_changes": [
+    {
+      "timestamp_epoch": 1797017610.1071293,
+      "profiles": {
+        "e5dc3261a4de71d5506237dae352fa0c": {
+          "cpuCores": {
+            "name": "CPU",
+            "value": 0.42857142,
+            "zero": false
+          },
+          "taskHeapMemory": {
+            "bytes": 162019970,
+            "kibiBytes": 158222,
+            "mebiBytes": 154,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "taskOffHeapMemory": {
+            "bytes": 0,
+            "kibiBytes": 0,
+            "mebiBytes": 0,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "managedMemory": {
+            "bytes": 153391689,
+            "kibiBytes": 149796,
+            "mebiBytes": 146,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "networkMemory": {
+            "bytes": 39306620,
+            "kibiBytes": 38385,
+            "mebiBytes": 37,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "extendedResources": {},
+          "totalMemory": {
+            "bytes": 354718279,
+            "kibiBytes": 346404,
+            "mebiBytes": 338,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "operatorsMemory": {
+            "bytes": 315411659,
+            "kibiBytes": 308019,
+            "mebiBytes": 300,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          }
+        },
+        "37bf11d72bb3dcae58e8c3f241d7355a": {
+          "cpuCores": {
+            "name": "CPU",
+            "value": 0.42857142,
+            "zero": false
+          },
+          "taskHeapMemory": {
+            "bytes": 162019970,
+            "kibiBytes": 158222,
+            "mebiBytes": 154,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "taskOffHeapMemory": {
+            "bytes": 0,
+            "kibiBytes": 0,
+            "mebiBytes": 0,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "managedMemory": {
+            "bytes": 153391689,
+            "kibiBytes": 149796,
+            "mebiBytes": 146,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "networkMemory": {
+            "bytes": 39306620,
+            "kibiBytes": 38385,
+            "mebiBytes": 37,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "extendedResources": {},
+          "totalMemory": {
+            "bytes": 354718279,
+            "kibiBytes": 346404,
+            "mebiBytes": 338,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "operatorsMemory": {
+            "bytes": 315411659,
+            "kibiBytes": 308019,
+            "mebiBytes": 300,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          }
+        },
+        "d5c42c53fc79853c32063f2a0f754f1e": {
+          "cpuCores": {
+            "name": "CPU",
+            "value": 0.42857142,
+            "zero": false
+          },
+          "taskHeapMemory": {
+            "bytes": 162019970,
+            "kibiBytes": 158222,
+            "mebiBytes": 154,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "taskOffHeapMemory": {
+            "bytes": 0,
+            "kibiBytes": 0,
+            "mebiBytes": 0,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "managedMemory": {
+            "bytes": 153391689,
+            "kibiBytes": 149796,
+            "mebiBytes": 146,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "networkMemory": {
+            "bytes": 39306620,
+            "kibiBytes": 38385,
+            "mebiBytes": 37,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "extendedResources": {},
+          "totalMemory": {
+            "bytes": 354718279,
+            "kibiBytes": 346404,
+            "mebiBytes": 338,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "operatorsMemory": {
+            "bytes": 315411659,
+            "kibiBytes": 308019,
+            "mebiBytes": 300,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          }
+        }
+      }
+    },
+    {
+      "timestamp_epoch": 1797018343.1045115,
+      "profiles": {
+        "e5dc3261a4de71d5506237dae352fa0c": null,
+        "37bf11d72bb3dcae58e8c3f241d7355a": {
+          "cpuCores": {
+            "name": "CPU",
+            "value": 0.42857142,
+            "zero": false
+          },
+          "taskHeapMemory": {
+            "bytes": 162019970,
+            "kibiBytes": 158222,
+            "mebiBytes": 154,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "taskOffHeapMemory": {
+            "bytes": 0,
+            "kibiBytes": 0,
+            "mebiBytes": 0,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "managedMemory": {
+            "bytes": 153391689,
+            "kibiBytes": 149796,
+            "mebiBytes": 146,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "networkMemory": {
+            "bytes": 39306620,
+            "kibiBytes": 38385,
+            "mebiBytes": 37,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "extendedResources": {},
+          "totalMemory": {
+            "bytes": 354718279,
+            "kibiBytes": 346404,
+            "mebiBytes": 338,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "operatorsMemory": {
+            "bytes": 315411659,
+            "kibiBytes": 308019,
+            "mebiBytes": 300,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          }
+        },
+        "d5c42c53fc79853c32063f2a0f754f1e": {
+          "cpuCores": {
+            "name": "CPU",
+            "value": 0.42857142,
+            "zero": false
+          },
+          "taskHeapMemory": {
+            "bytes": 162019970,
+            "kibiBytes": 158222,
+            "mebiBytes": 154,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "taskOffHeapMemory": {
+            "bytes": 0,
+            "kibiBytes": 0,
+            "mebiBytes": 0,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "managedMemory": {
+            "bytes": 153391689,
+            "kibiBytes": 149796,
+            "mebiBytes": 146,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "networkMemory": {
+            "bytes": 39306620,
+            "kibiBytes": 38385,
+            "mebiBytes": 37,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "extendedResources": {},
+          "totalMemory": {
+            "bytes": 354718279,
+            "kibiBytes": 346404,
+            "mebiBytes": 338,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          },
+          "operatorsMemory": {
+            "bytes": 315411659,
+            "kibiBytes": 308019,
+            "mebiBytes": 300,
+            "gibiBytes": 0,
+            "tebiBytes": 0
+          }
+        }
+      }
+    }
+  ],
+  "attempt_roster_changes": [
+    {
+      "timestamp_epoch": 1797017605.3289008,
+      "roster": {
+        "37bf11d72bb3dcae58e8c3f241d7355a": [],
+        "e5dc3261a4de71d5506237dae352fa0c": [],
+        "d5c42c53fc79853c32063f2a0f754f1e": []
+      }
+    },
+    {
+      "timestamp_epoch": 1797017610.1071293,
+      "roster": {
+        "e5dc3261a4de71d5506237dae352fa0c": [
+          [
+            0,
+            0
+          ],
+          [
+            1,
+            0
+          ]
+        ],
+        "d5c42c53fc79853c32063f2a0f754f1e": [
+          [
+            0,
+            0
+          ],
+          [
+            1,
+            0
+          ]
+        ],
+        "37bf11d72bb3dcae58e8c3f241d7355a": [
+          [
+            0,
+            0
+          ],
+          [
+            1,
+            0
+          ]
+        ]
+      }
+    }
+  ],
+  "startup_checkpoint": {
+    "className": "completed",
+    "id": 1,
+    "status": "COMPLETED",
+    "is_savepoint": false,
+    "savepointFormat": null,
+    "trigger_timestamp": 1797017632205,
+    "latest_ack_timestamp": 1797017632375,
+    "checkpointed_size": 41760,
+    "state_size": 41760,
+    "end_to_end_duration": 170,
+    "alignment_buffered": 0,
+    "processed_data": 0,
+    "persisted_data": 0,
+    "num_subtasks": 6,
+    "num_acknowledged_subtasks": 6,
+    "checkpoint_type": "CHECKPOINT",
+    "tasks": {},
+    "external_path": "file:/a4s-run-state/checkpoints/6f1d39be57b17b0c77ba25e96d61092c/chk-1",
+    "discarded": false
+  },
+  "startup_qualified_epoch": 1797017638.886801,
+  "finished_epoch": 1797018349.8295221,
+  "checkpoint_evidence": {
+    "counts": {
+      "restored": 0,
+      "total": 25,
+      "in_progress": 0,
+      "completed": 24,
+      "failed": 1
+    },
+    "summary": {
+      "checkpointed_size": {
+        "min": 41760,
+        "max": 1529631161,
+        "avg": 475816479,
+        "p50": 543744647.5,
+        "p90": 1012269708.5,
+        "p95": 1433030523.25,
+        "p99": 1529631161.0,
+        "p999": 1529631161.0
+      },
+      "state_size": {
+        "min": 41760,
+        "max": 2196561048,
+        "avg": 795579884,
+        "p50": 572173650.5,
+        "p90": 1979660456.0,
+        "p95": 2142896900.0,
+        "p99": 2196561048.0,
+        "p999": 2196561048.0
+      },
+      "end_to_end_duration": {
+        "min": 67,
+        "max": 48515,
+        "avg": 8048,
+        "p50": 5029.0,
+        "p90": 21004.0,
+        "p95": 41962.75,
+        "p99": 48515.0,
+        "p999": 48515.0
+      },
+      "alignment_buffered": {
+        "min": 0,
+        "max": 0,
+        "avg": 0,
+        "p50": 0.0,
+        "p90": 0.0,
+        "p95": 0.0,
+        "p99": 0.0,
+        "p999": 0.0
+      },
+      "processed_data": {
+        "min": 0,
+        "max": 623441,
+        "avg": 124423,
+        "p50": 50007.0,
+        "p90": 567078.0,
+        "p95": 612051.0,
+        "p99": 623441.0,
+        "p999": 623441.0
+      },
+      "persisted_data": {
+        "min": 0,
+        "max": 0,
+        "avg": 0,
+        "p50": 0.0,
+        "p90": 0.0,
+        "p95": 0.0,
+        "p99": 0.0,
+        "p999": 0.0
+      }
+    },
+    "latest": {
+      "completed": {
+        "className": "completed",
+        "id": 25,
+        "status": "COMPLETED",
+        "is_savepoint": false,
+        "savepointFormat": null,
+        "trigger_timestamp": 1797018347750,
+        "latest_ack_timestamp": 1797018348556,
+        "checkpointed_size": 79371589,
+        "state_size": 79371589,
+        "end_to_end_duration": 806,
+        "alignment_buffered": 0,
+        "processed_data": 0,
+        "persisted_data": 0,
+        "num_subtasks": 6,
+        "num_acknowledged_subtasks": 6,
+        "checkpoint_type": "CHECKPOINT",
+        "tasks": {},
+        "external_path": "file:/a4s-run-state/checkpoints/6f1d39be57b17b0c77ba25e96d61092c/chk-25",
+        "discarded": true
+      },
+      "savepoint": null,
+      "failed": {
+        "className": "failed",
+        "id": 24,
+        "status": "FAILED",
+        "is_savepoint": false,
+        "savepointFormat": null,
+        "trigger_timestamp": 1797018340811,
+        "latest_ack_timestamp": -1,
+        "checkpointed_size": 70584366,
+        "state_size": 855918078,
+        "end_to_end_duration": 129,
+        "alignment_buffered": 0,
+        "processed_data": 20821,
+        "persisted_data": 0,
+        "num_subtasks": 6,
+        "num_acknowledged_subtasks": 0,
+        "checkpoint_type": "CHECKPOINT",
+        "tasks": {},
+        "failure_timestamp": 1797018340940,
+        "failure_message": "TaskManager received a checkpoint request for unknown task 3f0a4bffd7a631de961cced68264b2c9_e5dc3261a4de71d5506237dae352fa0c_0_0. Failure reason: Task local checkpoint failure."
+      },
+      "restored": null
+    },
+    "history": [
+      {
+        "className": "completed",
+        "id": 25,
+        "status": "COMPLETED",
+        "is_savepoint": false,
+        "savepointFormat": null,
+        "trigger_timestamp": 1797018347750,
+        "latest_ack_timestamp": 1797018348556,
+        "checkpointed_size": 79371589,
+        "state_size": 79371589,
+        "end_to_end_duration": 806,
+        "alignment_buffered": 0,
+        "processed_data": 0,
+        "persisted_data": 0,
+        "num_subtasks": 6,
+        "num_acknowledged_subtasks": 6,
+        "checkpoint_type": "CHECKPOINT",
+        "tasks": {},
+        "external_path": "file:/a4s-run-state/checkpoints/6f1d39be57b17b0c77ba25e96d61092c/chk-25",
+        "discarded": true
+      },
+      {
+        "className": "failed",
+        "id": 24,
+        "status": "FAILED",
+        "is_savepoint": false,
+        "savepointFormat": null,
+        "trigger_timestamp": 1797018340811,
+        "latest_ack_timestamp": -1,
+        "checkpointed_size": 70584366,
+        "state_size": 855918078,
+        "end_to_end_duration": 129,
+        "alignment_buffered": 0,
+        "processed_data": 20821,
+        "persisted_data": 0,
+        "num_subtasks": 6,
+        "num_acknowledged_subtasks": 0,
+        "checkpoint_type": "CHECKPOINT",
+        "tasks": {},
+        "failure_timestamp": 1797018340940,
+        "failure_message": "TaskManager received a checkpoint request for unknown task 3f0a4bffd7a631de961cced68264b2c9_e5dc3261a4de71d5506237dae352fa0c_0_0. Failure reason: Task local checkpoint failure."
+      },
+      {
+        "className": "completed",
+        "id": 23,
+        "status": "COMPLETED",
+        "is_savepoint": false,
+        "savepointFormat": null,
+        "trigger_timestamp": 1797018292205,
+        "latest_ack_timestamp": 1797018340720,
+        "checkpointed_size": 841578870,
+        "state_size": 1977416456,
+        "end_to_end_duration": 48515,
+        "alignment_buffered": 0,
+        "processed_data": 623441,
+        "persisted_data": 0,
+        "num_subtasks": 6,
+        "num_acknowledged_subtasks": 6,
+        "checkpoint_type": "CHECKPOINT",
+        "tasks": {},
+        "external_path": "file:/a4s-run-state/checkpoints/6f1d39be57b17b0c77ba25e96d61092c/chk-23",
+        "discarded": true
+      },
+      {
+        "className": "completed",
+        "id": 22,
+        "status": "COMPLETED",
+        "is_savepoint": false,
+        "savepointFormat": null,
+        "trigger_timestamp": 1797018262205,
+        "latest_ack_timestamp": 1797018281907,
+        "checkpointed_size": 1529631161,
+        "state_size": 2196561048,
+        "end_to_end_duration": 19702,
+        "alignment_buffered": 0,
+        "processed_data": 556275,
+        "persisted_data": 0,
+        "num_subtasks": 6,
+        "num_acknowledged_subtasks": 6,
+        "checkpoint_type": "CHECKPOINT",
+        "tasks": {},
+        "external_path": "file:/a4s-run-state/checkpoints/6f1d39be57b17b0c77ba25e96d61092c/chk-22",
+        "discarded": true
+      },
+      {
+        "className": "completed",
+        "id": 21,
+        "status": "COMPLETED",
+        "is_savepoint": false,
+        "savepointFormat": null,
+        "trigger_timestamp": 1797018232205,
+        "latest_ack_timestamp": 1797018242366,
+        "checkpointed_size": 703199832,
+        "state_size": 1981904456,
+        "end_to_end_duration": 10161,
+        "alignment_buffered": 0,
+        "processed_data": 421291,
+        "persisted_data": 0,
+        "num_subtasks": 6,
+        "num_acknowledged_subtasks": 6,
+        "checkpoint_type": "CHECKPOINT",
+        "tasks": {},
+        "external_path": "file:/a4s-run-state/checkpoints/6f1d39be57b17b0c77ba25e96d61092c/chk-21",
+        "discarded": true
+      },
+      {
+        "className": "completed",
+        "id": 20,
+        "status": "COMPLETED",
+        "is_savepoint": false,
+        "savepointFormat": null,
+        "trigger_timestamp": 1797018202205,
+        "latest_ack_timestamp": 1797018224511,
+        "checkpointed_size": 1143228610,
+        "state_size": 1879494594,
+        "end_to_end_duration": 22306,
+        "alignment_buffered": 0,
+        "processed_data": 50315,
+        "persisted_data": 0,
+        "num_subtasks": 6,
+        "num_acknowledged_subtasks": 6,
+        "checkpoint_type": "CHECKPOINT",
+        "tasks": {},
+        "external_path": "file:/a4s-run-state/checkpoints/6f1d39be57b17b0c77ba25e96d61092c/chk-20",
+        "discarded": true
+      },
+      {
+        "className": "completed",
+        "id": 19,
+        "status": "COMPLETED",
+        "is_savepoint": false,
+        "savepointFormat": null,
+        "trigger_timestamp": 1797018172205,
+        "latest_ack_timestamp": 1797018182358,
+        "checkpointed_size": 838727863,
+        "state_size": 1626622303,
+        "end_to_end_duration": 10153,
+        "alignment_buffered": 0,
+        "processed_data": 577881,
+        "persisted_data": 0,
+        "num_subtasks": 6,
+        "num_acknowledged_subtasks": 6,
+        "checkpoint_type": "CHECKPOINT",
+        "tasks": {},
+        "external_path": "file:/a4s-run-state/checkpoints/6f1d39be57b17b0c77ba25e96d61092c/chk-19",
+        "discarded": true
+      },
+      {
+        "className": "completed",
+        "id": 18,
+        "status": "COMPLETED",
+        "is_savepoint": false,
+        "savepointFormat": null,
+        "trigger_timestamp": 1797018142205,
+        "latest_ack_timestamp": 1797018159489,
+        "checkpointed_size": 881310807,
+        "state_size": 1539358234,
+        "end_to_end_duration": 17284,
+        "alignment_buffered": 0,
+        "processed_data": 49699,
+        "persisted_data": 0,
+        "num_subtasks": 6,
+        "num_acknowledged_subtasks": 6,
+        "checkpoint_type": "CHECKPOINT",
+        "tasks": {},
+        "external_path": "file:/a4s-run-state/checkpoints/6f1d39be57b17b0c77ba25e96d61092c/chk-18",
+        "discarded": true
+      },
+      {
+        "className": "completed",
+        "id": 17,
+        "status": "COMPLETED",
+        "is_savepoint": false,
+        "savepointFormat": null,
+        "trigger_timestamp": 1797018112205,
+        "latest_ack_timestamp": 1797018128494,
+        "checkpointed_size": 691494810,
+        "state_size": 1351867949,
+        "end_to_end_duration": 16289,
+        "alignment_buffered": 0,
+        "processed_data": 27919,
+        "persisted_data": 0,
+        "num_subtasks": 6,
+        "num_acknowledged_subtasks": 6,
+        "checkpoint_type": "CHECKPOINT",
+        "tasks": {},
+        "external_path": "file:/a4s-run-state/checkpoints/6f1d39be57b17b0c77ba25e96d61092c/chk-17",
+        "discarded": true
+      },
+      {
+        "className": "completed",
+        "id": 16,
+        "status": "COMPLETED",
+        "is_savepoint": false,
+        "savepointFormat": null,
+        "trigger_timestamp": 1797018082205,
+        "latest_ack_timestamp": 1797018087457,
+        "checkpointed_size": 577581632,
+        "state_size": 1216125585,
+        "end_to_end_duration": 5252,
+        "alignment_buffered": 0,
+        "processed_data": 72260,
+        "persisted_data": 0,
+        "num_subtasks": 6,
+        "num_acknowledged_subtasks": 6,
+        "checkpoint_type": "CHECKPOINT",
+        "tasks": {},
+        "external_path": "file:/a4s-run-state/checkpoints/6f1d39be57b17b0c77ba25e96d61092c/chk-16",
+        "discarded": true
+      }
+    ]
+  },
+  "actuation_qualification": {
+    "actions": [],
+    "incomplete_actions": [],
+    "all_observed_actions_qualified": true,
+    "restoration_required": false,
+    "observed_restored_checkpoint_ids": [],
+    "unsupported_job_id_changes": []
+  },
+  "source_restore_verified": true,
+  "restored_checkpoint_id": null,
+  "source_restoration_required": false,
+  "all_source_restore_receipts": [],
+  "output": {
+    "passed": true,
+    "expected_rows": 20213291,
+    "committed_rows": 20213291,
+    "committed_parts": 38,
+    "pending_files": [],
+    "missing_rows": 0,
+    "extra_rows": 0,
+    "missing_examples": [],
+    "extra_examples": [],
+    "oracle_sha256": "9ab2334d3cb65b3473bcbd032d2fe0f04c63943ef7a3e841d20f056639b048b9",
+    "part_sha256": {
+      "2026-12-11--19/part-0-0": "c72dc58fd665956fc09a4bea9301f4de2d54626e2a1a7fc0307acdebd3f73358",
+      "2026-12-11--19/part-0-1": "857792a279acc3c06bfc9c8402ce716ade52deb40dacb7749fa5e9be69d75bee",
+      "2026-12-11--19/part-0-10": "860bc1daf57bceabeda7efae224ada1e21c9db20cf2844f9ebb26098572b38ed",
+      "2026-12-11--19/part-0-11": "567cefdd0939568a0ca72d3f461d315e1de82d209387a7c368c37a8fc779ab92",
+      "2026-12-11--19/part-0-12": "198514b4ce406f9c5484967dac97cda2e281b49741668d8726c56e5eae533d13",
+      "2026-12-11--19/part-0-13": "74311fe7ab1f0d59a158b0b43c8f62bf43196ee81e719b7c859845f5a8737aa9",
+      "2026-12-11--19/part-0-14": "4a2817b75a6928d6102ae2aa91e475952991d646a22faa4c56d502454ce5f2ef",
+      "2026-12-11--19/part-0-15": "8dbb16261b723d8f62314420842e1128831a00ca86f463e5c1e624b47dda3eeb",
+      "2026-12-11--19/part-0-16": "f5102522470f40bc466206875055cbae00e6039857cdea6eeb2081f7232f0b2c",
+      "2026-12-11--19/part-0-17": "3968d079ca64bee2b12361a10a5bb5234ef502d026d43b4cd1436cb06d962c03",
+      "2026-12-11--19/part-0-18": "514a6307a3d8e5b434d81b96ab4a32119f8cfdca53ca37b9ee43f91c6712ded6",
+      "2026-12-11--19/part-0-2": "3e61d2cdb603b84d3f421481a7a4a178aa184bfb66c1f7e68435edff7c957074",
+      "2026-12-11--19/part-0-3": "5efee487149711c67ecb77287ea3456cf2e51c51faa8bae09b69a5a92a238a93",
+      "2026-12-11--19/part-0-4": "5107bc534324262aa69868d9274556723e63709405c82b6fb115343c7f080da6",
+      "2026-12-11--19/part-0-5": "d65f1bf69d7eb83e12343210ee441e129190690908feb850d0f18eef4d99aa61",
+      "2026-12-11--19/part-0-6": "a6d1abaefcf8f44d4c871b3d65d6415292884ab18842dc53d662a15fefe3551d",
+      "2026-12-11--19/part-0-7": "ca5a506321fc15e16ebbafc73c587c66e307c4c699f330fc8754c2c30f245cd9",
+      "2026-12-11--19/part-0-8": "440d08046ab8f8126f876704543cf5e57fd2cb48ec1b0525e5be508741427477",
+      "2026-12-11--19/part-0-9": "7264c91752dd26294a4e18c24b0fb5c01f60895bbc57ad1dfb4d04391b150f0f",
+      "2026-12-11--19/part-1-0": "11e7a74415114ac44f5cc038acb7a7568f47073771c93c9c3a16d8f4b88e943f",
+      "2026-12-11--19/part-1-1": "e1648f39485bb73f9200b13f99e66f01d6de6e950b49e99a1eafec8f62998be7",
+      "2026-12-11--19/part-1-10": "e3371826339396c044cd07a9a03c0d24edb44a9cfbf00ec49e185d160d50dc8a",
+      "2026-12-11--19/part-1-11": "50dd5cc5b8ac57ede75532760eaa6fe1a7d4ba17e901fdc92c9b6ab5f966e7d6",
+      "2026-12-11--19/part-1-12": "e6cbb28e60d4662ea8bb2b0a4742deea62d40eff6a76ea1f8167ad5f959f99fd",
+      "2026-12-11--19/part-1-13": "e39b572b268993653b6a49ecedaf3375e49e8e0b43bed531961ee522c6f10cf1",
+      "2026-12-11--19/part-1-14": "f8b2d1d2d42b90c6867bd762c813cc2846c7290cc5f2f360305574071656f33a",
+      "2026-12-11--19/part-1-15": "6e5147c04ddf55ca295484c7d74f2bd4086122829cd386a75cbcc7092be6f7db",
+      "2026-12-11--19/part-1-16": "f4acbc62c9999f79423b3b462e34ef1f6a935befa04f2644ed80a1ed8583b026",
+      "2026-12-11--19/part-1-17": "225d5c5a07be6472128b8741d3ebdb7d6a1574e1a29f0e00f70af9c3ef2a302b",
+      "2026-12-11--19/part-1-18": "ffc276ecd112a68fe7bfb137f09d1bfed501ac3d6a4f9ba706eeaada0521d115",
+      "2026-12-11--19/part-1-2": "5700c41f9442ce708640e4d46bbcd037229b5ecb111167c32beba2c5864f67dd",
+      "2026-12-11--19/part-1-3": "32d2a27f06382644c64f5713230449e06980c2c9d54f6954a98985a9e0f6050a",
+      "2026-12-11--19/part-1-4": "ca091fc3efcc4fe50628c1cc2f8795bb1fc262246274955a7aa91c22b04ac7c9",
+      "2026-12-11--19/part-1-5": "87636d7bf2ce4450f6d7b29c6a087aeff948dffe16204161175cb593323b01ef",
+      "2026-12-11--19/part-1-6": "5a0b02fe5a3c34bf3bb0ceb49463d00388a1337fa998a7d748bd378f034cc035",
+      "2026-12-11--19/part-1-7": "f74572a62f96463eeef054b1dc2dd5972809fb6f11dd7356d6cce137ea2174e1",
+      "2026-12-11--19/part-1-8": "701ab9e969803b1b510e9b5d1c5ce27b0f2ce6c8235390c975f03a024861812e",
+      "2026-12-11--19/part-1-9": "3aba76ae7939d74fc767f15b2153fb8353022a48f0b85a4bb13c87f9058d6ad0"
+    },
+    "terminal_evidence": null,
+    "temporary_artifacts": [],
+    "terminal_orphans_qualified": false
+  }
+}

@@ -182,13 +182,7 @@ public class MemoryParallelismCurve {
             // It's impossible to achieve the desired throughput with the given parallelism and hit
             // latency
             if (maximumMissRate <= 0) {
-                throw new IllegalStateException(
-                        String.format(
-                                "Maximum miss-rate <= 0. parallelism=%d targetThroughput=%f hitLatencySec=%f missLatencySec=%f",
-                                parallelism,
-                                targetThroughputPerSec,
-                                hitLatencySec,
-                                missLatencySec));
+                continue;
             }
 
             // Perhaps any level miss rate is acceptable, so we clamp to 1.0
@@ -200,6 +194,15 @@ public class MemoryParallelismCurve {
                 maximumMissRate = 1.0;
             }
 
+            // The inverse has a diagnostic plateau fallback when no point meets the
+            // target. That fallback is not a feasible allocation for this policy.
+            final double requiredMissRate = maximumMissRate;
+            boolean achievable =
+                    mrc.getPoints().stream()
+                            .anyMatch(point -> point.getMissRate() <= requiredMissRate);
+            if (!achievable) {
+                continue;
+            }
             double cacheBytesPerTask =
                     mrc.leastMemoryBytesForMissRate(maximumMissRate) / observedParallelism;
             builder.addPoint(parallelism, cacheBytesPerTask / (1024.0 * 1024.0));

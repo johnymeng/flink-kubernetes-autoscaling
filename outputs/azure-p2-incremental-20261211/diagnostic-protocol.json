@@ -1,0 +1,10 @@
+{
+  "question": "Does enabling incremental RocksDB checkpoints change Q8 P2 service and storage pressure?",
+  "comparison": "azure-p2-high-20261211 fixed P2",
+  "change": "state.backend.incremental false to true; all other manifest inputs equal",
+  "plan": "180:1667:5833,180:2222:7778,180:2667:9333",
+  "qualification": "exact committed output, checkpoints, and sustained service; restore must be qualified separately",
+  "scientific_cutoff": "900 seconds including startup and drain; independent 30 minute VM cutoff with 5 minute cleanup reserve",
+  "budget": "$0.15/hour VM list rate, noncompute reserve included under $1 per experiment",
+  "created_utc": "2026-12-11T18:49:02.412945+00:00"
+}

@@ -35,7 +35,7 @@ RUN mvn -B -ntp install:install-file \
     -DgroupId=org.rocksdb -DartifactId=frocksdbjni -Dversion=6.20.3-custom -Dpackaging=jar
 RUN mvn -B -ntp -f /flink-src/pom.xml -T 4 \
     -pl :flink-a4s,:flink-clients,:flink-kubernetes,:flink-runtime-web,:flink-test-utils,:flink-metrics-datadog,:flink-metrics-graphite,:flink-metrics-influxdb,:flink-metrics-jmx,:flink-metrics-prometheus,:flink-metrics-slf4j,:flink-metrics-statsd \
-    -am install -DskipTests -Dspotless.check.skip=true -Drat.skip=true -Dcheckstyle.skip
+    -am clean install -DskipTests -Dspotless.check.skip=true -Drat.skip=true -Dcheckstyle.skip
 RUN mvn -B -ntp clean install \
     -pl flink-kubernetes-standalone,flink-kubernetes-operator-api,flink-kubernetes-operator,flink-autoscaler,flink-kubernetes-webhook \
     -Dspotless.check.skip=true -Dcheckstyle.skip -DskipTests="$SKIP_TESTS" -Drat.skip=true -Dfabric8.httpclient.impl="$HTTP_CLIENT"

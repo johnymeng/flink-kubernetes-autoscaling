@@ -1,0 +1,8 @@
+{
+  "question": "Measure P1 capacity under the same 30-second checkpoint configuration as the P2 diagnostic",
+  "comparison": "P2 checkpoint diagnostic; fixed allocation, not an estimator comparison",
+  "same": "same image, workload JAR, SHARDS, three 180s 9k/15k/20k staircase, 1024m managed and independent oracle",
+  "scientific_cutoff": "900 seconds including startup and drain; retain failure",
+  "budget": "30 minute independent deallocation; $0.15/hour VM list rate, at least 5 minute cleanup reserve; noncompute extra and under $1 per experiment",
+  "created_utc": "2026-12-11T18:06:03.296516+00:00"
+}

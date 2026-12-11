@@ -1,0 +1,26 @@
+{
+  "passed": false,
+  "startup_checkpoint": {
+    "className": "completed",
+    "id": 1,
+    "status": "COMPLETED",
+    "is_savepoint": false,
+    "savepointFormat": null,
+    "trigger_timestamp": 1796324346879,
+    "latest_ack_timestamp": 1796324347148,
+    "checkpointed_size": 21309,
+    "state_size": 21309,
+    "end_to_end_duration": 269,
+    "alignment_buffered": 0,
+    "processed_data": 0,
+    "persisted_data": 0,
+    "num_subtasks": 5,
+    "num_acknowledged_subtasks": 5,
+    "checkpoint_type": "CHECKPOINT",
+    "tasks": {},
+    "external_path": "file:/a4s-run-state/checkpoints/7cfc9c8216c9518ff54c24b8c8197e82/chk-1",
+    "discarded": false
+  },
+  "startup_qualified_epoch": 1796324351.3445091,
+  "error": "RuntimeError('Run cutoff reached before sealed input drained and job finished')"
+}

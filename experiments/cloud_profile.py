@@ -62,6 +62,25 @@ def apply_cloud_profile(manifest, env, args):
     if env["CLOUD_PROVIDER"] == "azure" and env.get("CLOUD_AZURE_WORKLOAD_IDENTITY") == "true":
         metadata = spec.setdefault("podTemplate", {}).setdefault("metadata", {})
         metadata.setdefault("labels", {})["azure.workload.identity/use"] = "true"
+    if env.get("CLOUD_AZURE_STORAGE_SECRET"):
+        state = urlsplit(env["CLOUD_STATE_URI"])
+        if env["CLOUD_PROVIDER"] != "azure" or state.scheme != "wasbs" or not state.hostname.endswith(".blob.core.windows.net"):
+            raise ValueError("CLOUD_AZURE_STORAGE_SECRET requires an Azure wasbs Blob URI")
+        secret = env["CLOUD_AZURE_STORAGE_SECRET"]
+        if not re.fullmatch(r"[a-z0-9](?:[-a-z0-9.]*[a-z0-9])?", secret):
+            raise ValueError("CLOUD_AZURE_STORAGE_SECRET must be a Kubernetes secret name")
+        config[f"fs.azure.account.keyprovider.{state.hostname}"] = "org.apache.flink.fs.azurefs.EnvironmentVariableKeyProvider"
+        for role in ("jobManager", "taskManager"):
+            pod = spec[role].setdefault("podTemplate", {}).setdefault("spec", {})
+            containers = pod.setdefault("containers", [])
+            container = next((c for c in containers if c.get("name") == "flink-main-container"), None)
+            if container is None:
+                container = {"name": "flink-main-container"}
+                containers.append(container)
+            variables = container.setdefault("env", [])
+            if any(item.get("name") == "AZURE_STORAGE_KEY" for item in variables):
+                raise ValueError("AZURE_STORAGE_KEY is already configured")
+            variables.append({"name": "AZURE_STORAGE_KEY", "valueFrom": {"secretKeyRef": {"name": secret, "key": "AZURE_STORAGE_KEY"}}})
     image = (env.get("CLOUD_Q8_IMAGE", spec["image"]) if args.query == "q8"
              else env["FLINK_BENCHMARK_IMAGE"])
     if not image.startswith(env["REGISTRY"].rstrip("/") + "/"):

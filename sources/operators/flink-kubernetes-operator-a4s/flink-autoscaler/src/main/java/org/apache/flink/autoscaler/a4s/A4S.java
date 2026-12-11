@@ -111,7 +111,14 @@ public class A4S {
             LOG.info("A4S: No decision can be made, increasing parallelism");
             Optional<JobVertexID> operator = increaseParallelism(parallelismForVertex, mpcs);
             if (operator.isPresent()) {
-                int newParallelism = parallelismForVertex.get(operator.get()) + 1;
+                int currentFeasibleParallelism = mpcs.get(operator.get()).getPoints().stream()
+                    .mapToInt(MemoryParallelismCurve.Point::getParallelism)
+                    .filter(p -> p >= parallelismForVertex.get(operator.get()))
+                    .min().orElseThrow();
+                int newParallelism = mpcs.get(operator.get()).getPoints().stream()
+                    .mapToInt(MemoryParallelismCurve.Point::getParallelism)
+                    .filter(p -> p > currentFeasibleParallelism)
+                    .min().orElseThrow();
                 parallelismForVertex.put(operator.get(), newParallelism);
                 LOG.info("A4S: Increasing parallelism for operator {} to {}", operator.get(), newParallelism);
             } else {
@@ -138,8 +145,15 @@ public class A4S {
                 continue;
             }
 
-            int parallelism = Math.max(parallelismForVertex.get(operator), mpc.getMinParallelism());
-            double memoryMB = mpc.getMemoryMbForParallelism(parallelism).orElseThrow(() -> new IllegalStateException("No memory for parallelism " + parallelism + " found for operator " + operator));
+            Optional<MemoryParallelismCurve.Point> candidate = mpc.getPoints().stream()
+                .filter(point -> point.getParallelism() >= parallelismForVertex.get(operator))
+                .findFirst();
+            if (candidate.isEmpty()) {
+                LOG.warn("A4S: No feasible memory allocation for operator {}, retaining its profile", operator);
+                continue;
+            }
+            int parallelism = candidate.get().getParallelism();
+            double memoryMB = candidate.get().getMemoryMB();
 
             if (memoryMB > maxManagedMemoryMB) {
                 return Optional.empty();
@@ -172,11 +186,18 @@ public class A4S {
                 continue;
             }
 
-            if (parallelism + 1 > mpc.getMaxParallelism()) {
+            Optional<MemoryParallelismCurve.Point> current = mpc.getPoints().stream()
+                .filter(point -> point.getParallelism() >= parallelism).findFirst();
+            if (current.isEmpty()) {
                 continue;
             }
-            double memoryDiff = mpc.getMemoryMbForParallelism(parallelism + 1).get() - 
-                mpc.getMemoryMbForParallelism(parallelism).get();
+            int effectiveParallelism = current.get().getParallelism();
+            Optional<MemoryParallelismCurve.Point> next = mpc.getPoints().stream()
+                .filter(point -> point.getParallelism() > effectiveParallelism).findFirst();
+            if (next.isEmpty()) {
+                continue;
+            }
+            double memoryDiff = next.get().getMemoryMB() - current.get().getMemoryMB();
             if (memoryDiff < minMemoryDiff) {
                 minMemoryDiff = memoryDiff;
                 minMemoryDiffOperator = operator;

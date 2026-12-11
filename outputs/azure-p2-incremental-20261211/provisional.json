@@ -1,0 +1,146 @@
+{
+  "run_id": "q8-p2-inc-20261211",
+  "parallelism": 2,
+  "plan": "180:1667:5833,180:2222:7778,180:2667:9333",
+  "output_exact_after_drain": false,
+  "run_passed": false,
+  "sample_errors": 8,
+  "stages": [
+    {
+      "stage": 1,
+      "total_offered_rate": 15000,
+      "declared_interval_epoch": [
+        1797015232.197,
+        1797015352.197
+      ],
+      "usable_samples": 18,
+      "status": "near_boundary_service_deficit",
+      "sustainable": false,
+      "output_exact_after_drain": false,
+      "observed_interval_epoch": [
+        1797015236.9103186,
+        1797015347.091696
+      ],
+      "observed_seconds": 110.18137741088867,
+      "coverage_fraction": 0.9181781450907389,
+      "parallelism": 2,
+      "attempt_roster_changes": 0,
+      "profiles_changed": false,
+      "missing_profiles": false,
+      "completed_measurement_checkpoint_ids": [
+        7,
+        8,
+        9,
+        10
+      ],
+      "arrival_delta": 1552497.0,
+      "logical_source_offset_delta": 1552529.0,
+      "source_backlog_start": 69.0,
+      "source_backlog_end": 40.0,
+      "source_backlog_change": -29.0,
+      "join_processed_delta_same_attempts": 1552458.0,
+      "join_processed_rate": 14090.02171220432,
+      "arrival_inferred_seconds": 103.4998,
+      "join_processed_rate_arrival_clock": 14999.623187677656,
+      "qualified_measurement": true,
+      "max_sampling_gap_seconds": 6.733636856079102,
+      "near_boundary_service_deficit": true,
+      "diagnostic_boundary_band_records": 101004.55284118652,
+      "measurement_uncertainty": "MetricFetcher may reuse ~10-second-old snapshots despite ~3-second polls; per-task dumps and REST endpoints are asynchronous. Source offered delta divided by constant stage rate provides a second elapsed-time estimate. One collector-gap worth of arrivals is only a diagnostic band, not a freshness/error bound. Positive logical source backlog growth remains observed queue growth; strict sustainability is unchanged.",
+      "provisional_service_criterion_without_output": false
+    },
+    {
+      "stage": 2,
+      "total_offered_rate": 20000,
+      "declared_interval_epoch": [
+        1797015412.197,
+        1797015532.197
+      ],
+      "usable_samples": 19,
+      "status": "output_unqualified",
+      "sustainable": false,
+      "output_exact_after_drain": false,
+      "observed_interval_epoch": [
+        1797015412.213668,
+        1797015528.5754466
+      ],
+      "observed_seconds": 116.36177849769592,
+      "coverage_fraction": 0.9696814874807994,
+      "parallelism": 2,
+      "attempt_roster_changes": 0,
+      "profiles_changed": false,
+      "missing_profiles": false,
+      "completed_measurement_checkpoint_ids": [
+        13,
+        14,
+        15,
+        16
+      ],
+      "arrival_delta": 2329340.0,
+      "logical_source_offset_delta": 2329507.0,
+      "source_backlog_start": 314.0,
+      "source_backlog_end": 146.0,
+      "source_backlog_change": -168.0,
+      "join_processed_delta_same_attempts": 2330911.0,
+      "join_processed_rate": 20031.5862312654,
+      "arrival_inferred_seconds": 116.467,
+      "join_processed_rate_arrival_clock": 20013.488799402407,
+      "qualified_measurement": true,
+      "max_sampling_gap_seconds": 6.7070472240448,
+      "near_boundary_service_deficit": false,
+      "diagnostic_boundary_band_records": 134140.944480896,
+      "measurement_uncertainty": "MetricFetcher may reuse ~10-second-old snapshots despite ~3-second polls; per-task dumps and REST endpoints are asynchronous. Source offered delta divided by constant stage rate provides a second elapsed-time estimate. One collector-gap worth of arrivals is only a diagnostic band, not a freshness/error bound. Positive logical source backlog growth remains observed queue growth; strict sustainability is unchanged.",
+      "provisional_service_criterion_without_output": true
+    },
+    {
+      "stage": 3,
+      "total_offered_rate": 24000,
+      "declared_interval_epoch": [
+        1797015592.197,
+        1797015712.197
+      ],
+      "usable_samples": 19,
+      "status": "not_sustainable_in_observed_window",
+      "sustainable": false,
+      "output_exact_after_drain": false,
+      "observed_interval_epoch": [
+        1797015592.6721175,
+        1797015709.0044782
+      ],
+      "observed_seconds": 116.33236074447632,
+      "coverage_fraction": 0.9694363395373027,
+      "parallelism": 2,
+      "attempt_roster_changes": 0,
+      "profiles_changed": false,
+      "missing_profiles": false,
+      "completed_measurement_checkpoint_ids": [
+        19,
+        20,
+        21,
+        22
+      ],
+      "arrival_delta": 2788032.0,
+      "logical_source_offset_delta": 2459018.0,
+      "source_backlog_start": 77530.0,
+      "source_backlog_end": 406400.0,
+      "source_backlog_change": 328870.0,
+      "join_processed_delta_same_attempts": 2462305.0,
+      "join_processed_rate": 21166.122515199753,
+      "arrival_inferred_seconds": 116.168,
+      "join_processed_rate_arrival_clock": 21196.069485572618,
+      "qualified_measurement": true,
+      "max_sampling_gap_seconds": 6.8856542110443115,
+      "near_boundary_service_deficit": false,
+      "diagnostic_boundary_band_records": 165255.70106506348,
+      "measurement_uncertainty": "MetricFetcher may reuse ~10-second-old snapshots despite ~3-second polls; per-task dumps and REST endpoints are asynchronous. Source offered delta divided by constant stage rate provides a second elapsed-time estimate. One collector-gap worth of arrivals is only a diagnostic band, not a freshness/error bound. Positive logical source backlog growth remains observed queue growth; strict sustainability is unchanged.",
+      "provisional_service_criterion_without_output": false
+    }
+  ],
+  "limits": [
+    "Join throughput uses deltas only within one unchanged source/join attempt roster.",
+    "Source offsets are logical position snapshots; replayed positions are never summed across attempts.",
+    "Backlog gauges omit in-flight network/operator buffers; join inputs provide additional processing evidence.",
+    "Achieved offered-limited throughput is a capacity lower bound, not a capacity ceiling.",
+    "No CPU-credit or storage parity claim follows from this file alone."
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "passed": true,
+  "pending_files": [],
+  "expected_rows": 61850,
+  "committed_rows": 61850,
+  "committed_parts": 5,
+  "missing_rows": 0,
+  "extra_rows": 0,
+  "missing_examples": [],
+  "extra_examples": [],
+  "oracle_sha256": "39e988729eeedd6eb7b73779e5aa57fb3dd1d3f53d6a8159ab2fb4612da6eeb1",
+  "part_sha256": {
+    "2026-12-03--19/part-0-0": "710c3c03d62fe5be18590e4b6e70babd4d20b3fce311bba7ca5a01619c0f80e6",
+    "2026-12-03--19/part-0-1": "aae6edf30c6b2a4ebf25ca2954b09b6dfd6b50968f53de49d32492759e7f0001",
+    "2026-12-03--19/part-0-2": "34f29deecaa31eaf4679f18817d833c759f5102bfd74c7510f1b4eadf915ba2b",
+    "2026-12-03--19/part-0-3": "926dc38eaa35ad6fe02f7964215859ca8768392220beed66a1903a470a8dfc88",
+    "2026-12-03--19/part-0-4": "4c0b556a4ef591fc58ca3b1497d238945cfd810fb324f3cf33e104c2aeacfc33"
+  },
+  "qualification": "Independent postmortem of archived finalized output; original result.json preserved as failed harness verdict",
+  "oracle_source_matches_frozen": true
+}
