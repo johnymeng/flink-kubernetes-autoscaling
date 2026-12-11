@@ -88,6 +88,9 @@ public class LRUCache extends Cache {
    * @param quickMrcSamplingRate sampling probability in [0, 1]
    * @param quickMrcHistogramBinSize exported histogram bin size
    */
+  // AGENT NOTE: MUST FIX: No Java-side argument validation here; negative, zero, NaN, or
+  // numShardBits >= 20 arguments cause native NewLRUCache to return nullptr and crash the
+  // JVM with SIGSEGV on first use (even when quickMrcEnabled == false).
   public LRUCache(final long capacity, final int numShardBits,
       final boolean strictCapacityLimit, final double highPriPoolRatio,
       final boolean quickMrcEnabled, final int quickMrcMaxBucketSize,
@@ -104,6 +107,9 @@ public class LRUCache extends Cache {
    *
    * @return histogram bucket counts
    */
+  // AGENT NOTE: MUST FIX: getStackDistanceHistogram, resetQuickMRCStats, enableShardsMrc,
+  // and getShardsMrcHistogram rely on `assert (isOwningHandle())`, which is a no-op
+  // without -ea; calling on a disposed cache passes handle 0 to JNI -> SIGSEGV.
   public long[] getStackDistanceHistogram() {
     assert (isOwningHandle());
     return getStackDistanceHistogram(this.nativeHandle_);
@@ -135,6 +141,9 @@ public class LRUCache extends Cache {
    * @param maxDistanceBytes largest tracked reuse distance in bytes; sampled
    *     blocks beyond it are dropped
    */
+  // AGENT NOTE: MUST FIX: No upper bound on num_bins = ceil(maxDistanceBytes / binBytes)
+  // (e.g. binBytes=1, maxDistanceBytes=4GiB allocates ~32 GiB -> std::terminate in JNI)
+  // and no guard against calling enableShardsMrc twice or concurrently after DB creation.
   public void enableShardsMrc(final double samplingRate, final long hashSeed,
       final long binBytes, final long maxDistanceBytes) {
     assert (isOwningHandle());

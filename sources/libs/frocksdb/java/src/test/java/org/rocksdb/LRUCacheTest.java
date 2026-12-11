@@ -34,6 +34,8 @@ public class LRUCacheTest {
     }
   }
 
+  // AGENT NOTE: MUST FIX: Low-information test — performs zero cache inserts/lookups and
+  // only asserts that the histogram array is non-null.
   @Test
   public void newLRUCacheWithQuickMRC() {
     final long capacity = 80000000;

@@ -178,6 +178,9 @@ enum RocksDBSharedResourcesFactory {
 
 enum MemoryShareScope {
     TM {
+        // AGENT NOTE: MUST FIX: Missing .validate() call on TM config. If TM config sets
+        // fixed-per-tm + mrc-estimator=shards while job has memory.managed=false, SHARDS is
+        // enabled on a TM-wide shared cache, violating SHARDS's managed-memory contract.
         @Override
         public RocksDBMemoryConfiguration getConfiguration(
                 RocksDBMemoryConfiguration jobMemoryConfig, Environment env) {

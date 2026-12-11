@@ -184,6 +184,9 @@ public final class A4sPolicy implements ScalingPolicy {
             var current = operator.current;
             var target = decision.target;
             boolean horizontal = current.parallelism != target.parallelism;
+            // AGENT NOTE: MUST FIX: LEGACY_SLOT_RESERVATION sets target.cachePerTaskBytes=null,
+            // making `cache` true whenever current.cachePerTaskBytes != null and falsely
+            // triggering UNSUPPORTED_ACTION or spurious RESCALE.
             boolean cache = !Objects.equals(current.cachePerTaskBytes, target.cachePerTaskBytes);
             boolean managed =
                     !Objects.equals(
@@ -256,6 +259,9 @@ public final class A4sPolicy implements ScalingPolicy {
             if (!withinManagedBudget(request, decision)) {
                 return false;
             }
+            // AGENT NOTE: MUST FIX: Multi-operator Catch-22 in Mode.CACHE — non-cache-sensitive
+            // operators (`cacheSensitive=false`) fail totalCacheBudgetBytes if
+            // cachePerTaskBytes == null, or fail minCachePerTaskBytes if == 0.
             if (target.cachePerTaskBytes != null
                     && (target.cachePerTaskBytes < request.constraints.minCachePerTaskBytes
                             || target.cachePerTaskBytes
@@ -285,6 +291,10 @@ public final class A4sPolicy implements ScalingPolicy {
         return withinWorkerCapacity(request, selected);
     }
 
+    // AGENT NOTE: MUST FIX: In LEGACY_SLOT_RESERVATION, `minimum` is operator-wide
+    // aggregate cache bytes (`perTask * P_obs`), yet it is compared against per-task
+    // `maxManagedMemoryPerTaskBytes - managedMemoryBaseBytes` without dividing by
+    // parallelism (tripping 600 MiB cap P_obs* too early); also fails on >600 MiB override.
     private static boolean withinManagedBudget(
             EvaluationRequest request, OperatorDecision decision) {
         var max = request.constraints.maxManagedMemoryPerTaskBytes;
@@ -620,6 +630,10 @@ public final class A4sPolicy implements ScalingPolicy {
                     return null;
                 }
                 minimum = required.getAsLong();
+                // AGENT NOTE: MUST FIX: Critical unit mismatch — `minimum` is operator-wide
+                // cache bytes, but LEGACY_SLOT_RESERVATION passes it undivided to
+                // legacyManagedMemoryBytes and assigns it directly to managedMemoryPerTaskBytes
+                // (over-allocating per-task memory by P_obs* when P_obs > 1).
                 if (request.policy.mode == Mode.LEGACY_SLOT_RESERVATION) {
                     cache = null;
                     managed = legacyManagedMemoryBytes(request, minimum);
@@ -628,6 +642,10 @@ public final class A4sPolicy implements ScalingPolicy {
                     }
                     // This reservation convention supplies no physical cache capacity guarantee.
                 } else {
+                    // AGENT NOTE: MUST FIX: Mode.CACHE feasibility bugs — ceil(M_max / p) * p
+                    // exceeds the top MRC point so curve.predict() below returns empty, and
+                    // 1-ULP IEEE-754 rounding between maximumMissRate and predictAtRate can
+                    // reject exact-boundary points on `rate < operator.targetRecordsPerSecond`.
                     long perTask = minimum / parallelism + (minimum % parallelism == 0 ? 0 : 1);
                     cache = Math.max(perTask, request.constraints.minCachePerTaskBytes);
                 }
@@ -663,6 +681,8 @@ public final class A4sPolicy implements ScalingPolicy {
             return null;
         }
         long raw = requiredBytes + base;
+        // AGENT NOTE: MUST FIX: Rejects CachePoint(0, ...) under default
+        // managedMemoryBaseBytes == 0 instead of returning 0L or >= 1 MiB.
         if (raw == 0) {
             return null;
         }

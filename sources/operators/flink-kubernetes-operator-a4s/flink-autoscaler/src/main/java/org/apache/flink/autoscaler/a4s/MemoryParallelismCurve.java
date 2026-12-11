@@ -181,6 +181,10 @@ public class MemoryParallelismCurve {
 
             // It's impossible to achieve the desired throughput with the given parallelism and hit
             // latency
+            // AGENT NOTE: MUST FIX: Throws on first infeasible low p (e.g. p=1 when
+            // targetThroughput >= 200k rec/s at 5us hit latency), crashing the entire scaling
+            // cycle even when higher parallelisms are feasible. Also unvalidated
+            // NaN/negative throughput and minParallelism > maxParallelism.
             if (maximumMissRate <= 0) {
                 throw new IllegalStateException(
                         String.format(
@@ -200,6 +204,9 @@ public class MemoryParallelismCurve {
                 maximumMissRate = 1.0;
             }
 
+            // AGENT NOTE: MUST FIX: Divides operator-wide MRC bytes by `observedParallelism`
+            // instead of candidate `parallelism` (ignores state re-partitioning across
+            // candidate tasks and diverges from A4sPolicy by observedParallelism*).
             double cacheBytesPerTask =
                     mrc.leastMemoryBytesForMissRate(maximumMissRate) / observedParallelism;
             builder.addPoint(parallelism, cacheBytesPerTask / (1024.0 * 1024.0));

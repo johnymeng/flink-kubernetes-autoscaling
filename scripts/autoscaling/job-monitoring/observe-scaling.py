@@ -243,6 +243,9 @@ def get_cutoff_time(since: str | None) -> datetime | None:
     return datetime.now(timezone.utc) - parse_duration_expr(since)
 
 
+# AGENT NOTE: MUST FIX: String keys without timezone yield naive datetimes that raise
+# TypeError in `--since` comparisons against UTC-aware cutoffs; also `parse_number` raises
+# uncaught OverflowError on lowercase "inf"/"-inf" in `int(parsed)`.
 def parse_history_timestamp_key(key) -> datetime | None:
     if isinstance(key, datetime):
         if key.tzinfo is None:
@@ -374,6 +377,8 @@ def fetch_configmap_rich_history(
     return cm_name, snapshots
 
 
+# AGENT NOTE: MUST FIX: Misclassifies A4S as "justin" (ignores job.autoscaler.a4s.enabled)
+# and crashes with AttributeError (`justin_flag.strip()`) if YAML parses a boolean `true`.
 def detect_autoscaler_algo(deployment: str) -> str:
     """Return 'justin' or 'ds2' based on the FlinkDeployment config."""
     try:

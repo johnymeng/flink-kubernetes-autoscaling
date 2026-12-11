@@ -84,6 +84,8 @@ public class Query5 {
         }
     }
 
+    // AGENT NOTE: MUST FIX: Mutable `private long auction` field is shared across all
+    // concurrent keys/windows on one AggregateFunction instance, corrupting emitted IDs.
     private static final class CountBids implements AggregateFunction<Bid, Long, Tuple2<Long, Long>> {
 
         private long auction = 0L;

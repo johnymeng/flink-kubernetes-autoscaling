@@ -142,6 +142,9 @@ public class A4S {
                 continue;
             }
 
+            // AGENT NOTE: MUST FIX: Throws IllegalStateException when parallelism >
+            // mpc.getMaxParallelism() (e.g. job started at P > VERTEX_MAX_PARALLELISM), and
+            // does not update `parallelismForVertex` after clamping up to minParallelism.
             int parallelism = Math.max(parallelismForVertex.get(operator), mpc.getMinParallelism());
             double memoryMB =
                     mpc.getMemoryMbForParallelism(parallelism)
@@ -189,6 +192,8 @@ public class A4S {
             if (parallelism + 1 > mpc.getMaxParallelism()) {
                 continue;
             }
+            // AGENT NOTE: MUST FIX: Unchecked `.get()` throws NoSuchElementException if
+            // `parallelism < mpc.getMinParallelism()` or if MPC points are non-contiguous.
             double memoryDiff =
                     mpc.getMemoryMbForParallelism(parallelism + 1).get()
                             - mpc.getMemoryMbForParallelism(parallelism).get();

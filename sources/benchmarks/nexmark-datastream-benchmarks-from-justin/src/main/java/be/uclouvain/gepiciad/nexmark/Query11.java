@@ -74,6 +74,9 @@ public class Query11 {
         env.execute("Nexmark Query11");
     }
 
+    // AGENT NOTE: MUST FIX: Neither onElement() nor onMerge() registers
+    // ctx.registerEventTimeTimer(window.maxTimestamp()), so onEventTime() FIRE_AND_PURGE
+    // never runs and session windows leak unboundedly in state.
     private static final class MaxLogEventsTrigger extends Trigger<Bid, TimeWindow> {
 
         private  long maxEvents;
@@ -132,6 +135,8 @@ public class Query11 {
         }
     }
 
+    // AGENT NOTE: MUST FIX: Mutable `private long bidId` field is shared across concurrent
+    // bidder keys (and assigns `bid.auction` despite keying by `bid.bidder`).
     private static final class CountBidsPerSession implements AggregateFunction<Bid, Long, Tuple2<Long, Long>> {
 
         private long bidId = 0L;

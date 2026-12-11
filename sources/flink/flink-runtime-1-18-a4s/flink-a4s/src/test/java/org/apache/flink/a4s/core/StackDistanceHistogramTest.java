@@ -65,6 +65,8 @@ public class StackDistanceHistogramTest {
         assertEquals(4096L, merged.getCacheItemSizeBytes());
     }
 
+    // AGENT NOTE: MUST FIX: Stale/misleading test name; constructor now accepts
+    // completeMisses separately rather than extracting it from the last bucket.
     @Test
     void testConstructor_extractsCompleteMissesFromLastBucket() {
         StackDistanceHistogram histogram =
@@ -111,6 +113,8 @@ public class StackDistanceHistogramTest {
         assertEquals(4096L, histogram.getCacheItemSizeBytes());
     }
 
+    // AGENT NOTE: MUST FIX: Stale/misleading test name; uses dense long[] rather than a
+    // sparse map.
     @Test
     void testFromSerializedValue_keepsSparseMapForZeroCountBuckets() {
         String payload =
@@ -128,6 +132,8 @@ public class StackDistanceHistogramTest {
         assertEquals(4096L, histogram.getCacheItemSizeBytes());
     }
 
+    // AGENT NOTE: MUST FIX: Misleading test name; tests negative bucket count `-1`, not
+    // invalid bucket array length.
     @Test
     void testFromSerializedValue_throwsWhenCountsLengthIsInvalid() {
         String payload =

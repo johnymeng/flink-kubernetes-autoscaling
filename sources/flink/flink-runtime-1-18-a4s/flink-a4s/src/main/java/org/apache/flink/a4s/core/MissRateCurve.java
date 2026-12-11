@@ -166,6 +166,10 @@ public class MissRateCurve {
 
         // We say we're entering a plateau region if the rate of decrease
         // in missrate between consecutive points is less than some threshold
+        // AGENT NOTE: MUST FIX: Fixed per-step delta (< 0.01) scans forward from i=1
+        // regardless of bin width. On SHARDS 1 MiB bins (up to 4096 bins) or zero-padded
+        // multi-shard QuickMRC bins, this fires immediately at i=1 and returns points[0]
+        // (smallest cache size) for infeasible low parallelisms, starving the operator.
         for (int i = 1; i < points.size(); i++) {
             double currentDifference = points.get(i - 1).getMissRate() - points.get(i).getMissRate();
             if (currentDifference < 0.01) {

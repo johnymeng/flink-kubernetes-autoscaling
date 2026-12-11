@@ -18,6 +18,11 @@
  * Method:    newLRUCache
  * Signature: (JIZD)J
  */
+// AGENT NOTE: MUST FIX: NewLRUCache returns nullptr on invalid num_shard_bits (>= 20),
+// high_pri_pool_ratio, or QuickMRC parameters (even when quick_mrc_enabled == false),
+// yet JNI wraps the empty shared_ptr in a non-zero handle without throwing a Java
+// exception -> JVM SIGSEGV on first method call. Also negative jint/jlong args cast to
+// unsigned size_t/uint32_t without checks.
 jlong Java_org_rocksdb_LRUCache_newLRUCache(JNIEnv* /*env*/, jclass /*jcls*/,
                                             jlong jcapacity,
                                             jint jnum_shard_bits,
@@ -52,6 +57,11 @@ jlong Java_org_rocksdb_LRUCache_newLRUCacheWithQuickMRC(
   return reinterpret_cast<jlong>(sptr_lru_cache);
 }
 
+// AGENT NOTE: MUST FIX: Missing C++ try/catch (std::bad_alloc&) across extern "C" JNI
+// boundary in getStackDistanceHistogram/enableShardsMrc/getShardsMrcHistogram (e.g.
+// unbounded num_bins in enableShardsMrc kills the JVM via std::terminate), and unchecked
+// static_cast<jsize>(size) truncates lengths > INT32_MAX. Also missing null-check on
+// *sptr_lru_cache if NewLRUCache failed.
 jlongArray Java_org_rocksdb_LRUCache_getStackDistanceHistogram(
     JNIEnv* env, jclass /*jcls*/, jlong jhandle) {
   auto* sptr_lru_cache =

@@ -46,6 +46,8 @@ class MissRateCurveTest {
         assertEquals(300L, mrc.leastMemoryBytesForMissRate(0.1));
     }
 
+    // AGENT NOTE: MUST FIX: IEEE-754 double (0.38 - 0.37 == 0.010000000000000009 >= 0.01)
+    // skips the plateau `if` branch and falls through to 500L, leaving plateau untested.
     @Test
     void testLeastMemoryBytesForMissRate_plateauCase() {
         MissRateCurve mrc =
@@ -67,6 +69,8 @@ class MissRateCurveTest {
         assertEquals(100L, mrc.leastMemoryBytesForMissRate(0.3));
     }
 
+    // AGENT NOTE: MUST FIX: IEEE-754 double (0.5 - 0.49 == 0.010000000000000009 >= 0.01)
+    // skips the plateau `if` branch and returns 200L.
     @Test
     void testLeastMemoryBytesForMissRate_noPointFoundTwoPoints() {
         MissRateCurve mrc =

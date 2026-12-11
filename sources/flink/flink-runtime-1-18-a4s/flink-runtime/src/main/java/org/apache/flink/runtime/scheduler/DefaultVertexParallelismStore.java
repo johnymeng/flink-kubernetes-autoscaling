@@ -72,6 +72,9 @@ public class DefaultVertexParallelismStore implements MutableVertexParallelismSt
         return changed ? Optional.of(newVertexParallelismStore) : Optional.empty();
     }
 
+    // AGENT NOTE: MUST FIX: Always returns Optional.of(...) even on no-op PUTs (forcing full
+    // job cancel+restart) and passes raw `-1` parallelism sentinels into
+    // JustinVertexParallelismInfo / AdaptiveScheduler.calculateJustinDesiredResources().
     public static Optional<VertexParallelismStore> applyJustinResourceRequirements(
             VertexParallelismStore oldVertexParallelismStore,
             JustinResourceRequirements justinResourceRequirements) {

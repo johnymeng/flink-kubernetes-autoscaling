@@ -32,6 +32,8 @@ public final class SnapshotRecorder {
 
     private SnapshotRecorder() {}
 
+    // AGENT NOTE: MUST FIX: Missing Objects.requireNonNull(request) allows writing
+    // "null\n" and corrupting the JSONL file.
     public static synchronized void append(Path file, EvaluationRequest request)
             throws IOException {
         appendLine(file, Wire.encode(request));
@@ -69,6 +71,7 @@ public final class SnapshotRecorder {
                     channel.write(line);
                 }
             } catch (IOException e) {
+                // AGENT NOTE: MUST FIX: Exception from truncate() masks original IOException.
                 channel.truncate(start);
                 throw e;
             }

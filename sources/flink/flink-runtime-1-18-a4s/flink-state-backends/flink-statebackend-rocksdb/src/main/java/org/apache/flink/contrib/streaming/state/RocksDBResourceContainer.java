@@ -223,6 +223,10 @@ public final class RocksDBResourceContainer implements AutoCloseable {
                         "We currently only support BlockBasedTableConfig When bounding total memory.");
                 blockBasedTableConfig = (BlockBasedTableConfig) tableFormatConfig;
             }
+            // AGENT NOTE: MUST FIX: Undocumented override disables caching/pinning of all SST
+            // index and filter blocks, moving them outside Flink's managed memory budget
+            // (unbounded native heap OOM risk) and silently breaking
+            // USE_PARTITIONED_INDEX_FILTERS and HIGH_PRIORITY_POOL_RATIO.
             if (rocksResources.isUsingPartitionedIndexFilters()
                     && overwriteFilterIfExist(blockBasedTableConfig)) {
                 blockBasedTableConfig.setIndexType(IndexType.kTwoLevelIndexSearch);

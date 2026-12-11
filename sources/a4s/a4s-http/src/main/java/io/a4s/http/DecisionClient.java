@@ -37,6 +37,8 @@ import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
 
 public final class DecisionClient {
+    // AGENT NOTE: MUST FIX: Hardcoded 5s connectTimeout exceeds default 3s
+    // A4S_RUNNER_TIMEOUT.
     private final HttpClient http =
             HttpClient.newBuilder()
                     .connectTimeout(Duration.ofSeconds(5))
@@ -68,6 +70,9 @@ public final class DecisionClient {
                         .timeout(timeout)
                         .header("Content-Type", "application/json");
         long started = observer == null ? 0 : System.nanoTime();
+        // AGENT NOTE: MUST FIX: Missing Objects.requireNonNull(request) (Wire.encode(null)
+        // sends literal "null"); timeout.toMillis() truncates sub-ms positive durations to 0;
+        // non-200 error response body is discarded.
         byte[] requestBody = Wire.encode(request);
         long encoded = observer == null ? 0 : System.nanoTime();
         var outgoing = builder.POST(HttpRequest.BodyPublishers.ofByteArray(requestBody)).build();

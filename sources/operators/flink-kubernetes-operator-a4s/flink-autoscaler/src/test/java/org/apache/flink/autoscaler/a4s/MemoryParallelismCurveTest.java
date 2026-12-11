@@ -168,6 +168,8 @@ public class MemoryParallelismCurveTest {
         assertThat(mpc.getPoints().size()).isEqualTo(24);
     }
 
+    // AGENT NOTE: MUST FIX: Low-information test — all 10 parallelisms fall back/match at
+    // a flat 1600.0 MB and only pass because of `isLessThanOrEqualTo` inside `size >= 2`.
     @Test
     void testFromMissRateCurve_memoryDecreaseWithParallelism() {
         // Higher parallelism allows higher miss rate, which requires less memory
@@ -214,6 +216,8 @@ public class MemoryParallelismCurveTest {
         }
     }
 
+    // AGENT NOTE: MUST FIX: Misleading comments claim hitLatency = 0.01s and p=1
+    // maxMissRate = 0.0, while code passes 0.005s to avoid IllegalStateException.
     @Test
     void testFromMissRateCurve_formulaVerification() {
         // Manually verify the formula for a specific case

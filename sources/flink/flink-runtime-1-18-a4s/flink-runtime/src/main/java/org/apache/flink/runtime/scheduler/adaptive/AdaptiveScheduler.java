@@ -1019,6 +1019,9 @@ public class AdaptiveScheduler
                         "No completed checkpoint is retained for the conditional Justin rescale.");
             }
         } else {
+            // AGENT NOTE: MUST FIX: Premature state mutation before REACTIVE check and
+            // applyJustinResourceRequirements validation (duplicates lines below and corrupts
+            // scheduler state on failure); remove dead commented-out JustinSlotAllocator.
             this.justinRescale = true;
             this.justinResourceRequirements = justinResourceRequirements;
         }
@@ -1064,6 +1067,10 @@ public class AdaptiveScheduler
         }
     }
 
+    // AGENT NOTE: MUST FIX: Mutates `this.jobGraph` and reassigns `this.jobInformation` on
+    // the main thread, racing with ioExecutor's `jobInformation.copyJobGraph()` during
+    // CreatingExecutionGraph; also NPEs mid-loop (leaving half-mutated SlotSharingGroups)
+    // when a vertex's ResourceProfile is null, and lacks terminal/stopping state guard.
     private void updateJustinGraphJobInformation(VertexParallelismStore vertexParallelismStore) {
         for (JobVertex v : jobGraph.getVertices()) {
             SlotSharingGroup ssg = new SlotSharingGroup();
@@ -1150,6 +1157,10 @@ public class AdaptiveScheduler
 
     private JobSchedulingPlan createJustinSchedulingPlan(ExecutionGraph previousExecutionGraph)
             throws NoResourceAvailableException {
+        // AGENT NOTE: MUST FIX: Checks `justinRescale` instead of
+        // `requiresFixedSchedulingPlan()`. Jobs starting with custom SlotSharingGroup
+        // profiles loop infinitely between WaitingForResources and CreatingExecutionGraph on
+        // allocation timeout instead of throwing NoResourceAvailableException.
         if (justinRescale && !hasDesiredResources()) {
             throw new NoResourceAvailableException(
                     "Not enough matching slots for the requested native rescale.");
@@ -1188,6 +1199,11 @@ public class AdaptiveScheduler
                 initialParallelismStore);
     }
 
+    // AGENT NOTE: MUST FIX: DefaultDeclarativeSlotPool accounting desyncs across UNKNOWN <->
+    // concrete ResourceProfile transitions: releaseSlotsExceedingDesiredResources keeps
+    // UNKNOWN-mapped slots under concrete targets (or vice versa), so releaseIdleSlots()
+    // can evict retained slots during WaitingForResources and reserveFreeSlot() never
+    // updates slotToRequirementProfileMappings when previouslyMatched == UNKNOWN.
     @Override
     public void goToWaitingForResources(@Nullable ExecutionGraph previousExecutionGraph) {
         if (requiresFixedSchedulingPlan()) {
@@ -1259,6 +1275,9 @@ public class AdaptiveScheduler
                                         .getUpperBound());
             }
         } else {
+            // AGENT NOTE: MUST FIX: Sums per-vertex parallelism across all JobVertices instead
+            // of taking max parallelism per SlotSharingGroup, and reads jobGraph instead of
+            // jobInformation (ignoring initial JobResourceRequirements).
             for (JobVertex vertex : jobGraph.getVertices()) {
                 resourceCounter =
                         resourceCounter.add(
