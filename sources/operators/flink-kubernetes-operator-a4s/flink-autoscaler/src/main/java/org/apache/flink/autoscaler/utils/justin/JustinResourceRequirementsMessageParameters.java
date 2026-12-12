@@ -30,10 +30,12 @@ public class JustinResourceRequirementsMessageParameters extends JobMessageParam
     public final IncludeAppliedProfileParameter includeAppliedProfile =
             new IncludeAppliedProfileParameter();
     public final IncludeDefaultSlotParameter includeDefaultSlot = new IncludeDefaultSlotParameter();
+    public final IncludeExecutionTokenParameter includeExecutionToken =
+            new IncludeExecutionTokenParameter();
 
     @Override
     public Collection<MessageQueryParameter<?>> getQueryParameters() {
-        return Arrays.asList(includeAppliedProfile, includeDefaultSlot);
+        return Arrays.asList(includeAppliedProfile, includeDefaultSlot, includeExecutionToken);
     }
 
     /** Opt-in for returning resource profiles confirmed by the scheduler. */
@@ -74,6 +76,29 @@ public class JustinResourceRequirementsMessageParameters extends JobMessageParam
         @Override
         public String convertValueToString(Boolean value) {
             return value.toString();
+        }
+    }
+
+    /** Opt-in for the token used by conditional Justin updates. */
+    public static final class IncludeExecutionTokenParameter
+            extends MessageQueryParameter<Boolean> {
+        public IncludeExecutionTokenParameter() {
+            super("include-execution-token", MessageParameterRequisiteness.OPTIONAL);
+        }
+
+        @Override
+        public Boolean convertStringToValue(String value) {
+            return Boolean.valueOf(value);
+        }
+
+        @Override
+        public String convertValueToString(Boolean value) {
+            return value.toString();
+        }
+
+        @Override
+        public String getDescription() {
+            return "Whether to include the scheduler's conditional-update token when available.";
         }
     }
 }

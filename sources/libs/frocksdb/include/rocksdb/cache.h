@@ -323,6 +323,10 @@ class Cache {
     return {};
   }
 
+  // Number of lookups since cache creation, independent of histogram sampling
+  // and publication resets.
+  virtual uint64_t GetQuickMRCReferenceCount() const { return 0; }
+
   virtual void ResetQuickMRCStats() {}
 
   MemoryAllocator* memory_allocator() const { return memory_allocator_.get(); }

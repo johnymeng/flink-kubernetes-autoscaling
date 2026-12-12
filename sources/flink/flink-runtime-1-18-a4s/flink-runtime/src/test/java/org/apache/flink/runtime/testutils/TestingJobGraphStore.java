@@ -64,6 +64,9 @@ public class TestingJobGraphStore implements JobGraphStore {
     private final BiConsumerWithException<JobGraph, JobResourceRequirements, ? extends Exception>
             putJobResourceRequirementsConsumer;
 
+    private final BiConsumerWithException<JobID, JustinResourceRequirements, ? extends Exception>
+            putJustinResourceRequirementsConsumer;
+
     private final BiFunction<JobID, Executor, CompletableFuture<Void>> globalCleanupFunction;
 
     private final BiFunction<JobID, Executor, CompletableFuture<Void>> localCleanupFunction;
@@ -80,6 +83,8 @@ public class TestingJobGraphStore implements JobGraphStore {
             ThrowingConsumer<JobGraph, ? extends Exception> putJobGraphConsumer,
             BiConsumerWithException<JobGraph, JobResourceRequirements, ? extends Exception>
                     putJobResourceRequirementsConsumer,
+            BiConsumerWithException<JobID, JustinResourceRequirements, ? extends Exception>
+                    putJustinResourceRequirementsConsumer,
             BiFunction<JobID, Executor, CompletableFuture<Void>> globalCleanupFunction,
             BiFunction<JobID, Executor, CompletableFuture<Void>> localCleanupFunction,
             Collection<JobGraph> initialJobGraphs) {
@@ -89,6 +94,7 @@ public class TestingJobGraphStore implements JobGraphStore {
         this.recoverJobGraphFunction = recoverJobGraphFunction;
         this.putJobGraphConsumer = putJobGraphConsumer;
         this.putJobResourceRequirementsConsumer = putJobResourceRequirementsConsumer;
+        this.putJustinResourceRequirementsConsumer = putJustinResourceRequirementsConsumer;
         this.globalCleanupFunction = globalCleanupFunction;
         this.localCleanupFunction = localCleanupFunction;
 
@@ -133,7 +139,9 @@ public class TestingJobGraphStore implements JobGraphStore {
 
     @Override
     public void putJustinResourceRequirements(
-            JobID jobId, JustinResourceRequirements justinResourceRequirements) throws Exception {}
+            JobID jobId, JustinResourceRequirements justinResourceRequirements) throws Exception {
+        putJustinResourceRequirementsConsumer.accept(jobId, justinResourceRequirements);
+    }
 
     @Override
     public synchronized CompletableFuture<Void> globalCleanupAsync(JobID jobId, Executor executor) {
@@ -183,6 +191,9 @@ public class TestingJobGraphStore implements JobGraphStore {
 
         private BiConsumerWithException<JobGraph, JobResourceRequirements, ? extends Exception>
                 putJobResourceRequirementsConsumer = (graph, requirements) -> {};
+
+        private BiConsumerWithException<JobID, JustinResourceRequirements, ? extends Exception>
+                putJustinResourceRequirementsConsumer = (jobId, requirements) -> {};
 
         private BiFunction<JobID, Executor, CompletableFuture<Void>> globalCleanupFunction =
                 (ignoredJobId, ignoredExecutor) -> FutureUtils.completedVoidFuture();
@@ -234,6 +245,13 @@ public class TestingJobGraphStore implements JobGraphStore {
             return this;
         }
 
+        public Builder setPutJustinResourceRequirementsConsumer(
+                BiConsumerWithException<JobID, JustinResourceRequirements, ? extends Exception>
+                        putJustinResourceRequirementsConsumer) {
+            this.putJustinResourceRequirementsConsumer = putJustinResourceRequirementsConsumer;
+            return this;
+        }
+
         public Builder setGlobalCleanupFunction(
                 BiFunction<JobID, Executor, CompletableFuture<Void>> globalCleanupFunction) {
             this.globalCleanupFunction = globalCleanupFunction;
@@ -265,6 +283,7 @@ public class TestingJobGraphStore implements JobGraphStore {
                             recoverJobGraphFunction,
                             putJobGraphConsumer,
                             putJobResourceRequirementsConsumer,
+                            putJustinResourceRequirementsConsumer,
                             globalCleanupFunction,
                             localCleanupFunction,
                             initialJobGraphs);

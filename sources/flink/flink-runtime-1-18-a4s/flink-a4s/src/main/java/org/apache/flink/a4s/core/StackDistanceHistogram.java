@@ -49,10 +49,21 @@ public class StackDistanceHistogram implements Serializable {
     }
 
     public StackDistanceHistogram(
-            long[] bucketCounts, long completeMisses, int numPartitions, long bucketSizeScaling,
-            long cacheItemSizeBytes, @Nullable ShardsHeader shards) {
-        this(bucketCounts, completeMisses, numPartitions, bucketSizeScaling, cacheItemSizeBytes,
-                shards, null, null);
+            long[] bucketCounts,
+            long completeMisses,
+            int numPartitions,
+            long bucketSizeScaling,
+            long cacheItemSizeBytes,
+            @Nullable ShardsHeader shards) {
+        this(
+                bucketCounts,
+                completeMisses,
+                numPartitions,
+                bucketSizeScaling,
+                cacheItemSizeBytes,
+                shards,
+                null,
+                null);
     }
 
     @JsonCreator
@@ -76,7 +87,8 @@ public class StackDistanceHistogram implements Serializable {
         this.cacheItemSizeBytes = cacheItemSizeBytes;
         this.shards = shards;
         if ((cumulativeReferences == null) != (referenceEpoch == null)
-                || (cumulativeReferences != null && (cumulativeReferences < 0 || referenceEpoch.isEmpty()))) {
+                || (cumulativeReferences != null
+                        && (cumulativeReferences < 0 || referenceEpoch.isEmpty()))) {
             throw new IllegalArgumentException("Invalid cumulative reference observation");
         }
         this.cumulativeReferences = cumulativeReferences;
@@ -84,7 +96,8 @@ public class StackDistanceHistogram implements Serializable {
         if (shards != null
                 && (bucketSizeScaling != 1
                         || cacheItemSizeBytes != shards.binBytes
-                        || bucketCounts.length != 1 + (shards.maxDistanceBytes - 1) / shards.binBytes
+                        || bucketCounts.length
+                                != 1 + (shards.maxDistanceBytes - 1) / shards.binBytes
                         || getTotalFrequency() != shards.sampledRefs)) {
             throw new IllegalArgumentException("SHARDS histogram does not match its header");
         }
@@ -109,9 +122,17 @@ public class StackDistanceHistogram implements Serializable {
     }
 
     /** Attach a cache-owned lifetime counter to this window histogram. */
-    public StackDistanceHistogram withReferenceCounter(@Nullable Long references, @Nullable String epoch) {
-        return new StackDistanceHistogram(bucketCounts, completeMisses, numPartitions,
-                bucketSizeScaling, cacheItemSizeBytes, shards, references, epoch);
+    public StackDistanceHistogram withReferenceCounter(
+            @Nullable Long references, @Nullable String epoch) {
+        return new StackDistanceHistogram(
+                bucketCounts,
+                completeMisses,
+                numPartitions,
+                bucketSizeScaling,
+                cacheItemSizeBytes,
+                shards,
+                references,
+                epoch);
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)

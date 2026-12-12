@@ -22,6 +22,7 @@ import org.apache.flink.a4s.core.CacheAccessSample;
 import org.apache.flink.a4s.core.MissRateCurve;
 
 import java.util.List;
+import java.util.Objects;
 import java.util.OptionalDouble;
 
 /** Per-record cost using an empirically measured number of block accesses per record. */
@@ -30,10 +31,14 @@ public final class BlockAccessCost {
     private final double missPenaltySeconds;
     private final double accessesPerRecord;
 
-    public BlockAccessCost(double baselineSeconds, double missPenaltySeconds, double accessesPerRecord) {
-        if (!(baselineSeconds > 0) || !Double.isFinite(baselineSeconds)
-                || !(missPenaltySeconds > 0) || !Double.isFinite(missPenaltySeconds)
-                || !(accessesPerRecord >= 0) || !Double.isFinite(accessesPerRecord)) {
+    public BlockAccessCost(
+            double baselineSeconds, double missPenaltySeconds, double accessesPerRecord) {
+        if (!(baselineSeconds > 0)
+                || !Double.isFinite(baselineSeconds)
+                || !(missPenaltySeconds > 0)
+                || !Double.isFinite(missPenaltySeconds)
+                || !(accessesPerRecord >= 0)
+                || !Double.isFinite(accessesPerRecord)) {
             throw new IllegalArgumentException("Invalid per-record cache cost inputs");
         }
         this.baselineSeconds = baselineSeconds;
@@ -50,29 +55,37 @@ public final class BlockAccessCost {
         var oldest = newest;
         for (int i = 1; i < newestFirst.size(); i++) {
             var earlier = newestFirst.get(i);
-            if (earlier == null || !earlier.getAttempts().equals(newest.getAttempts())
-                    || !java.util.Objects.equals(earlier.getUniformCacheBytesPerTask(), newest.getUniformCacheBytesPerTask())
-                    || earlier.getLookups() > oldest.getLookups() || earlier.getRecords() > oldest.getRecords()) {
+            if (earlier == null
+                    || !earlier.getAttempts().equals(newest.getAttempts())
+                    || !Objects.equals(
+                            earlier.getUniformCacheBytesPerTask(),
+                            newest.getUniformCacheBytesPerTask())
+                    || earlier.getLookups() > oldest.getLookups()
+                    || earlier.getRecords() > oldest.getRecords()) {
                 break;
             }
             oldest = earlier;
         }
         long records = newest.getRecords() - oldest.getRecords();
-        return records > 0 ? OptionalDouble.of((double) (newest.getLookups() - oldest.getLookups()) / records)
+        return records > 0
+                ? OptionalDouble.of((double) (newest.getLookups() - oldest.getLookups()) / records)
                 : OptionalDouble.empty();
     }
 
     public double capacity(int parallelism, double blockMissFraction) {
-        return parallelism / (baselineSeconds + accessesPerRecord * blockMissFraction * missPenaltySeconds);
+        return parallelism
+                / (baselineSeconds + accessesPerRecord * blockMissFraction * missPenaltySeconds);
     }
 
     public double missBudget(int parallelism, double targetRecordsPerSecond) {
-        return (parallelism / targetRecordsPerSecond - baselineSeconds) / (accessesPerRecord * missPenaltySeconds);
+        return (parallelism / targetRecordsPerSecond - baselineSeconds)
+                / (accessesPerRecord * missPenaltySeconds);
     }
 
     public static OptionalDouble missFractionAt(MissRateCurve curve, long cacheBytes) {
         var points = curve.getPoints();
-        if (points.isEmpty() || cacheBytes < points.get(0).getCacheSizeBytes()
+        if (points.isEmpty()
+                || cacheBytes < points.get(0).getCacheSizeBytes()
                 || cacheBytes > points.get(points.size() - 1).getCacheSizeBytes()) {
             return OptionalDouble.empty();
         }

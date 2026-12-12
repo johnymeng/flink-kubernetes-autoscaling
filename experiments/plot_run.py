@@ -10,8 +10,10 @@ import math
 from dataclasses import dataclass
 from pathlib import Path
 
-
+FORECAST_SAMPLES = "samples-with-prediction.csv"
+JOIN_RATE = "join_counter_records_s"
 PREDICTED_CAPACITY = "a4s_predicted_capacity_records_s"
+PREDICTION_ISSUE = "a4s_forecast_issue_epoch"
 MEMORY_USED = "total_managed_memory_used_bytes"
 MEMORY_CAPACITY = "total_managed_memory_total_bytes"
 EXPORTED_METRICS = (
@@ -25,6 +27,7 @@ EXPORTED_METRICS = (
 )
 METRIC_LABELS = {
     "source_records_per_second": ("Source throughput", "records/s"),
+    JOIN_RATE: ("Join input throughput", "records/s"),
     PREDICTED_CAPACITY: ("Predicted join capacity", "records/s"),
     "throughput_total_source": ("Source throughput", "events/s"),
     "task_slots_used": ("Occupied task slots", ""),
@@ -71,7 +74,9 @@ def numeric_column(rows: list[dict[str, str]], column: str, path: Path) -> list[
         try:
             number = float(value) if value and value.strip() else math.nan
         except ValueError as exc:
-            raise ValueError(f"{path}:{line}: {column} must be numeric, got {value!r}") from exc
+            raise ValueError(
+                f"{path}:{line}: {column} must be numeric, got {value!r}"
+            ) from exc
         values.append(number if math.isfinite(number) else math.nan)
     return values
 
@@ -89,11 +94,17 @@ def load_samples(path: Path, metadata: dict[str, str] | None = None) -> Run:
         raise ValueError(f"{path}: no samples")
     columns = rows[0]
     timestamp = next(
-        (name for name in ("timestamp_epoch", "timestamp", "elapsed_seconds", "time", "t") if name in columns),
+        (
+            name
+            for name in ("timestamp_epoch", "timestamp", "elapsed_seconds", "time", "t")
+            if name in columns
+        ),
         None,
     )
     if timestamp is None:
-        raise ValueError(f"{path}: expected a numeric timestamp column such as timestamp_epoch")
+        raise ValueError(
+            f"{path}: expected a numeric timestamp column such as timestamp_epoch"
+        )
     times = timestamps(rows, timestamp, path)
     if any(left > right for left, right in zip(times, times[1:])):
         raise ValueError(f"{path}: samples must be ordered by timestamp")
@@ -101,12 +112,27 @@ def load_samples(path: Path, metadata: dict[str, str] | None = None) -> Run:
     metrics = {
         column: Series(seconds, numeric_column(rows, column, path))
         for column in columns
-        if column not in (timestamp, "timestamp_iso", "ts_iso")
+        if column not in (timestamp, "timestamp_iso", "ts_iso", PREDICTION_ISSUE)
     }
+    if PREDICTED_CAPACITY in metrics and not any(
+        math.isfinite(v) for v in metrics[PREDICTED_CAPACITY].values
+    ):
+        del metrics[PREDICTED_CAPACITY]
+    if PREDICTED_CAPACITY in metrics and PREDICTION_ISSUE in columns:
+        issued = numeric_column(rows, PREDICTION_ISSUE, path)
+        metrics[PREDICTED_CAPACITY].seconds = [
+            issue - times[0] if math.isfinite(issue) else second
+            for issue, second in zip(issued, seconds)
+        ]
     metadata = metadata or {}
     return Run(
         directory=path.parent,
-        name=metadata.get("run_id") or (path.parent.name if path.name == "samples.csv" else path.stem),
+        name=metadata.get("run_id")
+        or (
+            path.parent.name
+            if path.name in ("samples.csv", FORECAST_SAMPLES)
+            else path.stem
+        ),
         metrics=metrics,
         autoscaler=metadata.get("autoscaler", ""),
         commit=metadata.get("run_commit", ""),
@@ -120,8 +146,12 @@ def load_export(directory: Path) -> Run:
         name: (directory / f"{name}.csv", "value", name == "join_parallelism")
         for name in EXPORTED_METRICS
     }
-    memory_metric = "memory_level" if autoscaler in ("justin", "a4s") else "configured_memory_bytes"
-    memory_column = "memory_level" if memory_metric == "memory_level" else "memory_bytes"
+    memory_metric = (
+        "memory_level" if autoscaler in ("justin", "a4s") else "configured_memory_bytes"
+    )
+    memory_column = (
+        "memory_level" if memory_metric == "memory_level" else "memory_bytes"
+    )
     sources[memory_metric] = (directory / "memory_timeline.csv", memory_column, True)
     metrics = {}
     for name, (path, column, step) in sources.items():
@@ -131,7 +161,9 @@ def load_export(directory: Path) -> Run:
             times = timestamps(rows, "timestamp", path)
             values = numeric_column(rows, column, path)
             ordered = sorted(zip(times, values), key=lambda point: point[0])
-            metrics[name] = Series([t for t, _ in ordered], [v for _, v in ordered], step)
+            metrics[name] = Series(
+                [t for t, _ in ordered], [v for _, v in ordered], step
+            )
 
     start = metadata.get("time_window", {}).get("start")
     if start is None:
@@ -153,6 +185,8 @@ def load_run(
         return load_samples(samples.resolve())
     if run_dir is not None:
         run_dir = run_dir.resolve()
+        if (run_dir / FORECAST_SAMPLES).is_file():
+            return load_samples(run_dir / FORECAST_SAMPLES)
         samples = run_dir / "samples.csv"
         return load_samples(samples) if samples.is_file() else load_export(run_dir)
 
@@ -163,28 +197,60 @@ def load_run(
     rows = read_rows(index)
     if not rows:
         raise ValueError(f"{index}: no runs")
-    row = next((row for row in rows if row.get("run_id") == run_id), None) if run_id else rows[-1]
+    row = (
+        next((row for row in rows if row.get("run_id") == run_id), None)
+        if run_id
+        else rows[-1]
+    )
     if row is None:
         raise ValueError(f"{index}: run {run_id!r} not found")
-    parts = [row.get(key, "").strip() for key in ("run_id", "environment", "autoscaler")]
+    parts = [
+        row.get(key, "").strip() for key in ("run_id", "environment", "autoscaler")
+    ]
     if not all(parts):
-        raise ValueError(f"{index}: selected run needs run_id, environment and autoscaler")
-    return load_samples(query_dir / "_".join(parts) / "samples.csv", row)
+        raise ValueError(
+            f"{index}: selected run needs run_id, environment and autoscaler"
+        )
+    directory = query_dir / "_".join(parts)
+    samples = directory / FORECAST_SAMPLES
+    return load_samples(
+        samples if samples.is_file() else directory / "samples.csv", row
+    )
 
 
 def metric_label(metric: str) -> tuple[str, str]:
     if metric in METRIC_LABELS:
         return METRIC_LABELS[metric]
-    for suffix, unit in (("_bytes", "MiB"), ("_per_second", "/s"), ("_gib", "GiB"), ("_pct", "%")):
+    for suffix, unit in (
+        ("_bytes", "MiB"),
+        ("_per_second", "/s"),
+        ("_gib", "GiB"),
+        ("_pct", "%"),
+    ):
         if metric.endswith(suffix):
             return metric.removesuffix(suffix).replace("_", " ").capitalize(), unit
     return metric.replace("_", " ").capitalize(), ""
 
 
-def plot_series(ax, series: Series, values: list[float], *, color: str, marker: str, linestyle: str, label: str) -> None:
+def plot_series(
+    ax,
+    series: Series,
+    values: list[float],
+    *,
+    color: str,
+    marker: str,
+    linestyle: str,
+    label: str,
+) -> None:
     ax.plot(
-        series.seconds, values, color=color, marker=marker, markersize=3,
-        linestyle=linestyle, label=label, drawstyle="steps-post" if series.step else "default",
+        series.seconds,
+        values,
+        color=color,
+        marker=marker,
+        markersize=3,
+        linestyle=linestyle,
+        label=label,
+        drawstyle="steps-post" if series.step else "default",
     )
     # A dotted connector identifies a bounded gap without adding measured points.
     previous = None
@@ -193,8 +259,11 @@ def plot_series(ax, series: Series, values: list[float], *, color: str, marker: 
             continue
         if previous is not None and index > previous + 1:
             ax.plot(
-                [series.seconds[previous], series.seconds[index]], [values[previous], value],
-                color=color, linestyle=":", zorder=1,
+                [series.seconds[previous], series.seconds[index]],
+                [values[previous], value],
+                color=color,
+                linestyle=":",
+                zorder=1,
             )
         previous = index
 
@@ -215,7 +284,7 @@ def render(
     memory_panel = [MEMORY_USED, MEMORY_CAPACITY]
     combine_memory = all(metric in metrics for metric in memory_panel)
     for metric in metrics:
-        if metric == PREDICTED_CAPACITY and "source_records_per_second" in metrics:
+        if metric == PREDICTED_CAPACITY and JOIN_RATE in metrics:
             continue
         if combine_memory and metric in memory_panel:
             panels[MEMORY_USED] = memory_panel
@@ -238,71 +307,151 @@ def render(
     comparing = len(runs) > 1
     with plt.rc_context(style):
         fig, axes = plt.subplots(
-            len(panels), 1, sharex=True, squeeze=False, layout="constrained",
+            len(panels),
+            1,
+            sharex=True,
+            squeeze=False,
+            layout="constrained",
             figsize=figsize or (12, max(3.1 * len(panels), 5.5)),
         )
         try:
             duration = max(
-                (series.seconds[-1] for run in runs for series in run.metrics.values() if series.seconds),
+                (
+                    series.seconds[-1]
+                    for run in runs
+                    for series in run.metrics.values()
+                    if series.seconds
+                ),
                 default=0.0,
             )
-            for panel_number, (ax, panel) in enumerate(zip(axes[:, 0], panels.values())):
+            for panel_number, (ax, panel) in enumerate(
+                zip(axes[:, 0], panels.values())
+            ):
                 label, unit = metric_label(panel[0])
                 if len(panel) > 1:
                     label = "Managed memory"
                 ax.set_ylabel(f"{label} ({unit})" if unit else label)
                 peak = 0.0
                 source_panel = panel[0] == "source_records_per_second"
-                has_prediction = source_panel and any(PREDICTED_CAPACITY in run.metrics for run in runs)
+                has_prediction = PREDICTED_CAPACITY in metrics and panel[0] in (
+                    JOIN_RATE,
+                    PREDICTED_CAPACITY,
+                )
                 for run_number, (run, run_label) in enumerate(zip(runs, labels)):
                     for metric_number, metric in enumerate(panel):
+                        if metric == PREDICTED_CAPACITY:
+                            continue
                         series = run.metrics[metric]
                         values = series.values
                         if metric.endswith("_bytes"):
                             values = [value / 1024**2 for value in values]
-                        peak = max(peak, max((value for value in values if math.isfinite(value)), default=0))
-                        suffix = {MEMORY_USED: "Used", MEMORY_CAPACITY: "Capacity"}.get(metric, "")
+                        peak = max(
+                            peak,
+                            max(
+                                (value for value in values if math.isfinite(value)),
+                                default=0,
+                            ),
+                        )
+                        suffix = {MEMORY_USED: "Used", MEMORY_CAPACITY: "Capacity"}.get(
+                            metric, ""
+                        )
                         if has_prediction:
-                            suffix = "realized source" if comparing else "Realized source throughput"
-                        legend = " ".join(part for part in (run_label if comparing else "", suffix) if part)
-                        color = ("#1f77b4", "#d55e00")[run_number] if comparing else colors[
-                            (panel_number + metric_number) % len(colors)
-                        ]
+                            suffix = (
+                                "measured join input"
+                                if comparing
+                                else "Measured join input"
+                            )
+                        legend = " ".join(
+                            part
+                            for part in (run_label if comparing else "", suffix)
+                            if part
+                        )
+                        color = (
+                            ("#1f77b4", "#d55e00")[run_number]
+                            if comparing
+                            else colors[(panel_number + metric_number) % len(colors)]
+                        )
                         plot_series(
-                            ax, series, values, color=color, marker=("o", "s")[run_number],
-                            linestyle="--" if metric_number else "-", label=legend,
+                            ax,
+                            series,
+                            values,
+                            color=color,
+                            marker=("o", "s")[run_number],
+                            linestyle="--" if metric_number else "-",
+                            label=legend,
                         )
                     if has_prediction and PREDICTED_CAPACITY in run.metrics:
                         forecast = run.metrics[PREDICTED_CAPACITY]
-                        measured = [(t, v) for t, v in zip(forecast.seconds, forecast.values) if math.isfinite(v)]
+                        measured = [
+                            (t, v)
+                            for t, v in zip(forecast.seconds, forecast.values)
+                            if math.isfinite(v)
+                        ]
                         if measured:
                             timestamps, capacities = zip(*measured)
                             peak = max(peak, max(capacities))
-                            prediction_label = f"{run_label} predicted join capacity" if comparing else "Predicted join capacity"
-                            ax.plot(timestamps, capacities, linestyle="none", marker="D", markersize=3.5,
-                                    color=("#1f77b4", "#d55e00")[run_number] if comparing else "#9467bd",
-                                    label=prediction_label)
+                            prediction_label = (
+                                f"{run_label} predicted join capacity"
+                                if comparing
+                                else "Predicted join capacity"
+                            )
+                            ax.plot(
+                                timestamps,
+                                capacities,
+                                linestyle="none",
+                                marker="D",
+                                markersize=3.5,
+                                color=("#1f77b4", "#d55e00")[run_number]
+                                if comparing
+                                else "#9467bd",
+                                label=prediction_label,
+                            )
                 if source_panel and throughput_target is not None:
-                    ax.axhline(throughput_target, color="#c62828", linestyle=":", linewidth=1.5,
-                               label=f"{throughput_target:,.0f} records/s target", zorder=1.5)
+                    ax.axhline(
+                        throughput_target,
+                        color="#c62828",
+                        linestyle=":",
+                        linewidth=1.5,
+                        label=f"{throughput_target:,.0f} records/s target",
+                        zorder=1.5,
+                    )
                     peak = max(peak, throughput_target)
                 ax.set_ylim(0, peak * 1.08 if peak > 0 else 1)
                 if panel[0] == "task_slots_used":
                     ax.yaxis.set_major_locator(MaxNLocator(integer=True, min_n_ticks=1))
                 if has_prediction:
-                    ax.legend(loc="lower left", bbox_to_anchor=(0, 1.01), borderaxespad=0, ncols=2)
-                elif comparing or len(panel) > 1 or (source_panel and throughput_target is not None):
+                    ax.legend(
+                        loc="lower left",
+                        bbox_to_anchor=(0, 1.01),
+                        borderaxespad=0,
+                        ncols=2,
+                    )
+                elif (
+                    comparing
+                    or len(panel) > 1
+                    or (source_panel and throughput_target is not None)
+                ):
                     ax.legend(loc="best")
 
             axes[-1, 0].set_xlim(0, duration * 1.02 if duration > 0 else 1)
             axes[-1, 0].set_xlabel("Elapsed time (s)")
             names = [
-                " ".join(part for part in (label, run.name, f"({run.commit})" if run.commit else "") if part)
+                " ".join(
+                    part
+                    for part in (
+                        label,
+                        run.name,
+                        f"({run.commit})" if run.commit else "",
+                    )
+                    if part
+                )
                 for run, label in zip(runs, labels)
             ]
-            if any(PREDICTED_CAPACITY in run.metrics for run in runs):
+            if PREDICTED_CAPACITY in metrics:
                 names = [label or run.name for run, label in zip(runs, labels)]
-            fig.suptitle(f"{query.upper() if query else 'Benchmark'}\n" + " · ".join(names))
+            fig.suptitle(
+                f"{query.upper() if query else 'Benchmark'}\n" + " · ".join(names)
+            )
             output.parent.mkdir(parents=True, exist_ok=True)
             fig.savefig(output, dpi=300)
         finally:
@@ -312,42 +461,86 @@ def render(
 def main(default_query: str | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--query", default=default_query,
-        help=f"Query directory under nexmark. Default: {default_query}." if default_query else
-        "Query directory under nexmark. Required for indexed runs.",
+        "--query",
+        default=default_query,
+        help=f"Query directory under nexmark. Default: {default_query}."
+        if default_query
+        else "Query directory under nexmark. Required for indexed runs.",
     )
     parser.add_argument(
-        "--results-root", type=Path, default=Path(__file__).resolve().parents[1] / "results",
+        "--results-root",
+        type=Path,
+        default=Path(__file__).resolve().parents[1] / "results",
         help="Indexed results root. Default: <repository>/results.",
     )
     primary = parser.add_mutually_exclusive_group()
     primary.add_argument("--run-id", help="Run ID from the query's runs.csv.")
-    primary.add_argument("--latest", action="store_true", help="Use the last indexed run (default).")
-    primary.add_argument("--run-dir", type=Path, help="Directory containing samples.csv or a Prometheus export.")
-    primary.add_argument("--samples", type=Path, help="Path to a standalone wide samples CSV.")
+    primary.add_argument(
+        "--latest", action="store_true", help="Use the last indexed run (default)."
+    )
+    primary.add_argument(
+        "--run-dir",
+        type=Path,
+        help="Directory containing samples.csv or a Prometheus export.",
+    )
+    primary.add_argument(
+        "--samples", type=Path, help="Path to a standalone wide samples CSV."
+    )
     comparison = parser.add_mutually_exclusive_group()
-    comparison.add_argument("--compare-run-id", help="Overlay another indexed run for the same query.")
-    comparison.add_argument("--compare-run-dir", type=Path, help="Overlay a run directory.")
-    comparison.add_argument("--compare-samples", type=Path, help="Overlay a standalone samples CSV.")
-    parser.add_argument("--compare-results-root", type=Path, help="Results root for --compare-run-id.")
+    comparison.add_argument(
+        "--compare-run-id", help="Overlay another indexed run for the same query."
+    )
+    comparison.add_argument(
+        "--compare-run-dir", type=Path, help="Overlay a run directory."
+    )
+    comparison.add_argument(
+        "--compare-samples", type=Path, help="Overlay a standalone samples CSV."
+    )
+    parser.add_argument(
+        "--compare-results-root", type=Path, help="Results root for --compare-run-id."
+    )
     parser.add_argument("--label", help="Display label for the first run.")
     parser.add_argument("--compare-label", help="Display label for the comparison run.")
-    parser.add_argument("--metrics", nargs="+", metavar="COLUMN", help="Metric names to plot in order.")
-    parser.add_argument("--throughput-target", type=float, help="Mark the source throughput target in records/s.")
-    parser.add_argument("--list-metrics", action="store_true", help="List available metric names without rendering.")
-    parser.add_argument("--figsize", nargs=2, type=float, metavar=("WIDTH", "HEIGHT"), help="Figure size in inches.")
-    parser.add_argument("--output", type=Path, help="Image path. Defaults to the first run directory.")
+    parser.add_argument(
+        "--metrics", nargs="+", metavar="COLUMN", help="Metric names to plot in order."
+    )
+    parser.add_argument(
+        "--throughput-target",
+        type=float,
+        help="Mark the source throughput target in records/s.",
+    )
+    parser.add_argument(
+        "--list-metrics",
+        action="store_true",
+        help="List available metric names without rendering.",
+    )
+    parser.add_argument(
+        "--figsize",
+        nargs=2,
+        type=float,
+        metavar=("WIDTH", "HEIGHT"),
+        help="Figure size in inches.",
+    )
+    parser.add_argument(
+        "--output", type=Path, help="Image path. Defaults to the first run directory."
+    )
     args = parser.parse_args()
 
-    if args.throughput_target is not None and (not math.isfinite(args.throughput_target) or args.throughput_target <= 0):
+    if args.throughput_target is not None and (
+        not math.isfinite(args.throughput_target) or args.throughput_target <= 0
+    ):
         parser.error("--throughput-target must be positive and finite")
     if args.compare_results_root and not args.compare_run_id:
         parser.error("--compare-results-root requires --compare-run-id")
-    if args.figsize and any(size <= 0 or not math.isfinite(size) for size in args.figsize):
+    if args.figsize and any(
+        size <= 0 or not math.isfinite(size) for size in args.figsize
+    ):
         parser.error("--figsize requires two positive, finite dimensions")
 
     try:
-        first = load_run(args.query, args.results_root, args.run_id, args.run_dir, args.samples)
+        first = load_run(
+            args.query, args.results_root, args.run_id, args.run_dir, args.samples
+        )
         runs = [first]
         labels = [args.label or first.autoscaler]
         available = list(first.metrics)
@@ -355,15 +548,30 @@ def main(default_query: str | None = None) -> None:
 
         if args.compare_run_id or args.compare_run_dir or args.compare_samples:
             second = load_run(
-                args.query, args.compare_results_root or args.results_root,
-                args.compare_run_id, args.compare_run_dir, args.compare_samples,
+                args.query,
+                args.compare_results_root or args.results_root,
+                args.compare_run_id,
+                args.compare_run_dir,
+                args.compare_samples,
             )
             runs.append(second)
             if first.autoscaler == second.autoscaler:
                 labels = [args.label or "Run 1", args.compare_label or "Run 2"]
             else:
-                labels = [labels[0] or "Run 1", args.compare_label or second.autoscaler or "Run 2"]
-            available = [metric for metric in available if metric in second.metrics]
+                labels = [
+                    labels[0] or "Run 1",
+                    args.compare_label or second.autoscaler or "Run 2",
+                ]
+            available = [
+                metric
+                for metric in available
+                if metric in second.metrics or metric == PREDICTED_CAPACITY
+            ]
+            if (
+                PREDICTED_CAPACITY in second.metrics
+                and PREDICTED_CAPACITY not in available
+            ):
+                available.append(PREDICTED_CAPACITY)
             output = args.output or first.directory / f"comparison-{second.name}.png"
 
         if not available:
@@ -374,8 +582,18 @@ def main(default_query: str | None = None) -> None:
         metrics = list(dict.fromkeys(args.metrics or available))
         missing = [metric for metric in metrics if metric not in available]
         if missing:
-            raise ValueError(f"Unavailable metrics: {', '.join(missing)}. Available: {', '.join(available)}")
-        render(args.query, runs, labels, metrics, output.resolve(), args.figsize, throughput_target=args.throughput_target)
+            raise ValueError(
+                f"Unavailable metrics: {', '.join(missing)}. Available: {', '.join(available)}"
+            )
+        render(
+            args.query,
+            runs,
+            labels,
+            metrics,
+            output.resolve(),
+            args.figsize,
+            throughput_target=args.throughput_target,
+        )
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     print(output.resolve())

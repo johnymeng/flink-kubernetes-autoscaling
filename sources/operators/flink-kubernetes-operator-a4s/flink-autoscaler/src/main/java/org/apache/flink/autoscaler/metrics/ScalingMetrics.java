@@ -89,7 +89,15 @@ public class ScalingMetrics {
                 getNumRecordsInAccumulated(flinkMetrics, ioMetrics, jobVertexID, isSource);
 
         scalingMetrics.put(ScalingMetric.NUM_RECORDS_IN, numRecordsIn);
-        scalingMetrics.put(ScalingMetric.NUM_RECORDS_OUT, (double) ioMetrics.getNumRecordsOut());
+        long numRecordsOut = ioMetrics.getNumRecordsOut();
+        scalingMetrics.put(ScalingMetric.NUM_RECORDS_OUT, (double) numRecordsOut);
+        if (AutoScalerOptions.usesStandaloneA4s(conf)
+                && ioMetrics.isNumRecordsOutComplete()
+                && numRecordsOut >= 0
+                && numRecordsOut <= (1L << 53)) {
+            // The metric history stores doubles. Larger counters cannot be differenced exactly.
+            scalingMetrics.put(ScalingMetric.OBSERVED_NUM_RECORDS_OUT, (double) numRecordsOut);
+        }
 
         if (isSource) {
             double numRecordsInPerSecond =
@@ -263,14 +271,17 @@ public class ScalingMetrics {
         return Math.max(0, numRecords.getSum());
     }
 
-
-
     public static void computeCacheRateMetrics(
             Map<FlinkMetric, AggregatedMetric> flinkMetrics,
             Map<ScalingMetric, Double> scalingMetrics) {
 
-        double cacheHits = flinkMetrics.get(FlinkMetric.ROCKS_DB_BLOCK_CACHE_HIT).getSum();
-        double cacheMisses = flinkMetrics.get(FlinkMetric.ROCKS_DB_BLOCK_CACHE_MISS).getSum();
+        var hits = flinkMetrics.get(FlinkMetric.ROCKS_DB_BLOCK_CACHE_HIT);
+        var misses = flinkMetrics.get(FlinkMetric.ROCKS_DB_BLOCK_CACHE_MISS);
+        if (hits == null || misses == null || hits.getSum() == null || misses.getSum() == null) {
+            return;
+        }
+        double cacheHits = hits.getSum();
+        double cacheMisses = misses.getSum();
 
         double rate = 0.0;
         if (cacheHits != 0 && cacheMisses != 0) {
@@ -279,10 +290,10 @@ public class ScalingMetrics {
         scalingMetrics.put(ScalingMetric.ROCKS_DB_BLOCK_CACHE_HIT, cacheHits);
         scalingMetrics.put(ScalingMetric.ROCKS_DB_BLOCK_CACHE_MISS, cacheMisses);
         scalingMetrics.put(ScalingMetric.ROCKS_DB_BLOCK_CACHE_HIT_RATE, rate);
-
     }
 
-    private static Double getAverage(Map<FlinkMetric, AggregatedMetric> flinkMetrics, FlinkMetric flinkMetric) {
+    private static Double getAverage(
+            Map<FlinkMetric, AggregatedMetric> flinkMetrics, FlinkMetric flinkMetric) {
         var ret = flinkMetrics.get(flinkMetric);
         if (ret != null) {
             return ret.getAvg();
@@ -299,23 +310,34 @@ public class ScalingMetrics {
                 busyTimeAggregator.get(flinkMetrics.get(FlinkMetric.BUSY_TIME_PER_SEC));
         var numRecordsInPerSecond = scalingMetrics.get(ScalingMetric.TRUE_PROCESSING_RATE);
 
-        if (flinkMetrics.keySet().stream().anyMatch(flinkMetric -> flinkMetric.toString().contains("VALUE_STATE"))) {
+        if (flinkMetrics.keySet().stream()
+                .anyMatch(flinkMetric -> flinkMetric.toString().contains("VALUE_STATE"))) {
             var meanGetLatency = getAverage(flinkMetrics, FlinkMetric.VALUE_STATE_GET_MEAN_LATENCY);
             var countGetLatency = getAverage(flinkMetrics, FlinkMetric.VALUE_STATE_GET_COUNT);
-            var meanPutLatency = getAverage(flinkMetrics, FlinkMetric.VALUE_STATE_UPDATE_MEAN_LATENCY);
+            var meanPutLatency =
+                    getAverage(flinkMetrics, FlinkMetric.VALUE_STATE_UPDATE_MEAN_LATENCY);
             var countPutLatency = getAverage(flinkMetrics, FlinkMetric.VALUE_STATE_UPDATE_COUNT);
             scalingMetrics.put(ScalingMetric.VALUE_STATE_UPDATE_MEAN_LATENCY, meanPutLatency);
             scalingMetrics.put(ScalingMetric.VALUE_STATE_GET_MEAN_LATENCY, meanGetLatency);
             if (!Double.isNaN(countGetLatency) || !Double.isNaN(countPutLatency)) {
                 scalingMetrics.put(ScalingMetric.VALUE_STATE_GET_COUNT, countGetLatency);
                 scalingMetrics.put(ScalingMetric.VALUE_STATE_UPDATE_COUNT, countPutLatency);
-                var absoluteBusyTime = getAbsoluteBusyTime(meanGetLatency, countGetLatency, meanPutLatency, countPutLatency, numRecordsInPerSecond);
+                var absoluteBusyTime =
+                        getAbsoluteBusyTime(
+                                meanGetLatency,
+                                countGetLatency,
+                                meanPutLatency,
+                                countPutLatency,
+                                numRecordsInPerSecond);
                 scalingMetrics.put(ScalingMetric.ABSOLUTE_ROCKSDB_BUSY_TIME, absoluteBusyTime);
-                scalingMetrics.put(ScalingMetric.RELATIVE_ROCKSDB_BUSY_TIME, getRelativeBusyTime(absoluteBusyTime, busyTimeMsPerSecond));
+                scalingMetrics.put(
+                        ScalingMetric.RELATIVE_ROCKSDB_BUSY_TIME,
+                        getRelativeBusyTime(absoluteBusyTime, busyTimeMsPerSecond));
                 return;
             }
         }
-        if (flinkMetrics.keySet().stream().anyMatch(flinkMetric -> flinkMetric.toString().contains("LIST_STATE"))) {
+        if (flinkMetrics.keySet().stream()
+                .anyMatch(flinkMetric -> flinkMetric.toString().contains("LIST_STATE"))) {
             var meanGetLatency = getAverage(flinkMetrics, FlinkMetric.LIST_STATE_GET_MEAN_LATENCY);
             var countGetLatency = getAverage(flinkMetrics, FlinkMetric.LIST_STATE_GET_COUNT);
             var meanPutLatency = getAverage(flinkMetrics, FlinkMetric.LIST_STATE_ADD_MEAN_LATENCY);
@@ -325,13 +347,22 @@ public class ScalingMetrics {
             if (!Double.isNaN(countGetLatency) || !Double.isNaN(countPutLatency)) {
                 scalingMetrics.put(ScalingMetric.LIST_STATE_GET_COUNT, countGetLatency);
                 scalingMetrics.put(ScalingMetric.LIST_STATE_ADD_COUNT, countPutLatency);
-                var absoluteBusyTime = getAbsoluteBusyTime(meanGetLatency, countGetLatency, meanPutLatency, countPutLatency, numRecordsInPerSecond);
+                var absoluteBusyTime =
+                        getAbsoluteBusyTime(
+                                meanGetLatency,
+                                countGetLatency,
+                                meanPutLatency,
+                                countPutLatency,
+                                numRecordsInPerSecond);
                 scalingMetrics.put(ScalingMetric.ABSOLUTE_ROCKSDB_BUSY_TIME, absoluteBusyTime);
-                scalingMetrics.put(ScalingMetric.RELATIVE_ROCKSDB_BUSY_TIME, getRelativeBusyTime(absoluteBusyTime, busyTimeMsPerSecond));
+                scalingMetrics.put(
+                        ScalingMetric.RELATIVE_ROCKSDB_BUSY_TIME,
+                        getRelativeBusyTime(absoluteBusyTime, busyTimeMsPerSecond));
                 return;
             }
         }
-        if (flinkMetrics.keySet().stream().anyMatch(flinkMetric -> flinkMetric.toString().contains("MAP_STATE"))) {
+        if (flinkMetrics.keySet().stream()
+                .anyMatch(flinkMetric -> flinkMetric.toString().contains("MAP_STATE"))) {
             var meanGetLatency = getAverage(flinkMetrics, FlinkMetric.MAP_STATE_GET_MEAN_LATENCY);
             var countGetLatency = getAverage(flinkMetrics, FlinkMetric.MAP_STATE_GET_COUNT);
             var meanPutLatency = getAverage(flinkMetrics, FlinkMetric.MAP_STATE_PUT_MEAN_LATENCY);
@@ -341,41 +372,71 @@ public class ScalingMetrics {
             if (!Double.isNaN(countGetLatency) || !Double.isNaN(countPutLatency)) {
                 scalingMetrics.put(ScalingMetric.MAP_STATE_GET_COUNT, countGetLatency);
                 scalingMetrics.put(ScalingMetric.MAP_STATE_PUT_COUNT, countPutLatency);
-                var absoluteBusyTime = getAbsoluteBusyTime(meanGetLatency, countGetLatency, meanPutLatency, countPutLatency, numRecordsInPerSecond);
+                var absoluteBusyTime =
+                        getAbsoluteBusyTime(
+                                meanGetLatency,
+                                countGetLatency,
+                                meanPutLatency,
+                                countPutLatency,
+                                numRecordsInPerSecond);
                 scalingMetrics.put(ScalingMetric.ABSOLUTE_ROCKSDB_BUSY_TIME, absoluteBusyTime);
-                scalingMetrics.put(ScalingMetric.RELATIVE_ROCKSDB_BUSY_TIME, getRelativeBusyTime(absoluteBusyTime, busyTimeMsPerSecond));
+                scalingMetrics.put(
+                        ScalingMetric.RELATIVE_ROCKSDB_BUSY_TIME,
+                        getRelativeBusyTime(absoluteBusyTime, busyTimeMsPerSecond));
                 return;
             }
         }
-        if (flinkMetrics.keySet().stream().anyMatch(flinkMetric -> flinkMetric.toString().contains("AGGREGATE_STATE"))) {
-            var meanGetLatency = getAverage(flinkMetrics, FlinkMetric.AGGREGATE_STATE_GET_MEAN_LATENCY);
+        if (flinkMetrics.keySet().stream()
+                .anyMatch(flinkMetric -> flinkMetric.toString().contains("AGGREGATE_STATE"))) {
+            var meanGetLatency =
+                    getAverage(flinkMetrics, FlinkMetric.AGGREGATE_STATE_GET_MEAN_LATENCY);
             var countGetLatency = getAverage(flinkMetrics, FlinkMetric.AGGREGATE_STATE_GET_COUNT);
-            var meanPutLatency = getAverage(flinkMetrics, FlinkMetric.AGGREGATE_STATE_ADD_MEAN_LATENCY);
+            var meanPutLatency =
+                    getAverage(flinkMetrics, FlinkMetric.AGGREGATE_STATE_ADD_MEAN_LATENCY);
             var countPutLatency = getAverage(flinkMetrics, FlinkMetric.AGGREGATE_STATE_ADD_COUNT);
             scalingMetrics.put(ScalingMetric.AGGREGATE_STATE_GET_MEAN_LATENCY, meanGetLatency);
             scalingMetrics.put(ScalingMetric.AGGREGATE_STATE_ADD_MEAN_LATENCY, meanPutLatency);
             if (!Double.isNaN(countGetLatency) || !Double.isNaN(countPutLatency)) {
                 scalingMetrics.put(ScalingMetric.AGGREGATE_STATE_GET_COUNT, countGetLatency);
                 scalingMetrics.put(ScalingMetric.AGGREGATE_STATE_ADD_COUNT, countPutLatency);
-                var absoluteBusyTime = getAbsoluteBusyTime(meanGetLatency, countGetLatency, meanPutLatency, countPutLatency, numRecordsInPerSecond);
+                var absoluteBusyTime =
+                        getAbsoluteBusyTime(
+                                meanGetLatency,
+                                countGetLatency,
+                                meanPutLatency,
+                                countPutLatency,
+                                numRecordsInPerSecond);
                 scalingMetrics.put(ScalingMetric.ABSOLUTE_ROCKSDB_BUSY_TIME, absoluteBusyTime);
-                scalingMetrics.put(ScalingMetric.RELATIVE_ROCKSDB_BUSY_TIME, getRelativeBusyTime(absoluteBusyTime, busyTimeMsPerSecond));
+                scalingMetrics.put(
+                        ScalingMetric.RELATIVE_ROCKSDB_BUSY_TIME,
+                        getRelativeBusyTime(absoluteBusyTime, busyTimeMsPerSecond));
                 return;
             }
         }
-        if (flinkMetrics.keySet().stream().anyMatch(flinkMetric -> flinkMetric.toString().contains("REDUCING_STATE"))) {
-            var meanGetLatency = getAverage(flinkMetrics, FlinkMetric.REDUCING_STATE_GET_MEAN_LATENCY);
+        if (flinkMetrics.keySet().stream()
+                .anyMatch(flinkMetric -> flinkMetric.toString().contains("REDUCING_STATE"))) {
+            var meanGetLatency =
+                    getAverage(flinkMetrics, FlinkMetric.REDUCING_STATE_GET_MEAN_LATENCY);
             var countGetLatency = getAverage(flinkMetrics, FlinkMetric.REDUCING_STATE_GET_COUNT);
-            var meanPutLatency = getAverage(flinkMetrics, FlinkMetric.REDUCING_STATE_ADD_MEAN_LATENCY);
+            var meanPutLatency =
+                    getAverage(flinkMetrics, FlinkMetric.REDUCING_STATE_ADD_MEAN_LATENCY);
             var countPutLatency = getAverage(flinkMetrics, FlinkMetric.REDUCING_STATE_ADD_COUNT);
             scalingMetrics.put(ScalingMetric.REDUCING_STATE_GET_MEAN_LATENCY, meanGetLatency);
             scalingMetrics.put(ScalingMetric.REDUCING_STATE_ADD_MEAN_LATENCY, meanPutLatency);
             if (!Double.isNaN(countGetLatency) || !Double.isNaN(countPutLatency)) {
                 scalingMetrics.put(ScalingMetric.AGGREGATE_STATE_GET_COUNT, countGetLatency);
                 scalingMetrics.put(ScalingMetric.REDUCING_STATE_ADD_COUNT, countPutLatency);
-                var absoluteBusyTime = getAbsoluteBusyTime(meanGetLatency, countGetLatency, meanPutLatency, countPutLatency, numRecordsInPerSecond);
+                var absoluteBusyTime =
+                        getAbsoluteBusyTime(
+                                meanGetLatency,
+                                countGetLatency,
+                                meanPutLatency,
+                                countPutLatency,
+                                numRecordsInPerSecond);
                 scalingMetrics.put(ScalingMetric.ABSOLUTE_ROCKSDB_BUSY_TIME, absoluteBusyTime);
-                scalingMetrics.put(ScalingMetric.RELATIVE_ROCKSDB_BUSY_TIME, getRelativeBusyTime(absoluteBusyTime, busyTimeMsPerSecond));
+                scalingMetrics.put(
+                        ScalingMetric.RELATIVE_ROCKSDB_BUSY_TIME,
+                        getRelativeBusyTime(absoluteBusyTime, busyTimeMsPerSecond));
                 return;
             }
         }
@@ -390,10 +451,18 @@ public class ScalingMetrics {
         double totalGet = 0.0;
         double totalPut = 0.0;
         if (!Double.isNaN(countGetLatency)) {
-            totalGet = meanGetLatency / 1000000 * numRecordsInPerSecond * (numRecordsInPerSecond / (countGetLatency * 100));
+            totalGet =
+                    meanGetLatency
+                            / 1000000
+                            * numRecordsInPerSecond
+                            * (numRecordsInPerSecond / (countGetLatency * 100));
         }
         if (!Double.isNaN(countPutLatency)) {
-            totalPut = meanPutLatency / 1000000 * numRecordsInPerSecond * (numRecordsInPerSecond / (countPutLatency * 100));
+            totalPut =
+                    meanPutLatency
+                            / 1000000
+                            * numRecordsInPerSecond
+                            * (numRecordsInPerSecond / (countPutLatency * 100));
         }
         return totalGet + totalPut;
     }

@@ -44,6 +44,7 @@
       "pipeline.max-parallelism": "24",
       "state.backend": "rocksdb",
       "state.backend.latency-track.keyed-state-enabled": "true",
+      "state.backend.rocksdb.a4s.mrc-estimator": "quickmrc",
       "state.backend.rocksdb.a4s.quick-mrc.enabled": "true",
       "state.backend.rocksdb.a4s.quick-mrc.ghost-cache-multiplier": "1",
       "state.backend.rocksdb.a4s.quick-mrc.histogram-bin-size": "64",
@@ -51,6 +52,7 @@
       "state.backend.rocksdb.localdir": "/data/rocksdb",
       "state.backend.rocksdb.memory.lru-cache-num-shard-bits": "0",
       "state.backend.rocksdb.metrics.a4s-block-latency": "true",
+      "state.backend.rocksdb.metrics.block-cache-capacity": "true",
       "state.backend.rocksdb.metrics.block-cache-hit": "true",
       "state.backend.rocksdb.metrics.block-cache-miss": "true",
       "state.backend.rocksdb.metrics.block-cache-usage": "true",
@@ -87,8 +89,7 @@
       "job.autoscaler.memory.tuning.enabled": "false",
       "job.autoscaler.a4s.managed-memory-override.enabled": "true",
       "gs.outputstream.upload.chunk.size": "8388608",
-      "job.autoscaler.a4s.managed-memory-override.mb": "192",
-      "state.backend.rocksdb.metrics.block-cache-capacity": "true"
+      "job.autoscaler.a4s.managed-memory-override.mb": "192"
     },
     "flinkVersion": "v1_18",
     "image": "RENDER_RUNTIME_IMAGE",

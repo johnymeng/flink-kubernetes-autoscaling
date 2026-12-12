@@ -70,15 +70,17 @@ public class JobVertexScaler<KEY, Context extends JobAutoScalerContext<KEY>> {
 
     @VisibleForTesting
     protected static final String INEFFECTIVE_MESSAGE_FORMAT =
-            "Ineffective scaling detected for %s (expected increase: %s, actual increase %s). Blocking of ineffective scaling decisions is %s";
+            "Ineffective scaling detected for %s (expected increase: %s, actual increase %s)."
+                    + " Blocking of ineffective scaling decisions is %s";
 
     @VisibleForTesting protected static final String SCALING_LIMITED = "ScalingLimited";
 
     @VisibleForTesting
     protected static final String SCALE_LIMITED_MESSAGE_FORMAT =
-            "Scaling limited detected for %s (expected parallelism: %s, actual parallelism %s). "
-                    + "Scaling limited due to numKeyGroupsOrPartitions : %s，"
-                    + "upperBoundForAlignment(maxParallelism or parallelismUpperLimit): %s, parallelismLowerLimit: %s.";
+            "Scaling limited detected for %s (expected parallelism: %s, actual parallelism %s)."
+                    + " Scaling limited due to numKeyGroupsOrPartitions :"
+                    + " %s，upperBoundForAlignment(maxParallelism or parallelismUpperLimit): %s,"
+                    + " parallelismLowerLimit: %s.";
 
     private Clock clock = Clock.system(ZoneId.systemDefault());
 
@@ -172,7 +174,8 @@ public class JobVertexScaler<KEY, Context extends JobAutoScalerContext<KEY>> {
         double maxScaleFactor = 1 + conf.get(MAX_SCALE_UP_FACTOR);
         if (scaleFactor < minScaleFactor) {
             LOG.debug(
-                    "Computed scale factor of {} for {} is capped by maximum scale down factor to {}",
+                    "Computed scale factor of {} for {} is capped by maximum scale down factor to"
+                            + " {}",
                     scaleFactor,
                     vertex,
                     minScaleFactor);
@@ -237,7 +240,8 @@ public class JobVertexScaler<KEY, Context extends JobAutoScalerContext<KEY>> {
             DelayedScaleDown delayedScaleDown) {
         checkArgument(
                 currentParallelism != newParallelism,
-                "The newParallelism is equal to currentParallelism, no scaling is needed. This is probably a bug.");
+                "The newParallelism is equal to currentParallelism, no scaling is needed. This is"
+                        + " probably a bug.");
 
         var scaledUp = currentParallelism < newParallelism;
 
@@ -305,16 +309,23 @@ public class JobVertexScaler<KEY, Context extends JobAutoScalerContext<KEY>> {
             ScalingSummary lastSummary) {
 
         double lastProcRate = lastSummary.getMetrics().get(TRUE_PROCESSING_RATE).getAverage();
-        double lastExpectedProcRate =
-                lastSummary.getMetrics().get(EXPECTED_PROCESSING_RATE).getCurrent();
+        var expectation = lastSummary.getMetrics().get(EXPECTED_PROCESSING_RATE);
+        if (expectation == null) {
+            return false;
+        }
         var currentProcRate = evaluatedMetrics.get(TRUE_PROCESSING_RATE).getAverage();
 
         // To judge the effectiveness of the scale up operation we compute how much of the expected
         // increase actually happened. For example if we expect a 100 increase in proc rate and only
         // got an increase of 10 we only accomplished 10% of the desired increase. If this number is
         // below the threshold, we mark the scaling ineffective.
-        double expectedIncrease = lastExpectedProcRate - lastProcRate;
+        double expectedIncrease = expectation.getCurrent() - lastProcRate;
         double actualIncrease = currentProcRate - lastProcRate;
+        if (!Double.isFinite(expectedIncrease)
+                || expectedIncrease <= 0
+                || !Double.isFinite(actualIncrease)) {
+            return false;
+        }
 
         boolean withinEffectiveThreshold =
                 (actualIncrease / expectedIncrease)
@@ -371,16 +382,21 @@ public class JobVertexScaler<KEY, Context extends JobAutoScalerContext<KEY>> {
             Context context) {
         checkArgument(
                 parallelismLowerLimit <= parallelismUpperLimit,
-                "The parallelism lower limitation must not be greater than the parallelism upper limitation.");
+                "The parallelism lower limitation must not be greater than the parallelism upper"
+                        + " limitation.");
         if (parallelismLowerLimit > maxParallelism) {
             LOG.warn(
-                    "Specified autoscaler minimum parallelism {} is greater than the operator max parallelism {}. The min parallelism will be set to the operator max parallelism.",
+                    "Specified autoscaler minimum parallelism {} is greater than the operator max"
+                            + " parallelism {}. The min parallelism will be set to the operator max"
+                            + " parallelism.",
                     parallelismLowerLimit,
                     maxParallelism);
         }
         if (maxParallelism < parallelismUpperLimit && parallelismUpperLimit != Integer.MAX_VALUE) {
             LOG.debug(
-                    "Specified autoscaler maximum parallelism {} is greater than the operator max parallelism {}. This means the operator max parallelism can never be reached.",
+                    "Specified autoscaler maximum parallelism {} is greater than the operator max"
+                            + " parallelism {}. This means the operator max parallelism can never be"
+                            + " reached.",
                     parallelismUpperLimit,
                     maxParallelism);
         }
@@ -467,14 +483,17 @@ public class JobVertexScaler<KEY, Context extends JobAutoScalerContext<KEY>> {
     /** The mode of the key group or parallelism adjustment. */
     public enum KeyGroupOrPartitionsAdjustMode implements DescribedEnum {
         EVENLY_SPREAD(
-                "This mode ensures that the parallelism adjustment attempts to evenly distribute data across subtasks"
-                        + ". It is particularly effective for source vertices that are aware of partition counts or vertices after "
-                        + "'keyBy' operation. The goal is to have the number of key groups or partitions be divisible by the set parallelism, ensuring even data distribution and reducing data skew."),
+                "This mode ensures that the parallelism adjustment attempts to evenly distribute"
+                        + " data across subtasks. It is particularly effective for source vertices that"
+                        + " are aware of partition counts or vertices after 'keyBy' operation. The goal"
+                        + " is to have the number of key groups or partitions be divisible by the set"
+                        + " parallelism, ensuring even data distribution and reducing data skew."),
 
         MAXIMIZE_UTILISATION(
-                "This model is to maximize resource utilization. In this mode, an attempt is made to set"
-                        + " the parallelism that meets the current consumption rate requirements. It is not enforced "
-                        + "that the number of key groups or partitions is divisible by the parallelism."),
+                "This model is to maximize resource utilization. In this mode, an attempt is made"
+                        + " to set the parallelism that meets the current consumption rate"
+                        + " requirements. It is not enforced that the number of key groups or"
+                        + " partitions is divisible by the parallelism."),
         ;
 
         private final InlineElement description;

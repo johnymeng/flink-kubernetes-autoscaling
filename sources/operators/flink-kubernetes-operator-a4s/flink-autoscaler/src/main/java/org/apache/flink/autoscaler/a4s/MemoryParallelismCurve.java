@@ -128,8 +128,12 @@ public class MemoryParallelismCurve {
 
     /** Solve the cache requirement per task, retaining only candidates supported by the curve. */
     public static MemoryParallelismCurve forBlockAccessCost(
-            double targetRecordsPerSecond, BlockAccessCost cost, int minParallelism,
-            int maxParallelism, int observedParallelism, MissRateCurve mrc) {
+            double targetRecordsPerSecond,
+            BlockAccessCost cost,
+            int minParallelism,
+            int maxParallelism,
+            int observedParallelism,
+            MissRateCurve mrc) {
         var builder = builder().targetThroughput(targetRecordsPerSecond);
         if (!(targetRecordsPerSecond > 0) || !Double.isFinite(targetRecordsPerSecond)) {
             return builder.build();
@@ -138,7 +142,9 @@ public class MemoryParallelismCurve {
             double missBudget = cost.missBudget(parallelism, targetRecordsPerSecond);
             for (var point : mrc.getPoints()) {
                 if (point.getMissRate() <= missBudget) {
-                    builder.addPoint(parallelism, point.getCacheSizeBytes() / (observedParallelism * 1048576.0));
+                    builder.addPoint(
+                            parallelism,
+                            point.getCacheSizeBytes() / (observedParallelism * 1048576.0));
                     break;
                 }
             }
@@ -204,7 +210,8 @@ public class MemoryParallelismCurve {
             if (maximumMissRate <= 0) {
                 throw new IllegalStateException(
                         String.format(
-                                "Maximum miss-rate <= 0. parallelism=%d targetThroughput=%f hitLatencySec=%f missLatencySec=%f",
+                                "Maximum miss-rate <= 0. parallelism=%d targetThroughput=%f"
+                                        + " hitLatencySec=%f missLatencySec=%f",
                                 parallelism,
                                 targetThroughputPerSec,
                                 hitLatencySec,

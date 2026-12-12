@@ -19,7 +19,11 @@ package org.apache.flink.autoscaler.metrics;
 
 import org.apache.flink.runtime.rest.messages.job.metrics.AggregatedMetric;
 
-import java.util.*;
+import java.util.Collection;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
@@ -53,7 +57,6 @@ public enum FlinkMetric {
 
     NUM_TASK_SLOTS_TOTAL(s -> s.equals("taskSlotsTotal")),
     NUM_TASK_SLOTS_AVAILABLE(s -> s.equals("taskSlotsAvailable")),
-
 
     LIST_STATE_GET_MEAN_LATENCY(s -> s.endsWith(".listStateGetLatency_p90")),
     MAP_STATE_GET_MEAN_LATENCY(s -> s.endsWith(".mapStateGetLatency_p90")),

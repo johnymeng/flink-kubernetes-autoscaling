@@ -1,6 +1,5 @@
 package org.apache.flink.autoscaler.utils.justin;
 
-
 import org.apache.flink.runtime.rest.HttpMethodWrapper;
 import org.apache.flink.runtime.rest.messages.EmptyResponseBody;
 import org.apache.flink.runtime.rest.messages.JobIDPathParameter;
@@ -12,7 +11,7 @@ import org.apache.flink.shaded.netty4.io.netty.handler.codec.http.HttpResponseSt
 /** Headers for REST request to patch a job. */
 public class JustinResourceRequirementsUpdateHeaders
         implements RuntimeMessageHeaders<
-        JustinResourceRequirementsBody, EmptyResponseBody, JobMessageParameters> {
+                JustinResourceRequirementsBody, EmptyResponseBody, JobMessageParameters> {
 
     public static final JustinResourceRequirementsUpdateHeaders INSTANCE =
             new JustinResourceRequirementsUpdateHeaders();

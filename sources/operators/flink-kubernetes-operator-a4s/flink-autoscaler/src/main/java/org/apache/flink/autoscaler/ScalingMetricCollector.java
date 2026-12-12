@@ -19,7 +19,6 @@ package org.apache.flink.autoscaler;
 
 import org.apache.flink.a4s.core.CacheAccessSample;
 import org.apache.flink.a4s.core.MissRateCurve;
-import org.apache.flink.a4s.core.MissRateCurveObservation;
 import org.apache.flink.annotation.VisibleForTesting;
 import org.apache.flink.api.common.JobID;
 import org.apache.flink.api.common.JobStatus;
@@ -34,6 +33,10 @@ import org.apache.flink.autoscaler.metrics.ScalingMetrics;
 import org.apache.flink.autoscaler.state.AutoScalerStateStore;
 import org.apache.flink.autoscaler.topology.IOMetrics;
 import org.apache.flink.autoscaler.topology.JobTopology;
+import org.apache.flink.autoscaler.utils.a4s.A4SAggregatedMetricsResponseBody;
+import org.apache.flink.autoscaler.utils.a4s.A4SAggregatedMetricsResponseBody.CacheCounters;
+import org.apache.flink.autoscaler.utils.a4s.A4SAggregatedMetricsResponseBody.StateAccessTiming;
+import org.apache.flink.autoscaler.utils.a4s.A4SAggregatedMetricsResponseBody.TaskTimeTotals;
 import org.apache.flink.client.program.rest.RestClusterClient;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.runtime.execution.ExecutionState;
@@ -139,19 +142,14 @@ public abstract class ScalingMetricCollector<KEY, Context extends JobAutoScalerC
 
         // Aggregated job vertex metrics collected from Flink based on the filtered metric names
         var collectedVertexMetrics = queryAllAggregatedMetrics(ctx, filteredVertexMetricNames);
-        var observations =
+        boolean a4sEnabled =
                 conf.get(AutoScalerOptions.JUSTIN_ENABLED)
-                                && conf.get(AutoScalerOptions.A4S_ENABLED)
-                        ? queryAllCacheObservations(ctx, filteredVertexMetricNames.keySet(), topology)
-                        : Collections.<JobVertexID, MissRateCurveObservation>emptyMap();
-        var collectedMissRateCurves = new HashMap<JobVertexID, MissRateCurve>();
-        var cacheAccessSamples = new HashMap<JobVertexID, CacheAccessSample>();
-        observations.forEach((id, observation) -> {
-            observation.getCurve().ifPresent(curve -> collectedMissRateCurves.put(id, curve));
-            if (observation.getCacheAccessSample() != null) {
-                cacheAccessSamples.put(id, observation.getCacheAccessSample());
-            }
-        });
+                        && conf.get(AutoScalerOptions.A4S_ENABLED);
+        var a4sObservations =
+                a4sEnabled
+                        ? queryAllA4sMetrics(ctx, topology, filteredVertexMetricNames.keySet())
+                        : Collections.<JobVertexID, A4SAggregatedMetricsResponseBody>emptyMap();
+        var collectedMissRateCurves = qualifiedCurves(topology, a4sObservations);
 
         var collectedJmMetrics = queryJmMetrics(ctx);
         var collectedTmMetrics = queryTmMetrics(ctx);
@@ -167,16 +165,36 @@ public abstract class ScalingMetricCollector<KEY, Context extends JobAutoScalerC
                         topology,
                         conf);
 
-        // Rates use the whole window. A cache curve describes only this observation.
+        Map<JobVertexID, TaskTimeTotals> taskTimeTotals = new HashMap<>();
+        Map<JobVertexID, CacheAccessSample> cacheAccessSamples = new HashMap<>();
+        a4sObservations.forEach(
+                (vertex, response) -> {
+                    TaskTimeTotals taskTimes = response.getObservedTaskTimes();
+                    if (taskTimes != null && !topology.get(vertex).isFinished()) {
+                        taskTimeTotals.put(vertex, taskTimes);
+                    }
+                    CacheAccessSample cacheAccess = response.getCacheAccessSample();
+                    if (cacheAccess != null && collectedMissRateCurves.containsKey(vertex)) {
+                        cacheAccessSamples.put(vertex, cacheAccess);
+                    }
+                });
+        scalingMetrics.setTaskTimeTotals(Map.copyOf(taskTimeTotals));
+        scalingMetrics.setCacheAccessSamples(Map.copyOf(cacheAccessSamples));
+
+        // Keep the current curve available for this evaluation only.
         boolean hasCurves =
                 scalingMetrics.getMissRateCurves() != null
                         && !scalingMetrics.getMissRateCurves().isEmpty();
-        scalingMetrics.setCacheAccessSamples(cacheAccessSamples);
-        var persisted = hasCurves
-                ? new CollectedMetrics(scalingMetrics.getVertexMetrics(), scalingMetrics.getGlobalMetrics())
-                : scalingMetrics;
-        persisted.setCacheAccessSamples(cacheAccessSamples);
-        metricHistory.put(now, persisted);
+        if (hasCurves) {
+            var historySample =
+                    new CollectedMetrics(
+                            scalingMetrics.getVertexMetrics(), scalingMetrics.getGlobalMetrics());
+            historySample.setTaskTimeTotals(scalingMetrics.getTaskTimeTotals());
+            historySample.setCacheAccessSamples(scalingMetrics.getCacheAccessSamples());
+            metricHistory.put(now, historySample);
+        } else {
+            metricHistory.put(now, scalingMetrics);
+        }
 
         if (isStabilizing) {
             LOG.info("Stabilizing until {}", readable(stableTime));
@@ -199,6 +217,57 @@ public abstract class ScalingMetricCollector<KEY, Context extends JobAutoScalerC
             evaluationHistory.put(now, scalingMetrics);
         }
         var result = new CollectedMetricHistory(topology, evaluationHistory, jobRunningTs);
+        Map<JobVertexID, Long> observedSourceBacklogs = new HashMap<>();
+        Map<JobVertexID, Long> observedBlockCacheCapacities = new HashMap<>();
+        Map<JobVertexID, Long> observedBlockCacheUsage = new HashMap<>();
+        Map<JobVertexID, CacheCounters> observedBlockCacheCounters = new HashMap<>();
+        Map<JobVertexID, Long> observedStateSizes = new HashMap<>();
+        Map<JobVertexID, StateAccessTiming> observedStateAccessTiming = new HashMap<>();
+        a4sObservations.forEach(
+                (vertex, response) -> {
+                    Long capacity = response.getObservedBlockCacheCapacityBytes();
+                    if (capacity != null && capacity > 0 && !topology.get(vertex).isFinished()) {
+                        observedBlockCacheCapacities.put(vertex, capacity);
+                    }
+                    Long cacheUsage = response.getObservedBlockCacheUsageBytes();
+                    if (cacheUsage != null
+                            && cacheUsage >= 0
+                            && !topology.get(vertex).isFinished()) {
+                        observedBlockCacheUsage.put(vertex, cacheUsage);
+                    }
+                    CacheCounters counters = response.getObservedBlockCacheCounters();
+                    if (counters != null
+                            && counters.hits >= 0
+                            && counters.misses >= 0
+                            && !topology.get(vertex).isFinished()) {
+                        observedBlockCacheCounters.put(vertex, counters);
+                    }
+                    StateAccessTiming timing = response.getObservedStateAccessTiming();
+                    if (timing != null
+                            && timing.nanos >= 0
+                            && timing.count >= 0
+                            && (timing.count != 0 || timing.nanos == 0)
+                            && !topology.get(vertex).isFinished()) {
+                        observedStateAccessTiming.put(vertex, timing);
+                    }
+                    Long stateSize = response.getObservedStateSizeBytes();
+                    if (stateSize != null && stateSize >= 0 && !topology.get(vertex).isFinished()) {
+                        observedStateSizes.put(vertex, stateSize);
+                    }
+                    Long pending = response.getObservedSourceBacklogRecords();
+                    if (pending != null
+                            && pending >= 0
+                            && topology.isSource(vertex)
+                            && !topology.get(vertex).isFinished()) {
+                        observedSourceBacklogs.put(vertex, pending);
+                    }
+                });
+        result.setObservedSourceBacklogs(Map.copyOf(observedSourceBacklogs));
+        result.setObservedBlockCacheCapacities(Map.copyOf(observedBlockCacheCapacities));
+        result.setObservedBlockCacheUsage(Map.copyOf(observedBlockCacheUsage));
+        result.setObservedBlockCacheCounters(Map.copyOf(observedBlockCacheCounters));
+        result.setObservedStateSizes(Map.copyOf(observedStateSizes));
+        result.setObservedStateAccessTiming(Map.copyOf(observedStateAccessTiming));
         result.setFullyCollected(windowFull);
         return result;
     }
@@ -317,7 +386,8 @@ public abstract class ScalingMetricCollector<KEY, Context extends JobAutoScalerC
                                     .size();
                     if (numPartitions > 0) {
                         LOG.debug(
-                                "Updating source {} max parallelism based on available partitions to {}",
+                                "Updating source {} max parallelism based on available partitions"
+                                        + " to {}",
                                 sourceVertex,
                                 numPartitions);
                         topology.get(sourceVertex).setNumSourcePartitions((int) numPartitions);
@@ -500,7 +570,8 @@ public abstract class ScalingMetricCollector<KEY, Context extends JobAutoScalerC
             List<String> pendingRecordsMetric = FlinkMetric.PENDING_RECORDS.findAll(allMetricNames);
             if (pendingRecordsMetric.isEmpty()) {
                 LOG.warn(
-                        "pendingRecords metric for {} could not be found. Either a legacy source or an idle source. Assuming no pending records.",
+                        "pendingRecords metric for {} could not be found. Either a legacy source or"
+                                + " an idle source. Assuming no pending records.",
                         jobVertexID);
             }
             pendingRecordsMetric.forEach(m -> filteredMetrics.put(m, FlinkMetric.PENDING_RECORDS));
@@ -551,9 +622,23 @@ public abstract class ScalingMetricCollector<KEY, Context extends JobAutoScalerC
                     Context ctx,
                     Map<JobVertexID, Map<String, FlinkMetric>> filteredVertexMetricNames);
 
-    protected Map<JobVertexID, MissRateCurveObservation> queryAllCacheObservations(
-            Context ctx, Collection<JobVertexID> jobVertexIds, JobTopology topology) {
+    protected Map<JobVertexID, A4SAggregatedMetricsResponseBody> queryAllA4sMetrics(
+            Context ctx, JobTopology topology, Collection<JobVertexID> jobVertexIds) {
         return Collections.emptyMap();
+    }
+
+    protected static Map<JobVertexID, MissRateCurve> qualifiedCurves(
+            JobTopology topology, Map<JobVertexID, A4SAggregatedMetricsResponseBody> observations) {
+        var curves = new HashMap<JobVertexID, MissRateCurve>();
+        observations.forEach(
+                (vertex, response) -> {
+                    if (!topology.get(vertex).isFinished()
+                            && Integer.valueOf(topology.get(vertex).getParallelism())
+                                    .equals(response.getObservedParallelism())) {
+                        response.getCurve().ifPresent(curve -> curves.put(vertex, curve));
+                    }
+                });
+        return curves;
     }
 
     public JobDetailsInfo getJobDetailsInfo(

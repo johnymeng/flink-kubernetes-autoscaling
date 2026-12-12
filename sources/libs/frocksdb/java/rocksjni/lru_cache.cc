@@ -68,6 +68,13 @@ jlongArray Java_org_rocksdb_LRUCache_getStackDistanceHistogram(
   return result;
 }
 
+jlong Java_org_rocksdb_LRUCache_getQuickMRCReferenceCount(JNIEnv*, jclass,
+                                                          jlong jhandle) {
+  auto* cache =
+      reinterpret_cast<std::shared_ptr<ROCKSDB_NAMESPACE::Cache>*>(jhandle);
+  return static_cast<jlong>((*cache)->GetQuickMRCReferenceCount());
+}
+
 void Java_org_rocksdb_LRUCache_resetQuickMRCStats(JNIEnv* /*env*/,
                                                    jclass /*jcls*/,
                                                    jlong jhandle) {

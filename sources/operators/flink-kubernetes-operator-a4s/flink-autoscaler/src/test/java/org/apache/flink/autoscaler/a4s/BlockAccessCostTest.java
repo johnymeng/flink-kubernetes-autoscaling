@@ -30,26 +30,35 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+/** Verifies cache reference windows and per-record cost projections. */
 class BlockAccessCostTest {
     @Test
     void accountsForMultipleBlockAccessesForEveryRecord() {
         var cost = new BlockAccessCost(0.000005, 0.0001, 4);
         assertEquals(1.0 / 0.000045, cost.capacity(1, 0.1), 1e-6);
         assertEquals(0.1, cost.missBudget(1, 1.0 / 0.000045), 1e-9);
-        var curve = new MissRateCurve(List.of(new MissRateCurve.Point(0, 0.4),
-                new MissRateCurve.Point(1048576, 0.08)));
+        var curve =
+                new MissRateCurve(
+                        List.of(
+                                new MissRateCurve.Point(0, 0.4),
+                                new MissRateCurve.Point(1048576, 0.08)));
         var placement = MemoryParallelismCurve.forBlockAccessCost(25000, cost, 1, 2, 1, curve);
         assertEquals(1.0, placement.getMemoryMbForParallelism(1).orElseThrow());
-        assertTrue(MemoryParallelismCurve.forBlockAccessCost(100000, cost, 1, 2, 1, curve).getPoints().isEmpty());
+        assertTrue(
+                MemoryParallelismCurve.forBlockAccessCost(100000, cost, 1, 2, 1, curve)
+                        .getPoints()
+                        .isEmpty());
         assertTrue(BlockAccessCost.missFractionAt(curve, 2 * 1048576).isEmpty());
     }
 
     @Test
     void keepsWindowMassSeparateFromLifetimeReferencesOnTheWire() {
-        var first = new StackDistanceHistogram(new long[] {100}, 1, 1, 1, 4096L)
-                .withReferenceCounter(1001L, "same-cache");
-        var second = new StackDistanceHistogram(new long[] {5}, 1, 1, 1, 4096L)
-                .withReferenceCounter(1007L, "same-cache");
+        var first =
+                new StackDistanceHistogram(new long[] {100}, 1, 1, 1, 4096L)
+                        .withReferenceCounter(1001L, "same-cache");
+        var second =
+                new StackDistanceHistogram(new long[] {5}, 1, 1, 1, 4096L)
+                        .withReferenceCounter(1007L, "same-cache");
         var wire = StackDistanceHistogram.fromMetricString(second.toMetricString());
         assertEquals("same-cache", wire.getReferenceEpoch());
         assertEquals(6L, wire.getTotalFrequency());
@@ -64,10 +73,18 @@ class BlockAccessCostTest {
         var before = new CacheAccessSample("new", 20, 10, 1024L);
         var reset = new CacheAccessSample("new", 2100, 1000, 1024L);
         var differentAttempt = new CacheAccessSample("old", 10, 10, 1024L);
-        assertEquals(4, BlockAccessCost.accessesPerRecord(List.of(now, before, reset)).orElseThrow());
+        assertEquals(
+                4, BlockAccessCost.accessesPerRecord(List.of(now, before, reset)).orElseThrow());
         assertTrue(BlockAccessCost.accessesPerRecord(List.of(now, differentAttempt)).isEmpty());
         assertTrue(BlockAccessCost.accessesPerRecord(Arrays.asList(now, null, before)).isEmpty());
-        assertTrue(BlockAccessCost.accessesPerRecord(List.of(now, new CacheAccessSample("new", 20, 10, 2048L))).isEmpty());
-        assertEquals(0, BlockAccessCost.accessesPerRecord(List.of(now, new CacheAccessSample("new", 420, 10, 1024L))).orElseThrow());
+        assertTrue(
+                BlockAccessCost.accessesPerRecord(
+                                List.of(now, new CacheAccessSample("new", 20, 10, 2048L)))
+                        .isEmpty());
+        assertEquals(
+                0,
+                BlockAccessCost.accessesPerRecord(
+                                List.of(now, new CacheAccessSample("new", 420, 10, 1024L)))
+                        .orElseThrow());
     }
 }

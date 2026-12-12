@@ -18,15 +18,18 @@
 
 package org.apache.flink.contrib.streaming.state;
 
+import org.apache.flink.a4s.core.StackDistanceHistogram;
+import org.apache.flink.a4s.logging.A4SMetricsFlowStep;
 import org.apache.flink.annotation.Internal;
 import org.apache.flink.metrics.Gauge;
 import org.apache.flink.metrics.MetricGroup;
 import org.apache.flink.metrics.View;
-import org.apache.flink.a4s.core.StackDistanceHistogram;
-import org.apache.flink.a4s.logging.A4SMetricsFlowStep;
+import org.apache.flink.runtime.metrics.MetricNames;
 
 import org.rocksdb.Cache;
 import org.rocksdb.ColumnFamilyHandle;
+import org.rocksdb.HistogramData;
+import org.rocksdb.HistogramType;
 import org.rocksdb.LRUCache;
 import org.rocksdb.RocksDB;
 import org.rocksdb.RocksDBException;
@@ -42,6 +45,7 @@ import javax.annotation.concurrent.GuardedBy;
 import java.io.Closeable;
 import java.math.BigInteger;
 import java.util.Map;
+import java.util.UUID;
 import java.util.WeakHashMap;
 
 /**
@@ -67,6 +71,16 @@ public class RocksDBNativeMetricMonitor implements Closeable {
     @GuardedBy("lock")
     private Statistics statistics;
 
+    @GuardedBy("lock")
+    private long cacheCounterSequence;
+
+    @GuardedBy("lock")
+    private long dbGetTimingSequence;
+
+    @Nullable
+    @GuardedBy("lock")
+    private LiveStateSizeView liveStateSizeView;
+
     @Nullable private final LRUCache lruCache;
     private final boolean shardsEnabled;
 
@@ -88,13 +102,13 @@ public class RocksDBNativeMetricMonitor implements Closeable {
         this.lruCache = (blockCache instanceof LRUCache) ? (LRUCache) blockCache : null;
         this.lock = new Object();
         this.shardsEnabled = lruCache != null && lruCache.getShardsMrcHistogram().length > 0;
-        if (lruCache != null && (shardsEnabled || options.isStackDistanceHistogramEnabled())) {
+        if (lruCache != null) {
             synchronized (CACHE_OWNERSHIP) {
-                CACHE_OWNERSHIP.put(
-                        lruCache, CACHE_OWNERSHIP.containsKey(lruCache));
+                CACHE_OWNERSHIP.put(lruCache, CACHE_OWNERSHIP.containsKey(lruCache));
             }
         }
         registerStatistics();
+        registerDatabaseObservations();
         registerStackDistanceHistogram();
     }
 
@@ -112,6 +126,63 @@ public class RocksDBNativeMetricMonitor implements Closeable {
                         String.format("rocksdb.%s", tickerType.name().toLowerCase()),
                         new RocksDBNativeStatisticsMetricView(tickerType));
             }
+        }
+    }
+
+    private void registerDatabaseObservations() {
+        final boolean reportCacheCounters =
+                statistics != null
+                        && options.getMonitorTickerTypes().contains(TickerType.BLOCK_CACHE_HIT)
+                        && options.getMonitorTickerTypes().contains(TickerType.BLOCK_CACHE_MISS);
+        final boolean reportLiveState =
+                options.getProperties()
+                        .contains(RocksDBProperty.EstimateLiveDataSize.getRocksDBProperty());
+        final boolean reportGetTiming = statistics != null && options.isDbGetTimingEnabled();
+        if (!reportCacheCounters && !reportLiveState && !reportGetTiming) {
+            return;
+        }
+        final String databaseId = UUID.randomUUID().toString();
+        if (reportCacheCounters) {
+            metricGroup.gauge(
+                    MetricNames.A4S_BLOCK_CACHE_COUNTERS, () -> sampleCacheCounters(databaseId));
+        }
+        if (reportLiveState) {
+            liveStateSizeView = new LiveStateSizeView(databaseId);
+            metricGroup.gauge(MetricNames.A4S_ROCKSDB_STATE_SIZE, liveStateSizeView);
+        }
+        if (reportGetTiming) {
+            metricGroup.gauge(
+                    MetricNames.A4S_ROCKSDB_GET_TIMING, () -> sampleDbGetTiming(databaseId));
+        }
+    }
+
+    private String sampleCacheCounters(String databaseId) {
+        synchronized (lock) {
+            if (statistics == null || cacheCounterSequence == Long.MAX_VALUE) {
+                return "";
+            }
+            long hits = statistics.getTickerCount(TickerType.BLOCK_CACHE_HIT);
+            long misses = statistics.getTickerCount(TickerType.BLOCK_CACHE_MISS);
+            return databaseId + ":" + (++cacheCounterSequence) + ":" + hits + ":" + misses;
+        }
+    }
+
+    private String sampleDbGetTiming(String databaseId) {
+        synchronized (lock) {
+            if (statistics == null || dbGetTimingSequence == Long.MAX_VALUE) {
+                return "";
+            }
+            HistogramData histogram = statistics.getHistogramData(HistogramType.DB_GET);
+            long micros = histogram.getSum();
+            long count = histogram.getCount();
+            if (micros < 0
+                    || micros > Long.MAX_VALUE / 1_000
+                    || count < 0
+                    || count == 0 && micros != 0) {
+                return "";
+            }
+            long nanos = micros * 1_000;
+            return databaseId + ":" + (++dbGetTimingSequence) + ":" + nanos + ":" + count;
         }
     }
 
@@ -182,6 +253,9 @@ public class RocksDBNativeMetricMonitor implements Closeable {
         synchronized (lock) {
             rocksDB = null;
             statistics = null;
+            if (liveStateSizeView != null) {
+                liveStateSizeView.observation = "";
+            }
         }
     }
 
@@ -274,15 +348,51 @@ public class RocksDBNativeMetricMonitor implements Closeable {
         }
     }
 
+    /** A periodically refreshed estimate across the database's column families. */
+    private final class LiveStateSizeView implements Gauge<String>, View {
+        private final String databaseId;
+        private volatile String observation = "";
+
+        @GuardedBy("lock")
+        private long sequence;
+
+        private LiveStateSizeView(String databaseId) {
+            this.databaseId = databaseId;
+        }
+
+        @Override
+        public String getValue() {
+            return observation;
+        }
+
+        @Override
+        public void update() {
+            synchronized (lock) {
+                if (rocksDB == null || sequence == Long.MAX_VALUE) {
+                    observation = "";
+                    return;
+                }
+                try {
+                    long bytes =
+                            rocksDB.getAggregatedLongProperty(
+                                    RocksDBProperty.EstimateLiveDataSize.getRocksDBProperty());
+                    observation = bytes < 0 ? "" : databaseId + ":" + (++sequence) + ":" + bytes;
+                } catch (RocksDBException e) {
+                    observation = "";
+                    LOG.debug("Unable to observe RocksDB live state size", e);
+                }
+            }
+        }
+    }
+
     /** A stack distance histogram gauge updated by the shared {@link View} update cycle. */
     class RocksDBStackDistanceHistogramView extends RocksDBNativeView implements Gauge<String> {
 
         @Nullable private final LRUCache viewLruCache;
         private final long bucketSizeScaling;
         private final long cacheItemSizeBytes;
-        private StackDistanceHistogram latestHistogram;
-        private long cumulativeQuickMrcReferences;
-        private String referenceEpoch = java.util.UUID.randomUUID().toString();
+        @Nullable private StackDistanceHistogram latestHistogram;
+        private String referenceEpoch = UUID.randomUUID().toString();
 
         RocksDBStackDistanceHistogramView(@Nullable LRUCache lruCache) {
             this.viewLruCache = lruCache;
@@ -317,9 +427,10 @@ public class RocksDBNativeMetricMonitor implements Closeable {
                 }
                 try {
                     if (shardsEnabled) {
-                        var histogram = StackDistanceHistogram.fromShardsMrcArray(
-                                viewLruCache.getShardsMrcHistogram());
-                        latestHistogram = histogram.withReferenceCounter(histogram.getShards().getTotalRefs(), referenceEpoch);
+                        StackDistanceHistogram histogram =
+                                StackDistanceHistogram.fromShardsMrcArray(
+                                        viewLruCache.getShardsMrcHistogram());
+                        publishHistogram(histogram, histogram.getShards().getTotalRefs());
                         return;
                     }
                     long[] histogramCounts = viewLruCache.getStackDistanceHistogram();
@@ -334,31 +445,32 @@ public class RocksDBNativeMetricMonitor implements Closeable {
                                 emptyHistogram.getHistogramFingerprint(),
                                 0,
                                 1);
-                        clearReferenceCounter();
+                        referenceEpoch = UUID.randomUUID().toString();
                         latestHistogram = emptyHistogram;
                         return;
                     }
 
                     long completeMisses =
-                            histogramCounts.length == 0 ? 0L : histogramCounts[histogramCounts.length - 1];
+                            histogramCounts.length == 0
+                                    ? 0L
+                                    : histogramCounts[histogramCounts.length - 1];
                     long[] finiteBucketCounts =
                             histogramCounts.length == 0
                                     ? new long[0]
-                                    : java.util.Arrays.copyOf(histogramCounts, histogramCounts.length - 1);
-                    latestHistogram =
+                                    : java.util.Arrays.copyOf(
+                                            histogramCounts, histogramCounts.length - 1);
+                    StackDistanceHistogram histogram =
                             new StackDistanceHistogram(
                                     finiteBucketCounts,
                                     completeMisses,
                                     1,
                                     bucketSizeScaling,
                                     cacheItemSizeBytes);
-                    // QuickMRC resets its histogram on every View update. Accumulate the
-                    // published window masses once per update, never on a metrics read.
-                    if (!isSharedHistogramCache()) {
-                        cumulativeQuickMrcReferences = Math.addExact(
-                                cumulativeQuickMrcReferences, latestHistogram.getTotalFrequency());
-                        latestHistogram = latestHistogram.withReferenceCounter(cumulativeQuickMrcReferences, referenceEpoch);
-                    }
+                    long references =
+                            isSharedHistogramCache()
+                                    ? -1
+                                    : viewLruCache.getQuickMRCReferenceCount();
+                    publishHistogram(histogram, references);
                     LOG.debug(
                             "A4S [{}]: histogramFingerprint={} numBuckets={} numPartitions={} totalFrequency={}",
                             A4SMetricsFlowStep.ROCKSDB_HISTOGRAM_UPDATED.name(),
@@ -367,7 +479,7 @@ public class RocksDBNativeMetricMonitor implements Closeable {
                             latestHistogram.getNumPartitions(),
                             latestHistogram.getTotalFrequency());
                 } catch (RuntimeException e) {
-                    clearReferenceCounter();
+                    referenceEpoch = UUID.randomUUID().toString();
                     StackDistanceHistogram empty =
                             new StackDistanceHistogram(
                                     new long[0], 0L, 1, bucketSizeScaling, cacheItemSizeBytes);
@@ -384,9 +496,16 @@ public class RocksDBNativeMetricMonitor implements Closeable {
             }
         }
 
-        private void clearReferenceCounter() {
-            cumulativeQuickMrcReferences = 0;
-            referenceEpoch = java.util.UUID.randomUUID().toString();
+        private void publishHistogram(StackDistanceHistogram histogram, long references) {
+            Long previous =
+                    latestHistogram == null ? null : latestHistogram.getCumulativeReferences();
+            if (references < 0 || (previous != null && references < previous)) {
+                referenceEpoch = UUID.randomUUID().toString();
+            }
+            latestHistogram =
+                    references < 0
+                            ? histogram
+                            : histogram.withReferenceCounter(references, referenceEpoch);
         }
 
         @Override
@@ -394,12 +513,15 @@ public class RocksDBNativeMetricMonitor implements Closeable {
             StackDistanceHistogram histogram;
             synchronized (lock) {
                 if (shardsEnabled
-                        && (rocksDB == null || isClosed() || isSharedHistogramCache()
+                        && (rocksDB == null
+                                || isClosed()
+                                || isSharedHistogramCache()
                                 || latestHistogram == null)) {
                     return "";
                 }
                 histogram = latestHistogram;
-                if (histogram != null && histogram.getReferenceEpoch() != null
+                if (histogram != null
+                        && histogram.getReferenceEpoch() != null
                         && (rocksDB == null || isClosed() || isSharedHistogramCache())) {
                     histogram = histogram.withReferenceCounter(null, null);
                 }

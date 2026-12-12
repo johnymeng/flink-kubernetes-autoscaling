@@ -38,7 +38,9 @@ public final class CacheAccessSample {
             @JsonProperty(value = "lookups", required = true) long lookups,
             @JsonProperty(value = "records", required = true) long records,
             @JsonProperty("uniformCacheBytesPerTask") @Nullable Long uniformCacheBytesPerTask) {
-        if (lookups < 0 || records < 0 || Objects.requireNonNull(attempts).isEmpty()
+        if (lookups < 0
+                || records < 0
+                || Objects.requireNonNull(attempts).isEmpty()
                 || (uniformCacheBytesPerTask != null && uniformCacheBytesPerTask <= 0)) {
             throw new IllegalArgumentException("Invalid cache access sample");
         }
@@ -48,12 +50,20 @@ public final class CacheAccessSample {
         this.uniformCacheBytesPerTask = uniformCacheBytesPerTask;
     }
 
-    public String getAttempts() { return attempts; }
+    public String getAttempts() {
+        return attempts;
+    }
 
-    public long getLookups() { return lookups; }
+    public long getLookups() {
+        return lookups;
+    }
 
-    public long getRecords() { return records; }
+    public long getRecords() {
+        return records;
+    }
 
     @Nullable
-    public Long getUniformCacheBytesPerTask() { return uniformCacheBytesPerTask; }
+    public Long getUniformCacheBytesPerTask() {
+        return uniformCacheBytesPerTask;
+    }
 }

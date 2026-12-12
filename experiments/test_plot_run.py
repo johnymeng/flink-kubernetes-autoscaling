@@ -10,9 +10,8 @@ import matplotlib
 
 matplotlib.use("Agg")
 
-from matplotlib.figure import Figure
-
 import plot_run
+from matplotlib.figure import Figure
 
 
 class StandardPlotTest(unittest.TestCase):
@@ -39,16 +38,30 @@ class StandardPlotTest(unittest.TestCase):
         )
         first = plot_run.load_samples(first_path)
         second = plot_run.load_samples(second_path)
-        selected = [plot_run.MEMORY_CAPACITY, "source_records_per_second", plot_run.MEMORY_USED]
+        selected = [
+            plot_run.MEMORY_CAPACITY,
+            "source_records_per_second",
+            plot_run.MEMORY_USED,
+        ]
         with patch.object(Figure, "savefig", autospec=True) as savefig:
-            plot_run.render("q20", [first, second], ["Main", "Online"], selected, self.root / "out.png", None)
+            plot_run.render(
+                "q20",
+                [first, second],
+                ["Main", "Online"],
+                selected,
+                self.root / "out.png",
+                None,
+            )
         memory, throughput = savefig.call_args.args[0].axes
 
         for axis in (memory, throughput):
             self.assertEqual(axis.get_xlim()[0], 0)
             self.assertEqual(axis.get_ylim()[0], 0)
         self.assertEqual(memory.get_ylabel(), "Managed memory (MiB)")
-        self.assertEqual([list(line.get_ydata()) for line in memory.lines], [[1, 2, 2], [4, 4, 4], [1, 2, 3], [4, 4, 4]])
+        self.assertEqual(
+            [list(line.get_ydata()) for line in memory.lines],
+            [[1, 2, 2], [4, 4, 4], [1, 2, 3], [4, 4, 4]],
+        )
         measured_first, gap, measured_second = throughput.lines
         self.assertEqual(list(measured_first.get_xdata()), [0, 5, 10])
         self.assertEqual(measured_first.get_ydata()[0], 0)
@@ -60,17 +73,42 @@ class StandardPlotTest(unittest.TestCase):
 
     def test_cli_selects_latest_run_and_indexed_comparison_from_another_root(self):
         first_root, second_root = self.root / "first", self.root / "second"
-        first_query, second_query = first_root / "nexmark/q4", second_root / "nexmark/q4"
+        first_query, second_query = (
+            first_root / "nexmark/q4",
+            second_root / "nexmark/q4",
+        )
         index_header = "run_id,environment,autoscaler,run_commit\n"
-        self.write(first_query / "runs.csv", index_header + "older,lab,ds2,b1\nnewer,lab,a4s,b2\n")
+        self.write(
+            first_query / "runs.csv",
+            index_header + "older,lab,ds2,b1\nnewer,lab,a4s,b2\n",
+        )
         self.write(second_query / "runs.csv", index_header + "baseline,lab,ds2,a1\n")
-        self.write(first_query / "newer_lab_a4s/samples.csv", "time,task_slots_used,extra\n10,10,2\n")
-        self.write(second_query / "baseline_lab_ds2/samples.csv", "time,task_slots_used\n20,8\n")
+        self.write(
+            first_query / "newer_lab_a4s/samples.csv",
+            "time,task_slots_used,extra\n10,10,2\n",
+        )
+        self.write(
+            second_query / "baseline_lab_ds2/samples.csv",
+            "time,task_slots_used\n20,8\n",
+        )
         args = [
-            "plot.py", "--latest", "--results-root", str(first_root), "--compare-run-id", "baseline",
-            "--compare-results-root", str(second_root), "--metrics", "task_slots_used", "--label", "Online",
+            "plot.py",
+            "--latest",
+            "--results-root",
+            str(first_root),
+            "--compare-run-id",
+            "baseline",
+            "--compare-results-root",
+            str(second_root),
+            "--metrics",
+            "task_slots_used",
+            "--label",
+            "Online",
         ]
-        with patch.object(sys, "argv", args), patch.object(plot_run, "render") as render:
+        with (
+            patch.object(sys, "argv", args),
+            patch.object(plot_run, "render") as render,
+        ):
             plot_run.main(default_query="q4")
         query, runs, labels, metrics, output, _ = render.call_args.args
         self.assertEqual(query, "q4")
@@ -79,17 +117,69 @@ class StandardPlotTest(unittest.TestCase):
         self.assertEqual(metrics, ["task_slots_used"])
         self.assertEqual(output, first_query / "newer_lab_a4s/comparison-baseline.png")
 
-    def test_export_preserves_window_origin_and_distinguishes_memory_level_from_bytes(self):
+    def test_export_preserves_window_origin_and_distinguishes_memory_level_from_bytes(
+        self,
+    ):
         for autoscaler in ("a4s", "ds2"):
             with self.subTest(autoscaler=autoscaler):
                 directory = self.root / autoscaler
-                metadata = {"autoscaler": autoscaler, "time_window": {"start": 100.0004}}
+                metadata = {
+                    "autoscaler": autoscaler,
+                    "time_window": {"start": 100.0004},
+                }
                 self.write(directory / "metadata.json", json.dumps(metadata))
-                self.write(directory / "throughput_total_source.csv", "timestamp,value\n105,500\n110,0\n")
-                self.write(directory / "memory_timeline.csv", "timestamp,memory_bytes,memory_level\n100,1048576,1\n")
+                self.write(
+                    directory / "throughput_total_source.csv",
+                    "timestamp,value\n105,500\n110,0\n",
+                )
+                self.write(
+                    directory / "memory_timeline.csv",
+                    "timestamp,memory_bytes,memory_level\n100,1048576,1\n",
+                )
                 run = plot_run.load_run(None, self.root, None, directory, None)
-                self.assertEqual(run.metrics["throughput_total_source"].seconds, [5, 10])
+                self.assertEqual(
+                    run.metrics["throughput_total_source"].seconds, [5, 10]
+                )
                 if autoscaler == "a4s":
                     self.assertEqual(run.metrics["memory_level"].values, [1])
                 else:
-                    self.assertEqual(run.metrics["configured_memory_bytes"].values, [1048576])
+                    self.assertEqual(
+                        run.metrics["configured_memory_bytes"].values, [1048576]
+                    )
+
+    def test_forecast_plots_with_join_counters_and_keeps_source_target(self):
+        run_dir = self.root / "q8"
+        self.write(
+            run_dir / "samples.csv",
+            "timestamp_epoch,source_records_per_second\n100,0\n",
+        )
+        self.write(
+            run_dir / plot_run.FORECAST_SAMPLES,
+            f"timestamp_epoch,source_records_per_second,{plot_run.JOIN_RATE},"
+            f"{plot_run.PREDICTED_CAPACITY},{plot_run.PREDICTION_ISSUE}\n"
+            "100,0,,,\n105,10,25,80,106\n110,30,0,,\n",
+        )
+        run = plot_run.load_run("q8", self.root, None, run_dir, None)
+        selected = [
+            "source_records_per_second",
+            plot_run.JOIN_RATE,
+            plot_run.PREDICTED_CAPACITY,
+        ]
+        with patch.object(Figure, "savefig", autospec=True) as savefig:
+            plot_run.render(
+                "q8",
+                [run],
+                ["A4S"],
+                selected,
+                self.root / "out.png",
+                None,
+                throughput_target=100,
+            )
+        source, join = savefig.call_args.args[0].axes
+        self.assertEqual(
+            [list(line.get_ydata()) for line in source.lines], [[0, 10, 30], [100, 100]]
+        )
+        self.assertEqual(list(join.lines[0].get_ydata()[1:]), [25, 0])
+        self.assertEqual(list(join.lines[1].get_xdata()), [6])
+        self.assertEqual(list(join.lines[1].get_ydata()), [80])
+        self.assertEqual(join.lines[1].get_linestyle(), "None")

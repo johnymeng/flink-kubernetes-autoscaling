@@ -29,6 +29,9 @@ runtime:
 operator:
   flink-autoscaler:
     - A4STest
+    - BlockAccessCostTest
+    - JobVertexScalerTest
+    - ScalingMetricCollectorTest
     - ScalingMetricEvaluatorTest
     - ScalingExecutorTest
     - RestApiMetricsCollectorTest
