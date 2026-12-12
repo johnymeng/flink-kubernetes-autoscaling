@@ -95,6 +95,9 @@ public enum ScalingMetric {
 
     NUM_TASK_SLOTS_USED(false),
 
+    /** Integrated A4S capacity at the observed per-task cache size, in records per second. */
+    A4S_PREDICTED_CAPACITY(false),
+
     ROCKS_DB_BLOCK_CACHE_HIT_RATE(true),
 
     ROCKS_DB_BLOCK_CACHE_HIT(true),
@@ -209,6 +212,7 @@ public enum ScalingMetric {
                     SCALE_UP_RATE_THRESHOLD,
                     SCALE_DOWN_RATE_THRESHOLD,
                     EXPECTED_PROCESSING_RATE,
+                    A4S_PREDICTED_CAPACITY,
                     ROCKS_DB_BLOCK_CACHE_HIT_RATE,
                     ROCKS_DB_BLOCK_CACHE_HIT,
                     ROCKS_DB_BLOCK_CACHE_MISS,

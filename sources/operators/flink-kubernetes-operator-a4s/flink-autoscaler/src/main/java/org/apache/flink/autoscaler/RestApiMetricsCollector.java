@@ -17,7 +17,6 @@
 
 package org.apache.flink.autoscaler;
 
-import org.apache.flink.a4s.core.MissRateCurve;
 import org.apache.flink.a4s.core.MissRateCurveObservation.Status;
 import org.apache.flink.api.common.JobID;
 import org.apache.flink.autoscaler.config.AutoScalerOptions;
@@ -112,12 +111,6 @@ public class RestApiMetricsCollector<KEY, Context extends JobAutoScalerContext<K
         return observations;
     }
 
-    @Override
-    protected Map<JobVertexID, MissRateCurve> queryAllMissRateCurves(
-            Context ctx, Collection<JobVertexID> jobVertexIds, JobTopology topology) {
-        return qualifiedCurves(topology, queryAllA4sMetrics(ctx, topology, jobVertexIds));
-    }
-
     @SneakyThrows
     protected Map<FlinkMetric, AggregatedMetric> queryAggregatedVertexMetrics(
             Context ctx, JobVertexID jobVertexID, Map<String, FlinkMetric> metrics) {
@@ -181,28 +174,28 @@ public class RestApiMetricsCollector<KEY, Context extends JobAutoScalerContext<K
         var fields = new ArrayList<String>();
         fields.add(A4SAggregatedMetricsResponseBody.FIELD_NAME_SCALED_MRC);
         fields.add(A4SAggregatedMetricsResponseBody.FIELD_NAME_OBSERVED_PARALLELISM);
-        if (includeBacklog || a4s) {
-            if (includeBacklog) {
-                fields.add(A4SAggregatedMetricsResponseBody.FIELD_NAME_OBSERVED_BACKLOG);
-            }
-            if (includeCacheCapacity) {
-                fields.add(A4SAggregatedMetricsResponseBody.FIELD_NAME_CACHE_CAPACITY);
-            }
-            if (includeCacheUsage) {
-                fields.add(A4SAggregatedMetricsResponseBody.FIELD_NAME_CACHE_USAGE);
-            }
-            if (includeCacheCounters) {
-                fields.add(A4SAggregatedMetricsResponseBody.FIELD_NAME_CACHE_COUNTERS);
-            }
-            if (includeStateSize) {
-                fields.add(A4SAggregatedMetricsResponseBody.FIELD_NAME_STATE_SIZE);
-            }
-            if (includeStateAccessTiming) {
-                fields.add(A4SAggregatedMetricsResponseBody.FIELD_NAME_STATE_ACCESS_TIMING);
-            }
-            if (a4s) {
-                fields.add(A4SAggregatedMetricsResponseBody.FIELD_NAME_TASK_TIMES);
-            }
+        if (includeBacklog) {
+            fields.add(A4SAggregatedMetricsResponseBody.FIELD_NAME_OBSERVED_BACKLOG);
+        }
+        if (includeCacheCapacity) {
+            fields.add(A4SAggregatedMetricsResponseBody.FIELD_NAME_CACHE_CAPACITY);
+        }
+        if (includeCacheUsage) {
+            fields.add(A4SAggregatedMetricsResponseBody.FIELD_NAME_CACHE_USAGE);
+        }
+        if (includeCacheCounters) {
+            fields.add(A4SAggregatedMetricsResponseBody.FIELD_NAME_CACHE_COUNTERS);
+        }
+        if (includeStateSize) {
+            fields.add(A4SAggregatedMetricsResponseBody.FIELD_NAME_STATE_SIZE);
+        }
+        if (includeStateAccessTiming) {
+            fields.add(A4SAggregatedMetricsResponseBody.FIELD_NAME_STATE_ACCESS_TIMING);
+        }
+        if (a4s) {
+            fields.add(A4SAggregatedMetricsResponseBody.FIELD_NAME_TASK_TIMES);
+        } else {
+            fields.add(A4SAggregatedMetricsResponseBody.FIELD_NAME_CACHE_ACCESSES);
         }
         filter.resolve(fields);
 
@@ -219,7 +212,8 @@ public class RestApiMetricsCollector<KEY, Context extends JobAutoScalerContext<K
                     : responseBody;
         } catch (Exception e) {
             LOG.debug(
-                    "Unable to fetch A4S miss-rate curve for job {}, vertex {}, continuing without MRC",
+                    "Unable to fetch A4S miss-rate curve for job {}, vertex {}, continuing without"
+                            + " MRC",
                     jobId,
                     jobVertexID,
                     e);

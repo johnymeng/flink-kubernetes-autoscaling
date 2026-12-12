@@ -18,6 +18,7 @@
 
 package org.apache.flink.runtime.rest.handler.job.metrics;
 
+import org.apache.flink.a4s.core.CacheAccessSample;
 import org.apache.flink.a4s.core.MissRateCurve;
 import org.apache.flink.a4s.core.MissRateCurveObservation.Status;
 import org.apache.flink.a4s.core.StackDistanceHistogram;
@@ -70,6 +71,7 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNull;
 
 /** Tests for {@link A4SAggregatingVertexMetricsHandler}. */
@@ -279,6 +281,111 @@ public class A4SAggregatingVertexMetricsHandlerTest extends TestLogger {
         assertThat(
                 handler.handleRequest(request, restfulGateway).get().getMrcStatus(),
                 equalTo(Status.INVALID_HISTOGRAM));
+    }
+
+    @Test
+    public void testCacheAccessSampleUsesCurrentAttemptsAndRoundTripsWithOtherMetrics()
+            throws Exception {
+        restfulGateway = gatewayWithRunningTasks(jobId, jobVertexId, 1, 1);
+        HandlerRequest<EmptyRequestBody> request =
+                createRequest(
+                        jobId.toString(),
+                        jobVertexId.toString(),
+                        Collections.singletonMap(
+                                "get",
+                                Collections.singletonList(
+                                        "cacheAccessSample,observedParallelism,"
+                                                + "observedSourceBacklogRecords,"
+                                                + "observedBlockCacheCapacityBytes")));
+        StackDistanceHistogram histogram =
+                new StackDistanceHistogram(new long[] {1}, 0, 1, 1, 4096);
+        putHistogram(0, 1, histogram.withReferenceCounter(29L, "cache-a").toMetricString());
+        putHistogram(1, 1, histogram.withReferenceCounter(31L, "cache-b").toMetricString());
+        putRecords(0, 1, 12);
+        putRecords(1, 0, 900);
+        putPendingRecords(0, 1, "", "0");
+        putPendingRecords(1, 1, "", "4");
+        putSlotCache(0, 1, "rocksdb-a", "ffffffff-ffff-ffff-ffff-fffffffffff0:8192");
+        putSlotCache(1, 1, "rocksdb-b", "ffffffff-ffff-ffff-ffff-fffffffffff1:8192");
+
+        A4SAggregatedMetricsResponseBody incomplete =
+                handler.handleRequest(request, restfulGateway).get();
+        assertEquals(Status.AVAILABLE, incomplete.getMrcStatus());
+        assertNull(incomplete.getCacheAccessSample());
+
+        putRecords(1, 1, 13);
+        A4SAggregatedMetricsResponseBody response =
+                handler.handleRequest(request, restfulGateway).get();
+        assertEquals(Status.AVAILABLE, response.getMrcStatus());
+
+        A4SAggregatedMetricsResponseBody roundTrip =
+                RestMapperUtils.getStrictObjectMapper()
+                        .readValue(
+                                RestMapperUtils.getStrictObjectMapper()
+                                        .writeValueAsString(response),
+                                A4SAggregatedMetricsResponseBody.class);
+        assertEquals(Integer.valueOf(2), roundTrip.getObservedParallelism());
+        assertEquals(Long.valueOf(4), roundTrip.getObservedSourceBacklogRecords());
+        assertEquals(Long.valueOf(16384), roundTrip.getObservedBlockCacheCapacityBytes());
+        CacheAccessSample sample = roundTrip.getCacheAccessSample();
+        assertEquals(60L, sample.getLookups());
+        assertEquals(25L, sample.getRecords());
+        assertEquals(Long.valueOf(8192), sample.getUniformCacheBytesPerTask());
+        ArchivedExecutionVertex[] tasks =
+                restfulGateway
+                        .requestJob(jobId, TIMEOUT)
+                        .get()
+                        .getJobVertex(jobVertexId)
+                        .getTaskVertices();
+        assertEquals(
+                "cache-a/"
+                        + tasks[0].getCurrentExecutionAttempt().getAttemptId()
+                        + ",cache-b/"
+                        + tasks[1].getCurrentExecutionAttempt().getAttemptId(),
+                sample.getAttempts());
+
+        HandlerRequest<EmptyRequestBody> legacyRequest =
+                createRequest(jobId.toString(), jobVertexId.toString());
+        assertNull(
+                handler.handleRequest(legacyRequest, restfulGateway).get().getCacheAccessSample());
+
+        putSlotCache(1, 1, "rocksdb-b", "ffffffff-ffff-ffff-ffff-fffffffffff1:16384");
+        A4SAggregatedMetricsResponseBody heterogeneous =
+                handler.handleRequest(request, restfulGateway).get();
+        assertEquals(Status.AVAILABLE, heterogeneous.getMrcStatus());
+        assertEquals(sample.getAttempts(), heterogeneous.getCacheAccessSample().getAttempts());
+        assertNull(heterogeneous.getCacheAccessSample().getUniformCacheBytesPerTask());
+
+        putSlotCache(1, 1, "rocksdb-b", "ffffffff-ffff-ffff-ffff-fffffffffff1:0");
+        A4SAggregatedMetricsResponseBody unknownCapacity =
+                handler.handleRequest(request, restfulGateway).get();
+        assertNull(unknownCapacity.getObservedBlockCacheCapacityBytes());
+        assertNull(unknownCapacity.getCacheAccessSample().getUniformCacheBytesPerTask());
+
+        putHistogram(1, 1, histogram.withReferenceCounter(31L, "cache-c").toMetricString());
+        CacheAccessSample replacedCache =
+                handler.handleRequest(request, restfulGateway).get().getCacheAccessSample();
+        assertNotEquals(sample.getAttempts(), replacedCache.getAttempts());
+
+        putHistogram(1, 1, histogram.withReferenceCounter(31L, "cache-a").toMetricString());
+        assertNull(handler.handleRequest(request, restfulGateway).get().getCacheAccessSample());
+
+        putHistogram(
+                1, 1, histogram.withReferenceCounter(Long.MAX_VALUE, "cache-b").toMetricString());
+        A4SAggregatedMetricsResponseBody overflow =
+                handler.handleRequest(request, restfulGateway).get();
+        assertEquals(Status.AVAILABLE, overflow.getMrcStatus());
+        assertNull(overflow.getCacheAccessSample());
+        assertEquals(Long.valueOf(4), overflow.getObservedSourceBacklogRecords());
+    }
+
+    private void putRecords(int subtask, int attempt, long records) {
+        metricStore.add(
+                new MetricDump.CounterDump(
+                        new QueryScopeInfo.TaskQueryScopeInfo(
+                                jobId.toString(), jobVertexId.toString(), subtask, attempt, ""),
+                        MetricNames.IO_NUM_RECORDS_IN,
+                        records));
     }
 
     private void putHistogram(int subtask, int attempt, String histogram) {

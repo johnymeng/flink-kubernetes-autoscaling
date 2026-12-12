@@ -17,6 +17,7 @@
 
 package org.apache.flink.autoscaler;
 
+import org.apache.flink.a4s.core.CacheAccessSample;
 import org.apache.flink.a4s.core.MissRateCurve;
 import org.apache.flink.api.java.tuple.Tuple2;
 import org.apache.flink.autoscaler.a4s.Flink118A4sAdapter;
@@ -93,24 +94,64 @@ public class ScalingMetricEvaluatorTest {
                                     Map.of(ScalingMetric.NUM_RECORDS_IN, count)),
                             Map.of(),
                             curves));
+            history.get(Instant.ofEpochSecond(second))
+                    .setCacheAccessSamples(
+                            Map.of(
+                                    downstream,
+                                    new CacheAccessSample(
+                                            "same-attempt",
+                                            400L * second,
+                                            100L * second,
+                                            1048576L)));
         }
 
         var conf = new Configuration();
         conf.set(AutoScalerOptions.A4S_ENABLED, true);
         conf.set(AutoScalerOptions.JUSTIN_ENABLED, true);
+        conf.set(AutoScalerOptions.A4S_HIT_LATENCY_SEC, 0.001);
+        conf.set(AutoScalerOptions.A4S_MISS_LATENCY_SEC, 0.050);
         var collected = new CollectedMetricHistory(topology, history, history.firstKey());
         var legacy = evaluator.evaluate(conf, collected, Duration.ZERO);
         assertEquals(Set.of(downstream), legacy.getMemoryParallelismCurves().keySet());
+        var placement = legacy.getMemoryParallelismCurves().get(downstream);
+        assertTrue(placement.getMemoryMbForParallelism(2).isEmpty());
+        assertEquals(1.0, placement.getMemoryMbForParallelism(3).orElseThrow());
         assertEquals(
-                1.0,
-                legacy.getMemoryParallelismCurves()
+                2 / (0.001 + 4 * 0.1 * 0.049),
+                legacy.getVertexMetrics()
                         .get(downstream)
-                        .getMemoryMbForParallelism(1)
-                        .orElseThrow());
+                        .get(ScalingMetric.A4S_PREDICTED_CAPACITY)
+                        .getCurrent(),
+                0.0005);
+
+        conf.set(AutoScalerOptions.A4S_MISS_LATENCY_SEC, 0.001);
+        assertTrue(
+                evaluator
+                        .evaluate(conf, collected, Duration.ZERO)
+                        .getMemoryParallelismCurves()
+                        .isEmpty());
+        conf.set(AutoScalerOptions.A4S_MISS_LATENCY_SEC, 0.050);
+
+        history.get(history.lastKey())
+                .setCacheAccessSamples(
+                        Map.of(
+                                downstream,
+                                new CacheAccessSample("new-attempt", 400, 100, 1048576L)));
+        var fallback = evaluator.evaluate(conf, collected, Duration.ZERO);
+        assertTrue(fallback.getMemoryParallelismCurves().isEmpty());
+        assertFalse(
+                fallback.getVertexMetrics()
+                        .get(downstream)
+                        .containsKey(ScalingMetric.A4S_PREDICTED_CAPACITY));
 
         conf.set(AutoScalerOptions.A4S_ENGINE, AutoScalerOptions.A4sEngine.CORE_EMBEDDED);
         var evaluated = evaluator.evaluate(conf, collected, Duration.ZERO);
         assertTrue(evaluated.getMemoryParallelismCurves().isEmpty());
+        assertFalse(
+                evaluated
+                        .getVertexMetrics()
+                        .get(downstream)
+                        .containsKey(ScalingMetric.A4S_PREDICTED_CAPACITY));
         assertEquals(
                 EvaluatedScalingMetric.avg(100),
                 evaluated.getVertexMetrics().get(source).get(ScalingMetric.TARGET_DATA_RATE));

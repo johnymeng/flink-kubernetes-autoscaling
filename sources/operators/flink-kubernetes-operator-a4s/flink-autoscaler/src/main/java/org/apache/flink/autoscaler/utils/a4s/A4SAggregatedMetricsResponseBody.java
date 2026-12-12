@@ -17,6 +17,7 @@
 
 package org.apache.flink.autoscaler.utils.a4s;
 
+import org.apache.flink.a4s.core.CacheAccessSample;
 import org.apache.flink.a4s.core.MissRateCurve;
 import org.apache.flink.a4s.core.MissRateCurveObservation;
 import org.apache.flink.runtime.rest.messages.ResponseBody;
@@ -156,7 +157,26 @@ public class A4SAggregatedMetricsResponseBody extends MissRateCurveObservation
 
     public A4SAggregatedMetricsResponseBody(
             @Nullable Status status, @Nullable MissRateCurve scaledMrc, int observedParallelism) {
-        this(status, scaledMrc, null, null, null, null, null, null, null, observedParallelism);
+        this(status, scaledMrc, observedParallelism, null);
+    }
+
+    public A4SAggregatedMetricsResponseBody(
+            @Nullable Status status,
+            @Nullable MissRateCurve scaledMrc,
+            int observedParallelism,
+            @Nullable CacheAccessSample cacheAccessSample) {
+        this(
+                status,
+                scaledMrc,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                observedParallelism,
+                cacheAccessSample);
     }
 
     public A4SAggregatedMetricsResponseBody(
@@ -179,6 +199,7 @@ public class A4SAggregatedMetricsResponseBody extends MissRateCurveObservation
                 observedStateSizeBytes,
                 observedTaskTimes,
                 observedStateAccessTiming,
+                null,
                 null);
     }
 
@@ -195,8 +216,10 @@ public class A4SAggregatedMetricsResponseBody extends MissRateCurveObservation
             @JsonProperty(FIELD_NAME_TASK_TIMES) @Nullable TaskTimeTotals observedTaskTimes,
             @JsonProperty(FIELD_NAME_STATE_ACCESS_TIMING) @Nullable
                     StateAccessTiming observedStateAccessTiming,
-            @JsonProperty(FIELD_NAME_OBSERVED_PARALLELISM) @Nullable Integer observedParallelism) {
-        super(status, scaledMrc, observedParallelism);
+            @JsonProperty(FIELD_NAME_OBSERVED_PARALLELISM) @Nullable Integer observedParallelism,
+            @JsonProperty(FIELD_NAME_CACHE_ACCESSES) @Nullable
+                    CacheAccessSample cacheAccessSample) {
+        super(status, scaledMrc, observedParallelism, cacheAccessSample);
         this.observedSourceBacklogRecords = observedSourceBacklogRecords;
         this.observedBlockCacheCapacityBytes = observedBlockCacheCapacityBytes;
         this.observedBlockCacheUsageBytes = observedBlockCacheUsageBytes;

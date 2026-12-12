@@ -86,8 +86,8 @@ public class RocksDBNativeMetricMonitor implements Closeable {
 
     // Values indicate whether more than one monitor has used a cache. Once shared,
     // its cumulative histogram cannot be attributed to a single backend.
-    @GuardedBy("SHARDS_CACHE_OWNERSHIP")
-    private static final Map<LRUCache, Boolean> SHARDS_CACHE_OWNERSHIP = new WeakHashMap<>();
+    @GuardedBy("CACHE_OWNERSHIP")
+    private static final Map<LRUCache, Boolean> CACHE_OWNERSHIP = new WeakHashMap<>();
 
     public RocksDBNativeMetricMonitor(
             @Nonnull RocksDBNativeMetricOptions options,
@@ -102,9 +102,9 @@ public class RocksDBNativeMetricMonitor implements Closeable {
         this.lruCache = (blockCache instanceof LRUCache) ? (LRUCache) blockCache : null;
         this.lock = new Object();
         this.shardsEnabled = lruCache != null && lruCache.getShardsMrcHistogram().length > 0;
-        if (shardsEnabled) {
-            synchronized (SHARDS_CACHE_OWNERSHIP) {
-                SHARDS_CACHE_OWNERSHIP.put(lruCache, SHARDS_CACHE_OWNERSHIP.containsKey(lruCache));
+        if (lruCache != null) {
+            synchronized (CACHE_OWNERSHIP) {
+                CACHE_OWNERSHIP.put(lruCache, CACHE_OWNERSHIP.containsKey(lruCache));
             }
         }
         registerStatistics();
@@ -112,9 +112,9 @@ public class RocksDBNativeMetricMonitor implements Closeable {
         registerStackDistanceHistogram();
     }
 
-    private boolean isSharedShardsCache() {
-        synchronized (SHARDS_CACHE_OWNERSHIP) {
-            return Boolean.TRUE.equals(SHARDS_CACHE_OWNERSHIP.get(lruCache));
+    private boolean isSharedHistogramCache() {
+        synchronized (CACHE_OWNERSHIP) {
+            return Boolean.TRUE.equals(CACHE_OWNERSHIP.get(lruCache));
         }
     }
 
@@ -391,7 +391,8 @@ public class RocksDBNativeMetricMonitor implements Closeable {
         @Nullable private final LRUCache viewLruCache;
         private final long bucketSizeScaling;
         private final long cacheItemSizeBytes;
-        private StackDistanceHistogram latestHistogram;
+        @Nullable private StackDistanceHistogram latestHistogram;
+        private String referenceEpoch = UUID.randomUUID().toString();
 
         RocksDBStackDistanceHistogramView(@Nullable LRUCache lruCache) {
             this.viewLruCache = lruCache;
@@ -408,7 +409,7 @@ public class RocksDBNativeMetricMonitor implements Closeable {
         public void update() {
             synchronized (lock) {
                 // A queued update can outlive the monitor and its native cache handle.
-                if (rocksDB == null || isClosed() || (shardsEnabled && isSharedShardsCache())) {
+                if (rocksDB == null || isClosed() || (shardsEnabled && isSharedHistogramCache())) {
                     return;
                 }
                 if (viewLruCache == null) {
@@ -426,9 +427,10 @@ public class RocksDBNativeMetricMonitor implements Closeable {
                 }
                 try {
                     if (shardsEnabled) {
-                        latestHistogram =
+                        StackDistanceHistogram histogram =
                                 StackDistanceHistogram.fromShardsMrcArray(
                                         viewLruCache.getShardsMrcHistogram());
+                        publishHistogram(histogram, histogram.getShards().getTotalRefs());
                         return;
                     }
                     long[] histogramCounts = viewLruCache.getStackDistanceHistogram();
@@ -443,6 +445,7 @@ public class RocksDBNativeMetricMonitor implements Closeable {
                                 emptyHistogram.getHistogramFingerprint(),
                                 0,
                                 1);
+                        referenceEpoch = UUID.randomUUID().toString();
                         latestHistogram = emptyHistogram;
                         return;
                     }
@@ -456,13 +459,18 @@ public class RocksDBNativeMetricMonitor implements Closeable {
                                     ? new long[0]
                                     : java.util.Arrays.copyOf(
                                             histogramCounts, histogramCounts.length - 1);
-                    latestHistogram =
+                    StackDistanceHistogram histogram =
                             new StackDistanceHistogram(
                                     finiteBucketCounts,
                                     completeMisses,
                                     1,
                                     bucketSizeScaling,
                                     cacheItemSizeBytes);
+                    long references =
+                            isSharedHistogramCache()
+                                    ? -1
+                                    : viewLruCache.getQuickMRCReferenceCount();
+                    publishHistogram(histogram, references);
                     LOG.debug(
                             "A4S [{}]: histogramFingerprint={} numBuckets={} numPartitions={} totalFrequency={}",
                             A4SMetricsFlowStep.ROCKSDB_HISTOGRAM_UPDATED.name(),
@@ -471,6 +479,7 @@ public class RocksDBNativeMetricMonitor implements Closeable {
                             latestHistogram.getNumPartitions(),
                             latestHistogram.getTotalFrequency());
                 } catch (RuntimeException e) {
+                    referenceEpoch = UUID.randomUUID().toString();
                     StackDistanceHistogram empty =
                             new StackDistanceHistogram(
                                     new long[0], 0L, 1, bucketSizeScaling, cacheItemSizeBytes);
@@ -487,6 +496,18 @@ public class RocksDBNativeMetricMonitor implements Closeable {
             }
         }
 
+        private void publishHistogram(StackDistanceHistogram histogram, long references) {
+            Long previous =
+                    latestHistogram == null ? null : latestHistogram.getCumulativeReferences();
+            if (references < 0 || (previous != null && references < previous)) {
+                referenceEpoch = UUID.randomUUID().toString();
+            }
+            latestHistogram =
+                    references < 0
+                            ? histogram
+                            : histogram.withReferenceCounter(references, referenceEpoch);
+        }
+
         @Override
         public String getValue() {
             StackDistanceHistogram histogram;
@@ -494,11 +515,16 @@ public class RocksDBNativeMetricMonitor implements Closeable {
                 if (shardsEnabled
                         && (rocksDB == null
                                 || isClosed()
-                                || isSharedShardsCache()
+                                || isSharedHistogramCache()
                                 || latestHistogram == null)) {
                     return "";
                 }
                 histogram = latestHistogram;
+                if (histogram != null
+                        && histogram.getReferenceEpoch() != null
+                        && (rocksDB == null || isClosed() || isSharedHistogramCache())) {
+                    histogram = histogram.withReferenceCounter(null, null);
+                }
             }
             if (histogram == null) {
                 histogram =

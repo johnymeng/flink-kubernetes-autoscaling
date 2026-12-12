@@ -112,7 +112,11 @@ public class A4S {
             LOG.info("A4S: No decision can be made, increasing parallelism");
             Optional<JobVertexID> operator = increaseParallelism(parallelismForVertex, mpcs);
             if (operator.isPresent()) {
-                int newParallelism = parallelismForVertex.get(operator.get()) + 1;
+                int newParallelism =
+                        Math.max(
+                                        parallelismForVertex.get(operator.get()),
+                                        mpcs.get(operator.get()).getMinParallelism())
+                                + 1;
                 parallelismForVertex.put(operator.get(), newParallelism);
                 LOG.info(
                         "A4S: Increasing parallelism for operator {} to {}",
@@ -143,15 +147,15 @@ public class A4S {
             }
 
             int parallelism = Math.max(parallelismForVertex.get(operator), mpc.getMinParallelism());
-            double memoryMB =
-                    mpc.getMemoryMbForParallelism(parallelism)
-                            .orElseThrow(
-                                    () ->
-                                            new IllegalStateException(
-                                                    "No memory for parallelism "
-                                                            + parallelism
-                                                            + " found for operator "
-                                                            + operator));
+            var memory = mpc.getMemoryMbForParallelism(parallelism);
+            if (memory.isEmpty()) {
+                LOG.debug(
+                        "A4S: No measured placement at parallelism {} for {}",
+                        parallelism,
+                        operator);
+                continue;
+            }
+            double memoryMB = memory.get();
 
             if (memoryMB > maxManagedMemoryMB) {
                 return Optional.empty();
@@ -179,19 +183,22 @@ public class A4S {
         JobVertexID minMemoryDiffOperator = null;
 
         for (JobVertexID operator : operators) {
-            int parallelism = parallelismForVertex.get(operator);
             MemoryParallelismCurve mpc = mpcs.get(operator);
 
             if (mpc == null) {
                 continue;
             }
 
-            if (parallelism + 1 > mpc.getMaxParallelism()) {
+            int parallelism = Math.max(parallelismForVertex.get(operator), mpc.getMinParallelism());
+            if (parallelism >= mpc.getMaxParallelism()) {
                 continue;
             }
-            double memoryDiff =
-                    mpc.getMemoryMbForParallelism(parallelism + 1).get()
-                            - mpc.getMemoryMbForParallelism(parallelism).get();
+            var memory = mpc.getMemoryMbForParallelism(parallelism);
+            var increasedMemory = mpc.getMemoryMbForParallelism(parallelism + 1);
+            if (memory.isEmpty() || increasedMemory.isEmpty()) {
+                continue;
+            }
+            double memoryDiff = increasedMemory.get() - memory.get();
             if (memoryDiff < minMemoryDiff) {
                 minMemoryDiff = memoryDiff;
                 minMemoryDiffOperator = operator;

@@ -56,6 +56,26 @@ class CollectedMissRateCurvesTest {
     }
 
     @Test
+    void readsCacheReferenceSampleAlongsideStandaloneMetrics() throws Exception {
+        var mapper = RestMapperUtils.getStrictObjectMapper();
+        var observation =
+                mapper.readValue(
+                        "{\"mrcStatus\":\"AVAILABLE\",\"scaledMrc\":[{\"cacheSizeBytes\":4096,\"missRate\":0.25}],"
+                                + "\"observedSourceBacklogRecords\":0,\"observedParallelism\":1,"
+                                + "\"cacheAccessSample\":{\"attempts\":\"attempt-0\",\"lookups\":0,\"records\":100,"
+                                + "\"uniformCacheBytesPerTask\":4096}}",
+                        A4SAggregatedMetricsResponseBody.class);
+
+        assertEquals(Status.AVAILABLE, observation.getMrcStatus());
+        assertEquals(0L, observation.getObservedSourceBacklogRecords());
+        assertEquals(1, observation.getObservedParallelism());
+        assertEquals("attempt-0", observation.getCacheAccessSample().getAttempts());
+        assertEquals(0, observation.getCacheAccessSample().getLookups());
+        assertEquals(100, observation.getCacheAccessSample().getRecords());
+        assertEquals(4096L, observation.getCacheAccessSample().getUniformCacheBytesPerTask());
+    }
+
+    @Test
     void operatorOmitsAnUnavailableOrInvalidCurveOnTheWire() throws Exception {
         var mapper = RestMapperUtils.getStrictObjectMapper();
         var missing =

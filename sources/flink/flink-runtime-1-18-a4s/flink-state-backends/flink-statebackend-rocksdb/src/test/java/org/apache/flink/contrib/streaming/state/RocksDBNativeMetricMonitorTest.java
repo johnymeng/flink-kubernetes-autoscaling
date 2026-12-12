@@ -234,6 +234,8 @@ class RocksDBNativeMetricMonitorTest {
                         StackDistanceHistogram.fromMetricString(view.getValue());
                 assertThat(histogram.getVersion()).isEqualTo(2);
                 assertThat(histogram.getNumBuckets()).isEqualTo(4);
+                assertThat(histogram.getCumulativeReferences()).isZero();
+                assertThat(histogram.getReferenceEpoch()).isNotEmpty();
 
                 try (RocksDBNativeMetricMonitor second =
                         new RocksDBNativeMetricMonitor(
@@ -259,6 +261,73 @@ class RocksDBNativeMetricMonitorTest {
         }
         closedView.update();
         assertThat(closedView.getValue()).isEmpty();
+    }
+
+    @Test
+    void testQuickMrcPublishesLifetimeReferencesIndependentlyOfHistogramWeight() {
+        GenericMetricGroup group =
+                new GenericMetricGroup(
+                        new SimpleMetricRegistry(),
+                        UnregisteredMetricGroups.createUnregisteredTaskMetricGroup(),
+                        OPERATOR_NAME);
+        RocksDBNativeMetricOptions options = new RocksDBNativeMetricOptions();
+        options.enableStackDistanceHistogram();
+        try (LRUCache cache =
+                        new LRUCache(8L << 20) {
+                            private long references = 41;
+
+                            @Override
+                            public long[] getShardsMrcHistogram() {
+                                return new long[0];
+                            }
+
+                            @Override
+                            public long[] getStackDistanceHistogram() {
+                                return new long[] {200, 100};
+                            }
+
+                            @Override
+                            public void resetQuickMRCStats() {}
+
+                            @Override
+                            public long getQuickMRCReferenceCount() {
+                                long count = references;
+                                references += 15;
+                                return count;
+                            }
+                        };
+                RocksDBNativeMetricMonitor monitor =
+                        new RocksDBNativeMetricMonitor(
+                                options, group, rocksDBExtension.getRocksDB(), null, cache)) {
+            RocksDBNativeMetricMonitor.RocksDBStackDistanceHistogramView view =
+                    monitor.new RocksDBStackDistanceHistogramView(cache);
+            view.update();
+            StackDistanceHistogram first = StackDistanceHistogram.fromMetricString(view.getValue());
+            assertThat(first.getTotalFrequency()).isEqualTo(300);
+            assertThat(first.getCumulativeReferences()).isEqualTo(41);
+            assertThat(view.getValue()).isEqualTo(first.toMetricString());
+
+            view.update();
+            StackDistanceHistogram second =
+                    StackDistanceHistogram.fromMetricString(view.getValue());
+            assertThat(second.getTotalFrequency()).isEqualTo(300);
+            assertThat(second.getCumulativeReferences()).isEqualTo(56);
+            assertThat(second.getReferenceEpoch()).isEqualTo(first.getReferenceEpoch());
+
+            try (RocksDBNativeMetricMonitor shared =
+                    new RocksDBNativeMetricMonitor(
+                            new RocksDBNativeMetricOptions(),
+                            group,
+                            rocksDBExtension.getRocksDB(),
+                            null,
+                            cache)) {
+                StackDistanceHistogram unattributable =
+                        StackDistanceHistogram.fromMetricString(view.getValue());
+                assertThat(unattributable.getTotalFrequency()).isEqualTo(300);
+                assertThat(unattributable.getCumulativeReferences()).isNull();
+                assertThat(unattributable.getReferenceEpoch()).isNull();
+            }
+        }
     }
 
     @Test
