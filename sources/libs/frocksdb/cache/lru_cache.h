@@ -249,6 +249,7 @@ class ALIGN_AS(CACHE_LINE_SIZE) LRUCacheShard final : public CacheShard {
   std::vector<uint64_t> GetQuickMRCStackDistanceHistogram() const;
   void ResetQuickMRCStats();
   uint64_t GetQuickMRCCompleteMissCount() const;
+  uint64_t GetQuickMRCReferenceCount() const;
 
   void TEST_GetLRUList(LRUHandle** lru, LRUHandle** lru_low_pri);
 
@@ -357,6 +358,7 @@ class ALIGN_AS(CACHE_LINE_SIZE) LRUCacheShard final : public CacheShard {
   size_t quick_mrc_resident_entries_;
   size_t quick_mrc_resident_units_;
   uint64_t quick_mrc_complete_miss_count_;
+  uint64_t quick_mrc_reference_count_ = 0;
   std::deque<QuickMRCBucket> quick_mrc_cache_buckets_;
   std::deque<QuickMRCBucket> quick_mrc_ghost_buckets_;
   std::unordered_map<std::string, QuickMRCGhostEntry> quick_mrc_ghost_index_;
@@ -397,6 +399,7 @@ class LRUCache
 
   virtual std::vector<uint64_t> GetQuickMRCStackDistanceHistogram()
       const override;
+  uint64_t GetQuickMRCReferenceCount() const override;
   virtual void ResetQuickMRCStats() override;
 
  private:

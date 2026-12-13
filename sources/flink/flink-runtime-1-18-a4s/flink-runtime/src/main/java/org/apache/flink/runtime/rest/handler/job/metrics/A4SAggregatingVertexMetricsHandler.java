@@ -18,6 +18,7 @@
 
 package org.apache.flink.runtime.rest.handler.job.metrics;
 
+import org.apache.flink.a4s.core.CacheAccessSample;
 import org.apache.flink.a4s.core.MissRateCurve;
 import org.apache.flink.a4s.core.MissRateCurveObservation.Status;
 import org.apache.flink.a4s.core.StackDistanceHistogram;
@@ -29,6 +30,7 @@ import org.apache.flink.runtime.execution.ExecutionState;
 import org.apache.flink.runtime.executiongraph.AccessExecutionJobVertex;
 import org.apache.flink.runtime.executiongraph.AccessExecutionVertex;
 import org.apache.flink.runtime.executiongraph.ArchivedExecutionGraph;
+import org.apache.flink.runtime.executiongraph.ExecutionAttemptID;
 import org.apache.flink.runtime.jobgraph.JobVertexID;
 import org.apache.flink.runtime.metrics.MetricNames;
 import org.apache.flink.runtime.rest.handler.AbstractRestHandler;
@@ -56,6 +58,7 @@ import javax.annotation.Nullable;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -104,31 +107,26 @@ public class A4SAggregatingVertexMetricsHandler
             throws RestHandlerException {
         JobID jobId = request.getPathParameter(JobIDPathParameter.class);
         JobVertexID vertexID = request.getPathParameter(JobVertexIdPathParameter.class);
+        List<String> fields = request.getQueryParameter(MetricsFilterParameter.class);
+        boolean includeAccesses =
+                fields.contains(A4SAggregatedMetricsResponseBody.FIELD_NAME_CACHE_ACCESSES);
         boolean includeBacklog =
-                request.getQueryParameter(MetricsFilterParameter.class)
-                        .contains(A4SAggregatedMetricsResponseBody.FIELD_NAME_OBSERVED_BACKLOG);
+                fields.contains(A4SAggregatedMetricsResponseBody.FIELD_NAME_OBSERVED_BACKLOG);
         boolean includeCacheCapacity =
-                request.getQueryParameter(MetricsFilterParameter.class)
-                        .contains(A4SAggregatedMetricsResponseBody.FIELD_NAME_CACHE_CAPACITY);
+                fields.contains(A4SAggregatedMetricsResponseBody.FIELD_NAME_CACHE_CAPACITY);
         boolean includeCacheUsage =
-                request.getQueryParameter(MetricsFilterParameter.class)
-                        .contains(A4SAggregatedMetricsResponseBody.FIELD_NAME_CACHE_USAGE);
+                fields.contains(A4SAggregatedMetricsResponseBody.FIELD_NAME_CACHE_USAGE);
         boolean includeCacheCounters =
-                request.getQueryParameter(MetricsFilterParameter.class)
-                        .contains(A4SAggregatedMetricsResponseBody.FIELD_NAME_CACHE_COUNTERS);
+                fields.contains(A4SAggregatedMetricsResponseBody.FIELD_NAME_CACHE_COUNTERS);
         boolean includeStateSize =
-                request.getQueryParameter(MetricsFilterParameter.class)
-                        .contains(A4SAggregatedMetricsResponseBody.FIELD_NAME_STATE_SIZE);
+                fields.contains(A4SAggregatedMetricsResponseBody.FIELD_NAME_STATE_SIZE);
         boolean includeTaskTimes =
-                request.getQueryParameter(MetricsFilterParameter.class)
-                        .contains(A4SAggregatedMetricsResponseBody.FIELD_NAME_TASK_TIMES);
+                fields.contains(A4SAggregatedMetricsResponseBody.FIELD_NAME_TASK_TIMES);
         boolean includeStateAccessTiming =
-                request.getQueryParameter(MetricsFilterParameter.class)
-                        .contains(A4SAggregatedMetricsResponseBody.FIELD_NAME_STATE_ACCESS_TIMING);
+                fields.contains(A4SAggregatedMetricsResponseBody.FIELD_NAME_STATE_ACCESS_TIMING);
 
         boolean includeParallelism =
-                request.getQueryParameter(MetricsFilterParameter.class)
-                        .contains(A4SAggregatedMetricsResponseBody.FIELD_NAME_OBSERVED_PARALLELISM);
+                fields.contains(A4SAggregatedMetricsResponseBody.FIELD_NAME_OBSERVED_PARALLELISM);
         return CompletableFuture.supplyAsync(
                         () -> {
                             try {
@@ -148,7 +146,8 @@ public class A4SAggregatingVertexMetricsHandler
                                                 vertexID,
                                                 gateway,
                                                 graph,
-                                                includeParallelism);
+                                                includeParallelism,
+                                                includeAccesses);
                                 if (graph == null) {
                                     return curve;
                                 }
@@ -200,7 +199,8 @@ public class A4SAggregatingVertexMetricsHandler
                                                     includeStateAccessTiming
                                                             ? aggregateStateAccessTiming(attempts)
                                                             : null,
-                                                    response.getObservedParallelism());
+                                                    response.getObservedParallelism(),
+                                                    response.getCacheAccessSample());
                                         });
                             } catch (Exception e) {
                                 log.warn(
@@ -225,7 +225,8 @@ public class A4SAggregatingVertexMetricsHandler
             JobVertexID vertexID,
             RestfulGateway gateway,
             @Nullable CompletableFuture<ArchivedExecutionGraph> graph,
-            boolean includeParallelism) {
+            boolean includeParallelism,
+            boolean includeAccesses) {
         this.fetcher.update();
         MetricStore store = this.fetcher.getMetricStore();
 
@@ -243,7 +244,8 @@ public class A4SAggregatingVertexMetricsHandler
                                         jobId,
                                         vertexID,
                                         liveGraph.getJobVertex(vertexID),
-                                        includeParallelism));
+                                        includeParallelism,
+                                        includeAccesses));
     }
 
     @Nullable
@@ -539,7 +541,8 @@ public class A4SAggregatingVertexMetricsHandler
             JobID jobId,
             JobVertexID vertexID,
             @Nullable AccessExecutionJobVertex vertex,
-            boolean includeParallelism) {
+            boolean includeParallelism,
+            boolean includeAccesses) {
         if (vertex == null
                 || vertex.getParallelism() <= 0
                 || vertex.getTaskVertices().length != vertex.getParallelism()) {
@@ -548,6 +551,12 @@ public class A4SAggregatingVertexMetricsHandler
 
         try {
             List<StackDistanceHistogram> histograms = new ArrayList<>();
+            TreeMap<Integer, String> accessRoster = includeAccesses ? new TreeMap<>() : null;
+            HashSet<String> cacheEpochs = includeAccesses ? new HashSet<>() : null;
+            long records = 0;
+            long references = 0;
+            Long uniformCapacity = null;
+            boolean uniformCapacityAvailable = includeAccesses;
             for (AccessExecutionVertex task : vertex.getTaskVertices()) {
                 if (task.getExecutionState() != ExecutionState.RUNNING
                         || task.getCurrentExecutions().size() != 1) {
@@ -570,6 +579,39 @@ public class A4SAggregatingVertexMetricsHandler
                                 "Expected a single-partition histogram per subtask");
                     }
                     histograms.add(histogram);
+                    if (accessRoster != null) {
+                        Long taskRecords =
+                                nonnegativeCounter(
+                                        attempt.getMetric(MetricNames.IO_NUM_RECORDS_IN));
+                        Long taskReferences = histogram.getCumulativeReferences();
+                        String epoch = histogram.getReferenceEpoch();
+                        ExecutionAttemptID attemptId =
+                                task.getCurrentExecutionAttempt().getAttemptId();
+                        if (taskRecords == null
+                                || taskReferences == null
+                                || epoch == null
+                                || attemptId == null
+                                || !cacheEpochs.add(epoch)
+                                || taskRecords > Long.MAX_VALUE - records
+                                || taskReferences > Long.MAX_VALUE - references
+                                || accessRoster.putIfAbsent(
+                                                task.getParallelSubtaskIndex(),
+                                                epoch + "/" + attemptId)
+                                        != null) {
+                            accessRoster = null;
+                        } else {
+                            records += taskRecords;
+                            references += taskReferences;
+                            if (uniformCapacityAvailable) {
+                                Long capacity = taskCacheCapacity(attempt.metrics);
+                                uniformCapacityAvailable =
+                                        capacity != null
+                                                && (uniformCapacity == null
+                                                        || uniformCapacity.equals(capacity));
+                                uniformCapacity = capacity;
+                            }
+                        }
+                    }
                 }
             }
             if (histograms.isEmpty()) {
@@ -593,13 +635,65 @@ public class A4SAggregatingVertexMetricsHandler
             if (totalFrequency == merged.getCompleteMisses()) {
                 return new A4SAggregatedMetricsResponseBody(Status.NO_FINITE_BUCKETS, null);
             }
-            MissRateCurve curve = MissRateCurve.fromStackDistanceHistogram(merged);
-            return includeParallelism
-                    ? new A4SAggregatedMetricsResponseBody(Status.AVAILABLE, curve, parallelism)
-                    : new A4SAggregatedMetricsResponseBody(Status.AVAILABLE, curve);
+            CacheAccessSample accessSample =
+                    accessRoster == null
+                            ? null
+                            : new CacheAccessSample(
+                                    String.join(",", accessRoster.values()),
+                                    references,
+                                    records,
+                                    uniformCapacityAvailable ? uniformCapacity : null);
+            return new A4SAggregatedMetricsResponseBody(
+                    Status.AVAILABLE,
+                    MissRateCurve.fromStackDistanceHistogram(merged),
+                    includeParallelism ? parallelism : null,
+                    accessSample);
         } catch (IllegalArgumentException | ArithmeticException e) {
             return invalidHistogram(jobId, vertexID, e);
         }
+    }
+
+    @Nullable
+    private static Long nonnegativeCounter(@Nullable String value) {
+        if (value == null) {
+            return null;
+        }
+        try {
+            long count = Long.parseLong(value);
+            return count >= 0 ? count : null;
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    @Nullable
+    private static Long taskCacheCapacity(Map<String, String> metrics) {
+        boolean hasScopedCapacity =
+                metrics.keySet().stream()
+                        .anyMatch(
+                                name ->
+                                        name.equals(MetricNames.A4S_SLOT_BLOCK_CACHE)
+                                                || name.endsWith(
+                                                        "." + MetricNames.A4S_SLOT_BLOCK_CACHE));
+        if (hasScopedCapacity) {
+            return aggregateScopedBytes(
+                    Collections.singletonList(metrics), MetricNames.A4S_SLOT_BLOCK_CACHE);
+        }
+        Long capacity = null;
+        for (Map.Entry<String, String> entry : metrics.entrySet()) {
+            String name = entry.getKey();
+            if (name.equals("rocksdb_block-cache-capacity")
+                    || name.endsWith(".rocksdb_block-cache-capacity")
+                    || name.equals("rocksdb.block-cache-capacity")
+                    || name.endsWith(".rocksdb.block-cache-capacity")) {
+                Long value = nonnegativeCounter(entry.getValue());
+                if (value == null || value == 0 || (capacity != null && !capacity.equals(value))) {
+                    return null;
+                }
+                capacity = value;
+            }
+        }
+        return capacity;
     }
 
     private A4SAggregatedMetricsResponseBody invalidHistogram(

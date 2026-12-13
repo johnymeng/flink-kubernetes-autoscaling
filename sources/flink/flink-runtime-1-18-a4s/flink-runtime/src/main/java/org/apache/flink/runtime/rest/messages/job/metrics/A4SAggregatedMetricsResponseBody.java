@@ -18,6 +18,7 @@
 
 package org.apache.flink.runtime.rest.messages.job.metrics;
 
+import org.apache.flink.a4s.core.CacheAccessSample;
 import org.apache.flink.a4s.core.MissRateCurve;
 import org.apache.flink.a4s.core.MissRateCurveObservation;
 import org.apache.flink.runtime.rest.messages.ResponseBody;
@@ -183,6 +184,50 @@ public class A4SAggregatedMetricsResponseBody extends MissRateCurveObservation
                 null);
     }
 
+    public A4SAggregatedMetricsResponseBody(
+            @Nullable Status status,
+            @Nullable MissRateCurve scaledMrc,
+            @Nullable Integer observedParallelism,
+            @Nullable CacheAccessSample cacheAccessSample) {
+        this(
+                status,
+                scaledMrc,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                observedParallelism,
+                cacheAccessSample);
+    }
+
+    public A4SAggregatedMetricsResponseBody(
+            @Nullable Status status,
+            @Nullable MissRateCurve scaledMrc,
+            @Nullable Long observedSourceBacklogRecords,
+            @Nullable Long observedBlockCacheCapacityBytes,
+            @Nullable Long observedBlockCacheUsageBytes,
+            @Nullable CacheCounters observedBlockCacheCounters,
+            @Nullable Long observedStateSizeBytes,
+            @Nullable TaskTimeTotals observedTaskTimes,
+            @Nullable StateAccessTiming observedStateAccessTiming,
+            @Nullable Integer observedParallelism) {
+        this(
+                status,
+                scaledMrc,
+                observedSourceBacklogRecords,
+                observedBlockCacheCapacityBytes,
+                observedBlockCacheUsageBytes,
+                observedBlockCacheCounters,
+                observedStateSizeBytes,
+                observedTaskTimes,
+                observedStateAccessTiming,
+                observedParallelism,
+                null);
+    }
+
     @JsonCreator
     public A4SAggregatedMetricsResponseBody(
             @JsonProperty(FIELD_NAME_STATUS) @Nullable Status status,
@@ -196,8 +241,10 @@ public class A4SAggregatedMetricsResponseBody extends MissRateCurveObservation
             @JsonProperty(FIELD_NAME_TASK_TIMES) @Nullable TaskTimeTotals observedTaskTimes,
             @JsonProperty(FIELD_NAME_STATE_ACCESS_TIMING) @Nullable
                     StateAccessTiming observedStateAccessTiming,
-            @JsonProperty(FIELD_NAME_OBSERVED_PARALLELISM) @Nullable Integer observedParallelism) {
-        super(status, scaledMrc, observedParallelism);
+            @JsonProperty(FIELD_NAME_OBSERVED_PARALLELISM) @Nullable Integer observedParallelism,
+            @JsonProperty(FIELD_NAME_CACHE_ACCESSES) @Nullable
+                    CacheAccessSample cacheAccessSample) {
+        super(status, scaledMrc, observedParallelism, cacheAccessSample);
         this.observedSourceBacklogRecords = observedSourceBacklogRecords;
         this.observedBlockCacheCapacityBytes = observedBlockCacheCapacityBytes;
         this.observedBlockCacheUsageBytes = observedBlockCacheUsageBytes;

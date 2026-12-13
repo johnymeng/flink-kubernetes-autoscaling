@@ -109,6 +109,12 @@ public class LRUCache extends Cache {
     return getStackDistanceHistogram(this.nativeHandle_);
   }
 
+  /** @return all QuickMRC lookups since cache creation, including unsampled hits */
+  public long getQuickMRCReferenceCount() {
+    assert (isOwningHandle());
+    return getQuickMRCReferenceCount(this.nativeHandle_);
+  }
+
   /**
    * Resets collected quickMRC histogram statistics.
    */
@@ -187,6 +193,7 @@ public class LRUCache extends Cache {
       final int quickMrcMaxBucketSize, final int quickMrcGhostCacheMultiplier,
       final double quickMrcSamplingRate, final int quickMrcHistogramBinSize);
   private native static long[] getStackDistanceHistogram(final long handle);
+  private native static long getQuickMRCReferenceCount(final long handle);
   private native static void resetQuickMRCStats(final long handle);
   private native static void enableShardsMrc(final long handle,
       final double samplingRate, final long hashSeed, final long binBytes,

@@ -224,6 +224,26 @@ TEST_F(LRUCacheTest, QuickMRCHistogramTracksHitsAndGhostHits) {
   ASSERT_TRUE(QuickMRCHistogram().empty());
 }
 
+TEST(LRUCacheQuickMRCTest, CountsUnsampledHitsAndMissesAcrossResets) {
+  LRUCacheOptions options;
+  options.capacity = 1 << 20;
+  options.num_shard_bits = 2;
+  options.quick_mrc_enabled = true;
+  options.quick_mrc_sampling_rate = 0.01;
+  const auto cache = NewLRUCache(options);
+  ASSERT_OK(cache->Insert("a", nullptr, 1, nullptr));
+  for (int i = 0; i < 10; ++i) {
+    auto* handle = cache->Lookup("a");
+    ASSERT_NE(nullptr, handle);
+    cache->Release(handle);
+  }
+  ASSERT_EQ(nullptr, cache->Lookup("b"));
+  ASSERT_EQ(11U, cache->GetQuickMRCReferenceCount());
+  cache->ResetQuickMRCStats();
+  ASSERT_EQ(nullptr, cache->Lookup("c"));
+  ASSERT_EQ(12U, cache->GetQuickMRCReferenceCount());
+}
+
 TEST(LRUCacheQuickMRCTest, AppendsCompleteMissBucket) {
   LRUCacheOptions options;
   options.capacity = 3;

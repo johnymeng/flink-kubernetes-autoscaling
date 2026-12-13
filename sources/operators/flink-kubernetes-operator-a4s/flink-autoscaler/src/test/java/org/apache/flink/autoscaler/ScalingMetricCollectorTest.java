@@ -17,6 +17,7 @@
 
 package org.apache.flink.autoscaler;
 
+import org.apache.flink.a4s.core.CacheAccessSample;
 import org.apache.flink.a4s.core.MissRateCurve;
 import org.apache.flink.api.common.JobID;
 import org.apache.flink.api.common.JobStatus;
@@ -29,6 +30,7 @@ import org.apache.flink.autoscaler.state.InMemoryAutoScalerStateStore;
 import org.apache.flink.autoscaler.topology.IOMetrics;
 import org.apache.flink.autoscaler.topology.JobTopology;
 import org.apache.flink.autoscaler.topology.VertexInfo;
+import org.apache.flink.autoscaler.utils.a4s.A4SAggregatedMetricsResponseBody;
 import org.apache.flink.client.program.rest.RestClusterClient;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.runtime.highavailability.nonha.standalone.StandaloneClientHAServices;
@@ -87,10 +89,10 @@ public class ScalingMetricCollectorTest {
                     int requests;
 
                     @Override
-                    protected Map<JobVertexID, MissRateCurve> queryAllMissRateCurves(
+                    protected Map<JobVertexID, A4SAggregatedMetricsResponseBody> queryAllA4sMetrics(
                             JobAutoScalerContext<JobID> ctx,
-                            Collection<JobVertexID> vertices,
-                            JobTopology observed) {
+                            JobTopology observed,
+                            Collection<JobVertexID> vertices) {
                         requests++;
                         return Map.of();
                     }
@@ -107,6 +109,10 @@ public class ScalingMetricCollectorTest {
         configuration.set(AutoScalerOptions.A4S_ENABLED, true);
         collector.updateMetrics(context, store);
         assertEquals(1, collector.requests);
+
+        configuration.set(AutoScalerOptions.A4S_ENGINE, AutoScalerOptions.A4sEngine.CORE_EMBEDDED);
+        collector.updateMetrics(context, store);
+        assertEquals(2, collector.requests);
     }
 
     @Test
@@ -114,6 +120,7 @@ public class ScalingMetricCollectorTest {
         var id = new JobVertexID();
         var topology = new JobTopology(new VertexInfo(id, Map.of(), 1, 4));
         var curve = new MissRateCurve(List.of(new MissRateCurve.Point(4096, 0.5)));
+        var sample = new CacheAccessSample("attempt-0", 400, 100, 4096L);
         var load = Map.of(id, Map.of(ScalingMetric.LOAD, 0.75));
         Instant first = Instant.ofEpochSecond(1000);
         var legacy = new TreeMap<Instant, CollectedMetrics>();
@@ -127,21 +134,25 @@ public class ScalingMetricCollectorTest {
         var collector =
                 new TestingMetricsCollector<JobID, JobAutoScalerContext<JobID>>(topology) {
                     @Override
-                    protected Map<JobVertexID, MissRateCurve> queryAllMissRateCurves(
+                    protected Map<JobVertexID, A4SAggregatedMetricsResponseBody> queryAllA4sMetrics(
                             JobAutoScalerContext<JobID> ctx,
-                            Collection<JobVertexID> vertices,
-                            JobTopology observed) {
-                        return Map.of(id, curve);
+                            JobTopology observed,
+                            Collection<JobVertexID> vertices) {
+                        return Map.of(
+                                id, new A4SAggregatedMetricsResponseBody(null, curve, 1, sample));
                     }
                 };
         Instant second = first.plusSeconds(1);
         collector.setClock(Clock.fixed(second, ZoneOffset.UTC));
         var history = collector.updateMetrics(context, store).getMetricHistory();
         assertEquals(Map.of(id, curve), history.get(second).getMissRateCurves());
+        assertEquals(Map.of(id, sample), history.get(second).getCacheAccessSamples());
         var persisted = store.getCollectedMetrics(context);
         assertEquals(load, persisted.get(first).getVertexMetrics());
         assertNull(persisted.get(first).getMissRateCurves());
         assertNull(persisted.get(second).getMissRateCurves());
+        assertEquals(Map.of(), persisted.get(first).getCacheAccessSamples());
+        assertEquals(Map.of(id, sample), persisted.get(second).getCacheAccessSamples());
 
         var restarted = new TestingMetricsCollector<JobID, JobAutoScalerContext<JobID>>(topology);
         Instant third = second.plusSeconds(1);
@@ -150,6 +161,7 @@ public class ScalingMetricCollectorTest {
         assertEquals(List.of(first, second, third), List.copyOf(next.keySet()));
         assertEquals(load, next.get(first).getVertexMetrics());
         assertEquals(Map.of(), next.get(third).getMissRateCurves());
+        assertEquals(Map.of(), next.get(third).getCacheAccessSamples());
         assertEquals(Map.of(id, curve), history.get(second).getMissRateCurves());
     }
 
@@ -319,7 +331,15 @@ public class ScalingMetricCollectorTest {
     @Test
     public void testJobTopologyParsingFromJobDetailsWithSlotSharingGroup() throws Exception {
         String s =
-                "{\"jid\":\"a1b1b53c7c71e7199aa8c43bc703fe7f\",\"name\":\"basic-example\",\"isStoppable\":false,\"state\":\"RUNNING\",\"start-time\":1697114719143,\"end-time\":-1,\"duration\":60731,\"maxParallelism\":-1,\"now\":1697114779874,\"timestamps\":{\"CANCELLING\":0,\"INITIALIZING\":1697114719143,\"RUNNING\":1697114719743,\"CANCELED\":0,\"FINISHED\":0,\"FAILED\":0,\"RESTARTING\":0,\"FAILING\":0,\"CREATED\":1697114719343,\"SUSPENDED\":0,\"RECONCILING\":0},\"vertices\":[{\"id\":\"bc764cd8ddf7a0cff126f51c16239658\",\"slotSharingGroupId\":\"a9c52ec4c7200ab4bd141cbae8022105\",\"name\":\"Source: Events Generator Source\",\"maxParallelism\":128,\"parallelism\":2,\"status\":\"RUNNING\",\"start-time\":1697114724603,\"end-time\":-1,\"duration\":55271,\"tasks\":{\"FAILED\":0,\"CANCELED\":0,\"SCHEDULED\":0,\"FINISHED\":0,\"CREATED\":0,\"DEPLOYING\":0,\"CANCELING\":0,\"RECONCILING\":0,\"INITIALIZING\":0,\"RUNNING\":2},\"metrics\":{\"read-bytes\":0,\"read-bytes-complete\":true,\"write-bytes\":1985978,\"write-bytes-complete\":true,\"read-records\":0,\"read-records-complete\":true,\"write-records\":92037,\"write-records-complete\":true,\"accumulated-backpressured-time\":0,\"accumulated-idle-time\":78319,\"accumulated-busy-time\":13347.0}},{\"id\":\"20ba6b65f97481d5570070de90e4e791\",\"slotSharingGroupId\":\"a9c52ec4c7200ab4bd141cbae8022105\",\"name\":\"Flat Map -> Sink: Print to Std. Out\",\"maxParallelism\":128,\"parallelism\":2,\"status\":\"RUNNING\",\"start-time\":1697114724639,\"end-time\":-1,\"duration\":55235,\"tasks\":{\"FAILED\":0,\"CANCELED\":0,\"SCHEDULED\":0,\"FINISHED\":0,\"CREATED\":0,\"DEPLOYING\":0,\"CANCELING\":0,\"RECONCILING\":0,\"INITIALIZING\":0,\"RUNNING\":2},\"metrics\":{\"read-bytes\":2019044,\"read-bytes-complete\":true,\"write-bytes\":0,\"write-bytes-complete\":true,\"read-records\":91881,\"read-records-complete\":true,\"write-records\":0,\"write-records-complete\":true,\"accumulated-backpressured-time\":0,\"accumulated-idle-time\":91352,\"accumulated-busy-time\":273.0}}],\"status-counts\":{\"FAILED\":0,\"CANCELED\":0,\"SCHEDULED\":0,\"FINISHED\":0,\"CREATED\":0,\"DEPLOYING\":0,\"CANCELING\":0,\"RECONCILING\":0,\"INITIALIZING\":0,\"RUNNING\":2},\"plan\":{\"jid\":\"a1b1b53c7c71e7199aa8c43bc703fe7f\",\"name\":\"basic-example\",\"type\":\"STREAMING\",\"nodes\":[{\"id\":\"20ba6b65f97481d5570070de90e4e791\",\"parallelism\":2,\"operator\":\"\",\"operator_strategy\":\"\",\"description\":\"Flat Map<br/>+- Sink: Print to Std. Out<br/>\",\"operator_metadata\":[{},{}],\"inputs\":[{\"num\":0,\"id\":\"bc764cd8ddf7a0cff126f51c16239658\",\"ship_strategy\":\"HASH\",\"exchange\":\"pipelined_bounded\"}],\"optimizer_properties\":{}},{\"id\":\"bc764cd8ddf7a0cff126f51c16239658\",\"parallelism\":2,\"operator\":\"\",\"operator_strategy\":\"\",\"description\":\"Source: Events Generator Source<br/>\",\"operator_metadata\":[{}],\"optimizer_properties\":{}}]}}\n";
+                "{\"jid\":\"a1b1b53c7c71e7199aa8c43bc703fe7f\",\"name\":\"basic-example\",\"isStoppable\":false,\"state\":\"RUNNING\",\"start-time\":1697114719143,\"end-time\":-1,\"duration\":60731,\"maxParallelism\":-1,\"now\":1697114779874,\"timestamps\":{\"CANCELLING\":0,\"INITIALIZING\":1697114719143,\"RUNNING\":1697114719743,\"CANCELED\":0,\"FINISHED\":0,\"FAILED\":0,\"RESTARTING\":0,\"FAILING\":0,\"CREATED\":1697114719343,\"SUSPENDED\":0,\"RECONCILING\":0},\"vertices\":[{\"id\":\"bc764cd8ddf7a0cff126f51c16239658\",\"slotSharingGroupId\":\"a9c52ec4c7200ab4bd141cbae8022105\",\"name\":\"Source:"
+                        + " Events Generator"
+                        + " Source\",\"maxParallelism\":128,\"parallelism\":2,\"status\":\"RUNNING\",\"start-time\":1697114724603,\"end-time\":-1,\"duration\":55271,\"tasks\":{\"FAILED\":0,\"CANCELED\":0,\"SCHEDULED\":0,\"FINISHED\":0,\"CREATED\":0,\"DEPLOYING\":0,\"CANCELING\":0,\"RECONCILING\":0,\"INITIALIZING\":0,\"RUNNING\":2},\"metrics\":{\"read-bytes\":0,\"read-bytes-complete\":true,\"write-bytes\":1985978,\"write-bytes-complete\":true,\"read-records\":0,\"read-records-complete\":true,\"write-records\":92037,\"write-records-complete\":true,\"accumulated-backpressured-time\":0,\"accumulated-idle-time\":78319,\"accumulated-busy-time\":13347.0}},{\"id\":\"20ba6b65f97481d5570070de90e4e791\",\"slotSharingGroupId\":\"a9c52ec4c7200ab4bd141cbae8022105\",\"name\":\"Flat"
+                        + " Map -> Sink: Print to Std."
+                        + " Out\",\"maxParallelism\":128,\"parallelism\":2,\"status\":\"RUNNING\",\"start-time\":1697114724639,\"end-time\":-1,\"duration\":55235,\"tasks\":{\"FAILED\":0,\"CANCELED\":0,\"SCHEDULED\":0,\"FINISHED\":0,\"CREATED\":0,\"DEPLOYING\":0,\"CANCELING\":0,\"RECONCILING\":0,\"INITIALIZING\":0,\"RUNNING\":2},\"metrics\":{\"read-bytes\":2019044,\"read-bytes-complete\":true,\"write-bytes\":0,\"write-bytes-complete\":true,\"read-records\":91881,\"read-records-complete\":true,\"write-records\":0,\"write-records-complete\":true,\"accumulated-backpressured-time\":0,\"accumulated-idle-time\":91352,\"accumulated-busy-time\":273.0}}],\"status-counts\":{\"FAILED\":0,\"CANCELED\":0,\"SCHEDULED\":0,\"FINISHED\":0,\"CREATED\":0,\"DEPLOYING\":0,\"CANCELING\":0,\"RECONCILING\":0,\"INITIALIZING\":0,\"RUNNING\":2},\"plan\":{\"jid\":\"a1b1b53c7c71e7199aa8c43bc703fe7f\",\"name\":\"basic-example\",\"type\":\"STREAMING\",\"nodes\":[{\"id\":\"20ba6b65f97481d5570070de90e4e791\",\"parallelism\":2,\"operator\":\"\",\"operator_strategy\":\"\",\"description\":\"Flat"
+                        + " Map<br/>+- Sink: Print to Std."
+                        + " Out<br/>\",\"operator_metadata\":[{},{}],\"inputs\":[{\"num\":0,\"id\":\"bc764cd8ddf7a0cff126f51c16239658\",\"ship_strategy\":\"HASH\",\"exchange\":\"pipelined_bounded\"}],\"optimizer_properties\":{}},{\"id\":\"bc764cd8ddf7a0cff126f51c16239658\",\"parallelism\":2,\"operator\":\"\",\"operator_strategy\":\"\",\"description\":\"Source:"
+                        + " Events Generator"
+                        + " Source<br/>\",\"operator_metadata\":[{}],\"optimizer_properties\":{}}]}}\n";
         JobDetailsInfo jobDetailsInfo = new ObjectMapper().readValue(s, JobDetailsInfo.class);
 
         var metricsCollector = new RestApiMetricsCollector();
