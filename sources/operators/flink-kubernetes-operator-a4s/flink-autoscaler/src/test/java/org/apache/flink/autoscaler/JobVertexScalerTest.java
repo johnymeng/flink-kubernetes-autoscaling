@@ -33,6 +33,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -821,6 +822,29 @@ public class JobVertexScalerTest {
                         restartTime,
                         delayedScaleDown));
         assertTrue(evaluated.containsKey(ScalingMetric.EXPECTED_PROCESSING_RATE));
+    }
+
+    @ParameterizedTest
+    @ValueSource(doubles = {Double.NaN, 90.0})
+    void unavailableExpectedIncreaseDoesNotBlockScaleUp(double expectation) {
+        conf.set(AutoScalerOptions.VERTEX_MAX_PARALLELISM, 200);
+        conf.set(AutoScalerOptions.SCALING_EFFECTIVENESS_DETECTION_ENABLED, true);
+        conf.set(AutoScalerOptions.TARGET_UTILIZATION, 1.0);
+        var last = evaluated(10, 180, 90);
+        last.put(ScalingMetric.EXPECTED_PROCESSING_RATE, EvaluatedScalingMetric.of(expectation));
+        var history = new TreeMap<Instant, ScalingSummary>();
+        history.put(Instant.now(), new ScalingSummary(10, 20, last));
+
+        assertEquals(
+                ParallelismChange.build(40),
+                vertexScaler.computeScaleTargetParallelism(
+                        context,
+                        new JobVertexID(),
+                        NOT_ADJUST_INPUTS,
+                        evaluated(20, 180, 90),
+                        history,
+                        restartTime,
+                        new DelayedScaleDown()));
     }
 
     @ParameterizedTest

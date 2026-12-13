@@ -336,7 +336,10 @@ class RestApiMetricsCollectorTest {
                             var filter =
                                     (MetricsFilterParameter)
                                             parameters.getQueryParameters().iterator().next();
-                            assertThat(filter.getValue()).contains("observedParallelism");
+                            assertThat(filter.getValue())
+                                    .contains("observedParallelism", "cacheAccessSample")
+                                    .doesNotContain(
+                                            "observedSourceBacklogRecords", "observedTaskTimes");
                             return (CompletableFuture<P>)
                                     CompletableFuture.completedFuture(responseBody.get());
                         }
@@ -368,11 +371,22 @@ class RestApiMetricsCollectorTest {
 
         var vertex = new JobVertexID();
         var topology = new JobTopology(new VertexInfo(vertex, Map.of(), 2, 4));
-        assertThat(collector.queryAllMissRateCurves(context, List.of(vertex), topology)).isEmpty();
+        assertThat(
+                        ScalingMetricCollector.qualifiedCurves(
+                                topology,
+                                collector.queryAllA4sMetrics(context, topology, List.of(vertex))))
+                .isEmpty();
         responseBody.set(new A4SAggregatedMetricsResponseBody(null, mrc, 1));
-        assertThat(collector.queryAllMissRateCurves(context, List.of(vertex), topology)).isEmpty();
+        assertThat(
+                        ScalingMetricCollector.qualifiedCurves(
+                                topology,
+                                collector.queryAllA4sMetrics(context, topology, List.of(vertex))))
+                .isEmpty();
         responseBody.set(new A4SAggregatedMetricsResponseBody(null, mrc, 2));
-        assertThat(collector.queryAllMissRateCurves(context, List.of(vertex), topology))
+        assertThat(
+                        ScalingMetricCollector.qualifiedCurves(
+                                topology,
+                                collector.queryAllA4sMetrics(context, topology, List.of(vertex))))
                 .containsOnlyKeys(vertex);
     }
 
@@ -422,6 +436,7 @@ class RestApiMetricsCollectorTest {
                                                 isSource,
                                                 url.contains("observedSourceBacklogRecords"));
                                         assertTrue(url.contains("observedTaskTimes"));
+                                        assertThat(url).doesNotContain("cacheAccessSample");
                                         return CompletableFuture.completedFuture(
                                                 headers.getResponseClass()
                                                         .cast(
