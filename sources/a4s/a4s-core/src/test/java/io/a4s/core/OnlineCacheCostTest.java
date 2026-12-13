@@ -127,7 +127,7 @@ class OnlineCacheCostTest {
         assertFalse(engine.isApplicable(learned, plan, NOW + 11_001));
 
         var brief = withCapacityWindows(learned, allocation, capacity, 36_700, 36_700, 1);
-        assertEquals(ScalingPlan.Action.INFEASIBLE_CONFIGURATION, engine.evaluate(brief).action);
+        assertEquals(ScalingPlan.Action.INSUFFICIENT_METRICS, engine.evaluate(brief).action);
         assertFalse(engine.isApplicable(brief, plan, NOW));
 
         var sustained = withCapacityWindows(learned, allocation, capacity, 36_700, 37_100, 2);
@@ -136,8 +136,13 @@ class OnlineCacheCostTest {
         assertEquals("ONLINE_CACHE_MEMORY_TRIAL", sustainedPlan.operators.get("test").limitingResource);
         assertTrue(engine.isApplicable(sustained, sustainedPlan, NOW));
 
+        var newerShortfall = withCapacityWindows(learned, allocation, capacity,
+                36_700, 41_000, 3, new ThroughputCalibration.CapacityWindow(NOW - 40_000, NOW - 20_000, 36_900));
+        assertEquals("ONLINE_CACHE_MEMORY_TRIAL",
+                engine.evaluate(newerShortfall).operators.get("test").limitingResource);
+
         var nearTarget = withCapacityWindows(learned, allocation, capacity, 36_700, 41_000, 2);
-        assertEquals(ScalingPlan.Action.INFEASIBLE_CONFIGURATION, engine.evaluate(nearTarget).action);
+        assertEquals(ScalingPlan.Action.INSUFFICIENT_METRICS, engine.evaluate(nearTarget).action);
 
         var wrongExecution = new CacheTimingWindow("job", "old", allocation, before, after);
         assertEquals(ScalingPlan.Action.INFEASIBLE_CONFIGURATION,
@@ -147,10 +152,16 @@ class OnlineCacheCostTest {
     private static EvaluationRequest withCapacityWindows(EvaluationRequest request,
             OperatorConfiguration allocation, ThroughputCalibration.CapacityEvidence evidence,
             long rate, long maximumRate, int windows) {
+        return withCapacityWindows(request, allocation, evidence, rate, maximumRate, windows, null);
+    }
+
+    private static EvaluationRequest withCapacityWindows(EvaluationRequest request,
+            OperatorConfiguration allocation, ThroughputCalibration.CapacityEvidence evidence,
+            long rate, long maximumRate, int windows, ThroughputCalibration.CapacityWindow previous) {
         long duration = windows * 20_000L;
         var timing = new ThroughputCalibration.ObservedTiming(rate, NOW,
                 duration * 1_000_000L, duration * 1_000_000L, 0);
-        var regime = new ThroughputCalibration.ReferenceRegime(NOW - 20_000, rate, windows, 15_000);
+        var regime = new ThroughputCalibration.ReferenceRegime(NOW - 20_000, rate, windows, 15_000, previous);
         var calibration = new ThroughputCalibration("job", "generation", allocation, NOW - duration, NOW,
                 duration * rate / 1000, true, .75, new ThroughputCalibration.ObservedRateRange(rate, maximumRate),
                 ThroughputCalibration.Kind.CAPACITY, evidence, timing, regime);

@@ -120,6 +120,10 @@ public final class A4sPolicy implements ScalingPolicy {
             }
             var first = frontier.atOrAbove(operator.startingParallelism);
             if (first == null) {
+                if (awaitingCapacityConfirmation(request, operator)) {
+                    return hold(request, Action.INSUFFICIENT_METRICS,
+                            "Awaiting a second consecutive below-target capacity window for " + operator.operatorId, 0);
+                }
                 return hold(
                         request,
                         Action.INFEASIBLE_CONFIGURATION,
@@ -676,8 +680,30 @@ public final class A4sPolicy implements ScalingPolicy {
         var regime = calibration.referenceRegime;
         var range = calibration.localRateRange;
         double highestRate = range == null ? calibration.observedRecordsPerSecond() : range.maximumRecordsPerSecond;
-        return highestRate < SEVERE_CAPACITY_SHORTFALL_RATIO * targetRate
-                || (highestRate < targetRate && regime != null && regime.windowCount >= 2);
+        double latestRate = regime == null ? highestRate : regime.latestRecordsPerSecond;
+        if (latestRate < SEVERE_CAPACITY_SHORTFALL_RATIO * targetRate) {
+            return true;
+        }
+        if (latestRate >= targetRate || regime == null || regime.windowCount < 2) {
+            return false;
+        }
+        // Older recordings lack per-window ordering. Their aggregate maximum can
+        // still establish that the last two windows were both below target.
+        return (regime.previousWindow == null ? highestRate : regime.previousWindow.recordsPerSecond)
+                < targetRate;
+    }
+
+    private static boolean awaitingCapacityConfirmation(EvaluationRequest request, OperatorMetrics operator) {
+        if (!operator.cacheSensitive || !request.constraints.allowUnmeasuredScaleUp
+                || request.policy.mode != Mode.CACHE || !observedPlacement(operator)
+                || request.throughputCalibrations == null) {
+            return false;
+        }
+        var calibration = request.throughputCalibrations.get(operator.operatorId);
+        return calibration != null && calibration.supportsCapacityProjection()
+                && calibration.referenceRegime != null
+                && calibration.referenceRegime.latestRecordsPerSecond < operator.targetRecordsPerSecond
+                && !hasCapacityShortfall(calibration, operator.targetRecordsPerSecond);
     }
 
     private static List<OperatorDecision> boundedTrial(EvaluationRequest request) {

@@ -521,6 +521,21 @@ class DecisionServerTest {
     }
 
     @Test
+    void transportsOrderedCapacityWindowsAndReadsLegacyRegimes() throws Exception {
+        var previous = new ThroughputCalibration.CapacityWindow(20_000, 40_000, 37_000);
+        var ordered = new ThroughputCalibration.ReferenceRegime(40_000, 37_000, 3, 15_000, previous);
+        var decoded = Wire.decode(Wire.encode(ordered), ThroughputCalibration.ReferenceRegime.class);
+        assertEquals(20_000L, decoded.previousWindow.startMillis);
+        assertEquals(40_000L, decoded.previousWindow.endMillis);
+        assertEquals(37_000.0, decoded.previousWindow.recordsPerSecond);
+
+        var legacy = new ThroughputCalibration.ReferenceRegime(40_000, 37_000, 3, 15_000);
+        byte[] recorded = Wire.encode(legacy);
+        assertFalse(new String(recorded, StandardCharsets.UTF_8).contains("previousWindow"));
+        assertNull(Wire.decode(recorded, ThroughputCalibration.ReferenceRegime.class).previousWindow);
+    }
+
+    @Test
     void transportsObservedCacheCapacityWithoutChangingThePlan() throws Exception {
         var original = Wire.decode(EXAMPLE, EvaluationRequest.class);
         var unknown =

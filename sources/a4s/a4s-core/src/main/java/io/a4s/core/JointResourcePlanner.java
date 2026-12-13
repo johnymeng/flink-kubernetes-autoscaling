@@ -30,6 +30,8 @@ import java.util.List;
 import java.util.Objects;
 import java.util.function.Predicate;
 import java.util.stream.IntStream;
+import java.util.stream.LongStream;
+import java.util.stream.Stream;
 
 /** Pairs scale-up with a bounded buffer increase when projected worker flush demand needs it. */
 final class JointResourcePlanner {
@@ -66,8 +68,7 @@ final class JointResourcePlanner {
             var fallback = backlogTrial == null ? null : backlogTrial.get(index).target;
             double referenceRate = Math.min(calibration.observedRecordsPerSecond(),
                     calibration.referenceRegime.latestRecordsPerSecond);
-            if (!Double.isFinite(referenceRate) || referenceRate <= 0
-                    || calibration.observedRecordsPerSecond() >= operator.targetRecordsPerSecond) {
+            if (!Double.isFinite(referenceRate) || referenceRate <= 0) {
                 continue;
             }
             boolean capacity = calibration.supportsCapacityProjection();
@@ -75,7 +76,8 @@ final class JointResourcePlanner {
             // The broad source-backlog flag remains part of the stricter capacity path.
             if (capacity && (!calibration.backlogged
                             || !A4sPolicy.hasCapacityShortfall(calibration, operator.targetRecordsPerSecond))
-                    || !capacity && (fallback == null || fallback.parallelism <= current.parallelism)) {
+                    || !capacity && (calibration.observedRecordsPerSecond() >= operator.targetRecordsPerSecond
+                            || fallback == null || fallback.parallelism <= current.parallelism)) {
                 continue;
             }
             double ratePerTask = referenceRate * demand.targetUtilization / current.parallelism;
@@ -88,10 +90,10 @@ final class JointResourcePlanner {
                     : operator.permittedParallelisms.stream().mapToInt(Integer::intValue)
                             .filter(parallelism -> parallelism >= lower && parallelism <= upper);
             final int operatorIndex = index;
-            var selected = candidates.mapToObj(parallelism -> candidate(
+            var selected = candidates.mapToObj(parallelism -> allocations(
                             request, operatorIndex, demand, parallelism, capacity ? ratePerTask : null, false,
                             balancedShare(parallelism, request.snapshot.workers.size())))
-                    .filter(Objects::nonNull)
+                    .flatMap(choices -> choices)
                     .filter(withinBudgets)
                     .findFirst().orElse(null);
             if (selected != null) {
@@ -109,8 +111,9 @@ final class JointResourcePlanner {
                     int workers = request.snapshot.workers.size();
                     for (int largestShare = balancedShare(parallelism, workers);
                             largestShare <= parallelism; largestShare++) {
-                        var probe = candidate(request, index, demand, parallelism, null, true, largestShare);
-                        if (probe != null && withinBudgets.test(probe)) {
+                        var probe = allocations(request, index, demand, parallelism, null, true, largestShare)
+                                .filter(withinBudgets).findFirst().orElse(null);
+                        if (probe != null) {
                             return probe;
                         }
                     }
@@ -150,7 +153,7 @@ final class JointResourcePlanner {
                         || demand.startMillis >= request.snapshot.lastReconfigurationMillis);
     }
 
-    private static List<OperatorDecision> candidate(
+    private static Stream<List<OperatorDecision>> allocations(
             EvaluationRequest request, int operatorIndex, JointWriteDemand demand,
             int parallelism, Double ratePerTask, boolean probe, int maxTasksPerWorker) {
         var operator = request.snapshot.operators.get(operatorIndex);
@@ -170,7 +173,7 @@ final class JointResourcePlanner {
         }
         double limit = cap / (double) original;
         if (cap < original || !Double.isFinite(multiplier) || (!probe && multiplier > limit)) {
-            return null;
+            return Stream.empty();
         }
         long required = Math.min(cap, Math.max(original, (long) Math.ceil(original * multiplier)));
         long managedForRate = original;
@@ -179,16 +182,11 @@ final class JointResourcePlanner {
             managedForRate = Math.max(original + Math.min(original, cap - original), roundedMiB(required, cap));
         }
         long managed = managedForRate;
+        Long readMemory = null;
         if (probe && multiplier * demand.targetUtilization > limit) {
-            var readMemory = ReadCachePlanner.boundedGrowthWithMeasuredBenefit(request, operator, demand);
+            readMemory = ReadCachePlanner.boundedGrowthWithMeasuredBenefit(request, operator, demand);
             if (readMemory == null) {
-                return null;
-            }
-            // The measured read benefit justifies the probe. Use the available write
-            // reservation up front. If the full reservation cannot fit this spread,
-            // retain the smaller measured cache trial as an option.
-            if (!fitsSpread(request, operatorIndex, parallelism, managed, maxTasksPerWorker)) {
-                managed = readMemory;
+                return Stream.empty();
             }
         } else {
             Long outstanding = demand.sustainedPendingCompactionBytes;
@@ -197,10 +195,22 @@ final class JointResourcePlanner {
                 managed = Math.max(managed, roundedMiB(required + Math.min(outstandingPerTask, cap - required), cap));
             }
         }
-        if ((probe && managed <= original)
-                || !fitsSpread(request, operatorIndex, parallelism, managed, maxTasksPerWorker)) {
-            return null;
+        Double projected = ratePerTask == null ? null : Math.min(ratePerTask * parallelism,
+                budget * (managedForRate / (double) original) / (demand.logicalBytesPerRecord * workerShare));
+        if (projected != null && projected < operator.targetRecordsPerSecond) {
+            return Stream.empty();
         }
+        // Try both reservations through the same placement and policy budget checks.
+        var sizes = readMemory == null || readMemory == managed
+                ? LongStream.of(managed) : LongStream.of(managed, readMemory);
+        return sizes.filter(bytes -> (!probe || bytes > original)
+                        && fitsSpread(request, operatorIndex, parallelism, bytes, maxTasksPerWorker))
+                .mapToObj(bytes -> decisionsForAllocation(request, operatorIndex, parallelism, bytes, projected, probe))
+                .filter(Objects::nonNull);
+    }
+
+    private static List<OperatorDecision> decisionsForAllocation(EvaluationRequest request, int operatorIndex,
+            int parallelism, long managed, Double projected, boolean probe) {
         var decisions = new ArrayList<OperatorDecision>();
         for (int index = 0; index < request.snapshot.operators.size(); index++) {
             var other = request.snapshot.operators.get(index);
@@ -213,12 +223,7 @@ final class JointResourcePlanner {
             if (cache > Long.MAX_VALUE / parallelism) {
                 return null;
             }
-            var target = new OperatorConfiguration(parallelism, cache, managed, current.cpuCoresPerTask);
-            Double projected = ratePerTask == null ? null : Math.min(ratePerTask * parallelism,
-                    budget * (managedForRate / (double) original) / (demand.logicalBytesPerRecord * workerShare));
-            if (projected != null && projected < operator.targetRecordsPerSecond) {
-                return null;
-            }
+            var target = new OperatorConfiguration(parallelism, cache, managed, other.current.cpuCoresPerTask);
             decisions.add(new OperatorDecision(target, target.totalCacheBytes(), null,
                     projected, null, probe ? PROBE : TRIAL));
         }

@@ -61,6 +61,7 @@ public final class Wire {
                     .addMixIn(PolicyConfiguration.class, PolicyConfigurationFields.class)
                     .addMixIn(EvaluationRequest.class, EvaluationRequestFields.class)
                     .addMixIn(ThroughputCalibration.class, ThroughputCalibrationFields.class)
+                    .addMixIn(ThroughputCalibration.ReferenceRegime.class, ReferenceRegimeFields.class)
                     .addMixIn(OperatorDecision.class, OperatorDecisionFields.class)
                     .addMixIn(AnalyticalCostProfile.class, AnalyticalCostProfileFields.class)
                     .addMixIn(AnalyticalCostProfile.WorkerDemand.class, WorkerDemandFields.class)
@@ -88,6 +89,11 @@ public final class Wire {
         public Double predictedRealizedRecordsPerSecond;
         @JsonInclude(JsonInclude.Include.NON_NULL)
         public Long forecastHorizonMillis;
+    }
+
+    private abstract static class ReferenceRegimeFields {
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        public ThroughputCalibration.CapacityWindow previousWindow;
     }
 
     private abstract static class ThroughputCalibrationFields {
