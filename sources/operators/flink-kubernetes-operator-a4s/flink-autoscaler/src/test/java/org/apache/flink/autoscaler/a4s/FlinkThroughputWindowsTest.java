@@ -40,13 +40,14 @@ import io.a4s.api.ScalingConstraints;
 import io.a4s.api.ThroughputCalibration.Kind;
 import io.a4s.core.A4sPolicy;
 import io.a4s.core.CalibratedLatencyModel;
+import org.junit.jupiter.api.Test;
+
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
-import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -59,7 +60,8 @@ class FlinkThroughputWindowsTest {
     private static final JobVertexID JOIN = new JobVertexID();
     private static final Duration WINDOW = Duration.ofSeconds(20);
     private static final long MEMORY = 192L << 20;
-    private static final CacheMemoryConversion ROCKSDB = new CacheMemoryConversion(new BigDecimal("2.5"), 3);
+    private static final CacheMemoryConversion ROCKSDB =
+            new CacheMemoryConversion(new BigDecimal("2.5"), 3);
     private FlinkThroughputWindows windows = new FlinkThroughputWindows();
 
     @Test
@@ -75,8 +77,9 @@ class FlinkThroughputWindowsTest {
         assertEquals(.75, reference.observationWeight);
         assertEquals(Kind.REALIZED_FLOW, reference.kind);
         assertTrue(reference.backlogged);
-        assertEquals(reference.records, attach(22_000, 0, MEMORY)
-                .throughputCalibrations.get(JOIN.toHexString()).records);
+        assertEquals(
+                reference.records,
+                attach(22_000, 0, MEMORY).throughputCalibrations.get(JOIN.toHexString()).records);
     }
 
     @Test
@@ -87,7 +90,9 @@ class FlinkThroughputWindowsTest {
         sample(22_000, 1, 1, 2, MEMORY, 20);
         assertTrue(attach(22_000, 1, MEMORY).throughputCalibrations.isEmpty());
         sample(42_000, 1, 200, 300, MEMORY, 20);
-        assertEquals(497, attach(42_000, 1, MEMORY).throughputCalibrations.get(JOIN.toHexString()).records);
+        assertEquals(
+                497,
+                attach(42_000, 1, MEMORY).throughputCalibrations.get(JOIN.toHexString()).records);
         sample(43_000, 1, 500, 600, MEMORY * 2, 20);
         assertTrue(attach(43_000, 1, MEMORY * 2).throughputCalibrations.isEmpty());
     }
@@ -134,7 +139,9 @@ class FlinkThroughputWindowsTest {
         assertEquals(Kind.REALIZED_FLOW, reference.kind);
         assertFalse(reference.backlogged);
         sample(61_000, 0, 200, 800, MEMORY, 20);
-        assertEquals(300, attach(61_000, 0, MEMORY).throughputCalibrations.get(JOIN.toHexString()).records);
+        assertEquals(
+                300,
+                attach(61_000, 0, MEMORY).throughputCalibrations.get(JOIN.toHexString()).records);
     }
 
     @Test
@@ -152,11 +159,25 @@ class FlinkThroughputWindowsTest {
         var onlySource = FlinkThroughputWindows.counters(source);
         windows.observe("job", 1_000, onlySource, profiles(MEMORY), Map.of(SOURCE, 20L), WINDOW);
         var later = Map.of(SOURCE, vertices(21_000, 0, 0, 0).get(SOURCE));
-        windows.observe("job", 21_000, FlinkThroughputWindows.counters(later),
-                profiles(MEMORY), Map.of(SOURCE, 20L), WINDOW);
-        var request = windows.attach(request(21_000, MEMORY), profiles(MEMORY),
-                Map.of(SOURCE, Map.of(0, FlinkThroughputWindows.attemptIdentity(task(1_000, 0, 0, 0)))),
-                WINDOW, .75);
+        windows.observe(
+                "job",
+                21_000,
+                FlinkThroughputWindows.counters(later),
+                profiles(MEMORY),
+                Map.of(SOURCE, 20L),
+                WINDOW);
+        var request =
+                windows.attach(
+                        request(21_000, MEMORY),
+                        profiles(MEMORY),
+                        Map.of(
+                                SOURCE,
+                                Map.of(
+                                        0,
+                                        FlinkThroughputWindows.attemptIdentity(
+                                                task(1_000, 0, 0, 0)))),
+                        WINDOW,
+                        .75);
         assertTrue(request.throughputCalibrations.isEmpty());
     }
 
@@ -166,7 +187,9 @@ class FlinkThroughputWindowsTest {
         sample(31_000, 0, 10, 20, MEMORY, 20);
         assertTrue(attach(31_000, 0, MEMORY).throughputCalibrations.isEmpty());
         sample(51_000, 0, 110, 120, MEMORY, 20);
-        assertEquals(200, attach(51_000, 0, MEMORY).throughputCalibrations.get(JOIN.toHexString()).records);
+        assertEquals(
+                200,
+                attach(51_000, 0, MEMORY).throughputCalibrations.get(JOIN.toHexString()).records);
     }
 
     @Test
@@ -207,9 +230,15 @@ class FlinkThroughputWindowsTest {
         assertEquals(previous.endMillis, calibration.referenceRegime.latestWindowStartMillis);
 
         // A cached packet cannot add another observation or extend its freshness.
-        windows.observe("job", 70_000, FlinkThroughputWindows.counters(
-                        measuredVertices(61_000, 1_150_000, 1_150_000, 2_300_000, 9_000, 58_800, 900, 300)),
-                profiles(MEMORY), backlog, WINDOW);
+        windows.observe(
+                "job",
+                70_000,
+                FlinkThroughputWindows.counters(
+                        measuredVertices(
+                                61_000, 1_150_000, 1_150_000, 2_300_000, 9_000, 58_800, 900, 300)),
+                profiles(MEMORY),
+                backlog,
+                WINDOW);
         assertTrue(attach(77_000, 0, MEMORY).throughputCalibrations.isEmpty());
         // A replacement attempt must build its own windows.
         sample(78_000, 1, 1, 1, MEMORY, 200);
@@ -219,11 +248,26 @@ class FlinkThroughputWindowsTest {
     @Test
     void olderRestPayloadsRemainFlowOnly() {
         for (int n = 0; n < 3; n++) {
-            var vertices = Map.of(
-                    SOURCE, new JobVertexDetailsInfo(SOURCE, "source", 1, 4, 1000,
-                            List.of(legacyTask(0, n * 400_000))),
-                    JOIN, new JobVertexDetailsInfo(JOIN, "join", 2, 4, 1000,
-                            List.of(legacyTask(0, n * 200_000), legacyTask(1, n * 200_000))));
+            var vertices =
+                    Map.of(
+                            SOURCE,
+                                    new JobVertexDetailsInfo(
+                                            SOURCE,
+                                            "source",
+                                            1,
+                                            4,
+                                            1000,
+                                            List.of(legacyTask(0, n * 400_000))),
+                            JOIN,
+                                    new JobVertexDetailsInfo(
+                                            JOIN,
+                                            "join",
+                                            2,
+                                            4,
+                                            1000,
+                                            List.of(
+                                                    legacyTask(0, n * 200_000),
+                                                    legacyTask(1, n * 200_000))));
             observeAt(1_000 + 20_000 * n, vertices);
         }
         var calibration = attach(41_000, 0, MEMORY).throughputCalibrations.get(JOIN.toHexString());
@@ -237,9 +281,18 @@ class FlinkThroughputWindowsTest {
         for (var state : ExecutionState.values()) {
             durations.put(state, 0L);
         }
-        return new SubtaskExecutionAttemptDetailsInfo(subtask, ExecutionState.RUNNING, 0,
-                "worker", 1, -1, 1000, new IOMetricsInfo(0, true, 0, true, read, true,
-                0, true, 0, 0, 1000.0), "tm", durations, List.of());
+        return new SubtaskExecutionAttemptDetailsInfo(
+                subtask,
+                ExecutionState.RUNNING,
+                0,
+                "worker",
+                1,
+                -1,
+                1000,
+                new IOMetricsInfo(0, true, 0, true, read, true, 0, true, 0, 0, 1000.0),
+                "tm",
+                durations,
+                List.of());
     }
 
     @Test
@@ -283,14 +336,46 @@ class FlinkThroughputWindowsTest {
         measured(21_000, 200_000, 200_000, 400_000, 3_000, 19_600, 300, 100, backlog);
         var original = request(21_000, MEMORY);
         var source = original.snapshot.operators.get(0);
-        var otherConsumer = new OperatorMetrics(new JobVertexID().toHexString(), "another consumer",
-                null, source.current, 1, 1, List.of(), 1, false, null, List.of(source.operatorId),
-                null, List.of(), null, null);
-        var snapshot = new ClusterSnapshot("job", "snapshot", "generation", 21_000, 0, 21_000, true,
-                List.of(source, original.snapshot.operators.get(1), otherConsumer), List.of(),
-                "rocksdb", null, false, original.snapshot.capabilities);
-        var request = new EvaluationRequest(1, snapshot, original.constraints, original.policy,
-                original.previousState, 21_000);
+        var otherConsumer =
+                new OperatorMetrics(
+                        new JobVertexID().toHexString(),
+                        "another consumer",
+                        null,
+                        source.current,
+                        1,
+                        1,
+                        List.of(),
+                        1,
+                        false,
+                        null,
+                        List.of(source.operatorId),
+                        null,
+                        List.of(),
+                        null,
+                        null);
+        var snapshot =
+                new ClusterSnapshot(
+                        "job",
+                        "snapshot",
+                        "generation",
+                        21_000,
+                        0,
+                        21_000,
+                        true,
+                        List.of(source, original.snapshot.operators.get(1), otherConsumer),
+                        List.of(),
+                        "rocksdb",
+                        null,
+                        false,
+                        original.snapshot.capabilities);
+        var request =
+                new EvaluationRequest(
+                        1,
+                        snapshot,
+                        original.constraints,
+                        original.policy,
+                        original.previousState,
+                        21_000);
         var reference = attach(request, 0, MEMORY).throughputCalibrations.get(JOIN.toHexString());
         assertEquals(Kind.REALIZED_FLOW, reference.kind);
         assertEquals(20_000.0, reference.observedRecordsPerSecond());
@@ -345,21 +430,34 @@ class FlinkThroughputWindowsTest {
     }
 
     private void observeAt(long received, Map<JobVertexID, JobVertexDetailsInfo> vertices) {
-        windows.observe("job", received, FlinkThroughputWindows.counters(vertices),
-                profiles(MEMORY), Map.of(SOURCE, 20L), WINDOW);
+        windows.observe(
+                "job",
+                received,
+                FlinkThroughputWindows.counters(vertices),
+                profiles(MEMORY),
+                Map.of(SOURCE, 20L),
+                WINDOW);
     }
 
     private static Map<JobVertexID, JobVertexDetailsInfo> skewed(
             long first, long second, long firstCount, long secondCount) {
-        return Map.of(SOURCE, vertices(first, 0, 0, 0).get(SOURCE),
-                JOIN, new JobVertexDetailsInfo(JOIN, "join", 2, 4, 1000,
+        return Map.of(
+                SOURCE,
+                vertices(first, 0, 0, 0).get(SOURCE),
+                JOIN,
+                new JobVertexDetailsInfo(
+                        JOIN,
+                        "join",
+                        2,
+                        4,
+                        1000,
                         List.of(task(first, 0, 0, firstCount), task(second, 1, 0, secondCount))));
     }
 
     @Test
     void risingAndFallingStepsUseTheNewestQualifiedCapacityWindow() {
-        for (long[] rates : List.of(new long[]{40_000, 40_000, 80_000},
-                new long[]{80_000, 80_000, 40_000})) {
+        for (long[] rates :
+                List.of(new long[] {40_000, 40_000, 80_000}, new long[] {80_000, 80_000, 40_000})) {
             windows = new FlinkThroughputWindows();
             var backlog = Map.of(SOURCE, 20L);
             measured(1_000, 0, 0, 0, 0, 0, 0, 0, backlog);
@@ -367,8 +465,16 @@ class FlinkThroughputWindowsTest {
             for (int i = 0; i < rates.length; i++) {
                 records += rates[i] * 20;
                 int n = i + 1;
-                measured(1_000 + 20_000 * n, records / 2, records / 2, records, 3_000 * n,
-                        19_600 * n, 300 * n, 100 * n, backlog);
+                measured(
+                        1_000 + 20_000 * n,
+                        records / 2,
+                        records / 2,
+                        records,
+                        3_000 * n,
+                        19_600 * n,
+                        300 * n,
+                        100 * n,
+                        backlog);
             }
             var request = attach(61_000, 0, MEMORY);
             var reference = request.throughputCalibrations.get(JOIN.toHexString());
@@ -378,8 +484,10 @@ class FlinkThroughputWindowsTest {
             assertEquals(15_000, reference.referenceRegime.forecastHorizonMillis);
             assertEquals(76_000, A4sPolicy.expiry(request));
             var join = request.snapshot.operators.get(1);
-            var modeled = new CalibratedLatencyModel(request.policy, reference)
-                    .predict(join, join.current).orElseThrow();
+            var modeled =
+                    new CalibratedLatencyModel(request.policy, reference)
+                            .predict(join, join.current)
+                            .orElseThrow();
             assertEquals(rates[2], modeled, 1e-6);
         }
     }
@@ -395,35 +503,98 @@ class FlinkThroughputWindowsTest {
         assertEquals(Kind.REALIZED_FLOW, calibration.kind);
     }
 
-    private void assertOnlyFlow(long first, long second, long written, long upstreamBackpressure,
-            double busy, long idle, long backpressured, Map<JobVertexID, Long> backlog) {
+    private void assertOnlyFlow(
+            long first,
+            long second,
+            long written,
+            long upstreamBackpressure,
+            double busy,
+            long idle,
+            long backpressured,
+            Map<JobVertexID, Long> backlog) {
         windows = new FlinkThroughputWindows();
         measured(1_000, 0, 0, 0, 0, 0, 0, 0, backlog);
-        measured(21_000, first, second, written, upstreamBackpressure, busy, idle, backpressured, backlog);
+        measured(
+                21_000,
+                first,
+                second,
+                written,
+                upstreamBackpressure,
+                busy,
+                idle,
+                backpressured,
+                backlog);
         var reference = attach(21_000, 0, MEMORY).throughputCalibrations.get(JOIN.toHexString());
         assertEquals(Kind.REALIZED_FLOW, reference.kind);
         assertEquals(20_000.0, reference.observedRecordsPerSecond());
     }
 
-    private void measured(long now, long first, long second, long written, long upstreamBackpressure,
-            double busy, long idle, long backpressured, Map<JobVertexID, Long> backlog) {
-        windows.observe("job", now, FlinkThroughputWindows.counters(
-                        measuredVertices(now, first, second, written, upstreamBackpressure, busy, idle, backpressured)),
-                profiles(MEMORY), backlog, WINDOW);
+    private void measured(
+            long now,
+            long first,
+            long second,
+            long written,
+            long upstreamBackpressure,
+            double busy,
+            long idle,
+            long backpressured,
+            Map<JobVertexID, Long> backlog) {
+        windows.observe(
+                "job",
+                now,
+                FlinkThroughputWindows.counters(
+                        measuredVertices(
+                                now,
+                                first,
+                                second,
+                                written,
+                                upstreamBackpressure,
+                                busy,
+                                idle,
+                                backpressured)),
+                profiles(MEMORY),
+                backlog,
+                WINDOW);
     }
 
-    private static Map<JobVertexID, JobVertexDetailsInfo> measuredVertices(long now, long first, long second,
-            long written, long upstreamBackpressure, double busy, long idle, long backpressured) {
-        return Map.of(SOURCE, new JobVertexDetailsInfo(SOURCE, "source", 1, 4, 1000,
+    private static Map<JobVertexID, JobVertexDetailsInfo> measuredVertices(
+            long now,
+            long first,
+            long second,
+            long written,
+            long upstreamBackpressure,
+            double busy,
+            long idle,
+            long backpressured) {
+        return Map.of(
+                SOURCE,
+                new JobVertexDetailsInfo(
+                        SOURCE,
+                        "source",
+                        1,
+                        4,
+                        1000,
                         List.of(task(now, 0, 0, 0, written, Double.NaN, 0, upstreamBackpressure))),
-                JOIN, new JobVertexDetailsInfo(JOIN, "join", 2, 4, 1000,
-                        List.of(task(now, 0, 0, first, 0, busy, idle, backpressured),
+                JOIN,
+                new JobVertexDetailsInfo(
+                        JOIN,
+                        "join",
+                        2,
+                        4,
+                        1000,
+                        List.of(
+                                task(now, 0, 0, first, 0, busy, idle, backpressured),
                                 task(now, 1, 0, second, 0, busy, idle, backpressured))));
     }
 
     private void sample(long now, int attempt, long first, long second, long memory, long backlog) {
-        windows.observe("job", now, FlinkThroughputWindows.counters(vertices(now, attempt, first, second)),
-                profiles(memory), backlog < 0 ? Map.of() : Map.of(SOURCE, backlog), WINDOW);
+        windows.observe(
+                "job",
+                now,
+                FlinkThroughputWindows.counters(vertices(now, attempt, first, second)),
+                profiles(memory),
+                backlog < 0 ? Map.of() : Map.of(SOURCE, backlog),
+                WINDOW);
     }
 
     private EvaluationRequest attach(long now, int attempt, long memory) {
@@ -431,30 +602,82 @@ class FlinkThroughputWindowsTest {
     }
 
     private EvaluationRequest attach(EvaluationRequest request, int attempt, long memory) {
-        var live = vertices(1_000, attempt, 0, 0).entrySet().stream().collect(Collectors.toMap(
-                Map.Entry::getKey,
-                e -> e.getValue().getSubtasks().stream().collect(Collectors.toMap(
-                        SubtaskExecutionAttemptDetailsInfo::getSubtaskIndex,
-                        FlinkThroughputWindows::attemptIdentity))));
+        var live =
+                vertices(1_000, attempt, 0, 0).entrySet().stream()
+                        .collect(
+                                Collectors.toMap(
+                                        Map.Entry::getKey,
+                                        e ->
+                                                e.getValue().getSubtasks().stream()
+                                                        .collect(
+                                                                Collectors.toMap(
+                                                                        SubtaskExecutionAttemptDetailsInfo
+                                                                                ::getSubtaskIndex,
+                                                                        FlinkThroughputWindows
+                                                                                ::attemptIdentity))));
         return windows.attach(request, profiles(memory), live, WINDOW, .75);
     }
 
     private static EvaluationRequest request(long now, long memory) {
-        var current = new OperatorConfiguration(2, ROCKSDB.cacheBytesForManaged(memory), memory, 1.0);
-        var source = new OperatorMetrics(SOURCE.toHexString(), "source", null,
-                new OperatorConfiguration(1, null, MEMORY, 1.0), 1, 1, List.of(), 1, false, null,
-                List.of(), null, List.of(), null, null);
-        var target = new OperatorMetrics(JOIN.toHexString(), "vertex", true, current,
-                1, 4, List.of(), 2, true, 80000.0, List.of(SOURCE.toHexString()),
-                OperatorMetrics.CapacityAxis.MEASURED_CACHE_BYTES,
-                List.of(new CachePoint(0, 1), new CachePoint(2048L << 20, .1)), null, null);
-        var snapshot = new ClusterSnapshot("job", "snapshot", "generation", now, 0, now, true,
-                List.of(source, target), List.of(), "rocksdb", null, false, new PlatformCapabilities(Map.of()));
-        var policy = new PolicyConfiguration(PolicyConfiguration.Mode.CACHE, 4, 2e-5, 7e-5,
-                0, null, ROCKSDB);
-        var constraints = new ScalingConstraints(0, Long.MAX_VALUE, null, null, 12.0, 0, 60_000,
-                null, null, null, false);
-        return new EvaluationRequest(1, snapshot, constraints, policy, new PolicyState(1, null), now);
+        var current =
+                new OperatorConfiguration(2, ROCKSDB.cacheBytesForManaged(memory), memory, 1.0);
+        var source =
+                new OperatorMetrics(
+                        SOURCE.toHexString(),
+                        "source",
+                        null,
+                        new OperatorConfiguration(1, null, MEMORY, 1.0),
+                        1,
+                        1,
+                        List.of(),
+                        1,
+                        false,
+                        null,
+                        List.of(),
+                        null,
+                        List.of(),
+                        null,
+                        null);
+        var target =
+                new OperatorMetrics(
+                        JOIN.toHexString(),
+                        "vertex",
+                        true,
+                        current,
+                        1,
+                        4,
+                        List.of(),
+                        2,
+                        true,
+                        80000.0,
+                        List.of(SOURCE.toHexString()),
+                        OperatorMetrics.CapacityAxis.MEASURED_CACHE_BYTES,
+                        List.of(new CachePoint(0, 1), new CachePoint(2048L << 20, .1)),
+                        null,
+                        null);
+        var snapshot =
+                new ClusterSnapshot(
+                        "job",
+                        "snapshot",
+                        "generation",
+                        now,
+                        0,
+                        now,
+                        true,
+                        List.of(source, target),
+                        List.of(),
+                        "rocksdb",
+                        null,
+                        false,
+                        new PlatformCapabilities(Map.of()));
+        var policy =
+                new PolicyConfiguration(
+                        PolicyConfiguration.Mode.CACHE, 4, 2e-5, 7e-5, 0, null, ROCKSDB);
+        var constraints =
+                new ScalingConstraints(
+                        0, Long.MAX_VALUE, null, null, 12.0, 0, 60_000, null, null, null, false);
+        return new EvaluationRequest(
+                1, snapshot, constraints, policy, new PolicyState(1, null), now);
     }
 
     private static Map<JobVertexID, ResourceProfile> profiles(long memory) {
@@ -462,33 +685,82 @@ class FlinkThroughputWindowsTest {
     }
 
     private static ResourceProfile profile(long memory) {
-        return ResourceProfile.newBuilder().setCpuCores(new CPUResource(1))
-                .setManagedMemory(new MemorySize(memory)).build();
+        return ResourceProfile.newBuilder()
+                .setCpuCores(new CPUResource(1))
+                .setManagedMemory(new MemorySize(memory))
+                .build();
     }
 
-    private static Map<JobVertexID, JobVertexDetailsInfo> vertices(long sampled, int attempt, long first, long second) {
-        return Map.of(SOURCE, new JobVertexDetailsInfo(SOURCE, "source", 1, 4, 1000,
-                        List.of(task(sampled, 0, 0, 0))),
-                JOIN, new JobVertexDetailsInfo(JOIN, "join", 2, 4, 1000,
-                        List.of(task(sampled, 0, attempt, first), task(sampled, 1, attempt, second))));
+    private static Map<JobVertexID, JobVertexDetailsInfo> vertices(
+            long sampled, int attempt, long first, long second) {
+        return Map.of(
+                SOURCE,
+                new JobVertexDetailsInfo(
+                        SOURCE, "source", 1, 4, 1000, List.of(task(sampled, 0, 0, 0))),
+                JOIN,
+                new JobVertexDetailsInfo(
+                        JOIN,
+                        "join",
+                        2,
+                        4,
+                        1000,
+                        List.of(
+                                task(sampled, 0, attempt, first),
+                                task(sampled, 1, attempt, second))));
     }
 
-    private static SubtaskExecutionAttemptDetailsInfo task(long sampled, int subtask, int attempt, long read) {
+    private static SubtaskExecutionAttemptDetailsInfo task(
+            long sampled, int subtask, int attempt, long read) {
         return task(sampled, subtask, attempt, read, 0, 1000.0, 0, 0);
     }
 
     private static SubtaskExecutionAttemptDetailsInfo task(
-            long sampled, int subtask, int attempt, long read, long written, double busy, long idle,
+            long sampled,
+            int subtask,
+            int attempt,
+            long read,
+            long written,
+            double busy,
+            long idle,
             long backpressured) {
-        var sample = new TaskCounterSample("attempt-" + attempt + "-" + subtask, sampled, sampled,
-                sampled * 1_000_000L, read, written, Double.isNaN(busy) ? -1 : (long) busy,
-                idle, backpressured);
+        var sample =
+                new TaskCounterSample(
+                        "attempt-" + attempt + "-" + subtask,
+                        sampled,
+                        sampled,
+                        sampled * 1_000_000L,
+                        read,
+                        written,
+                        Double.isNaN(busy) ? -1 : (long) busy,
+                        idle,
+                        backpressured);
         var durations = new EnumMap<ExecutionState, Long>(ExecutionState.class);
         for (var state : ExecutionState.values()) {
             durations.put(state, state == ExecutionState.RUNNING ? 1_000L : 0L);
         }
-        return new SubtaskExecutionAttemptDetailsInfo(subtask, ExecutionState.RUNNING, attempt,
-                "worker", 1, -1, 1000, new IOMetricsInfo(0, true, 0, true, read, true,
-                written, true, backpressured, idle, busy, sample.encode()), "tm", durations, List.of());
+        return new SubtaskExecutionAttemptDetailsInfo(
+                subtask,
+                ExecutionState.RUNNING,
+                attempt,
+                "worker",
+                1,
+                -1,
+                1000,
+                new IOMetricsInfo(
+                        0,
+                        true,
+                        0,
+                        true,
+                        read,
+                        true,
+                        written,
+                        true,
+                        backpressured,
+                        idle,
+                        busy,
+                        sample.encode()),
+                "tm",
+                durations,
+                List.of());
     }
 }

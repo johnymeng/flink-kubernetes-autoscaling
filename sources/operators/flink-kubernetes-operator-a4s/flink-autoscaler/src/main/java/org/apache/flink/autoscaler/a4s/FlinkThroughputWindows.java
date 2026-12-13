@@ -61,8 +61,10 @@ public final class FlinkThroughputWindows {
             var tasks = new HashMap<Integer, TaskCounter>();
             for (var task : entry.getValue().getSubtasks()) {
                 var metrics = task.getIoMetricsInfo();
-                if (task.getSubtaskIndex() < 0 || task.getStatus() != ExecutionState.RUNNING
-                        || task.getAttempt() < 0 || task.getStartTime() <= 0
+                if (task.getSubtaskIndex() < 0
+                        || task.getStatus() != ExecutionState.RUNNING
+                        || task.getAttempt() < 0
+                        || task.getStartTime() <= 0
                         || task.getTaskmanagerId().isBlank()
                         || "(unassigned)".equals(task.getTaskmanagerId())
                         || !task.getOtherConcurrentAttempts().isEmpty()
@@ -73,8 +75,10 @@ public final class FlinkThroughputWindows {
                 try {
                     TaskCounter counter;
                     if (metrics.getTaskCounterSample() != null) {
-                        counter = new TaskCounter(attemptIdentity(task),
-                                TaskCounterSample.decode(metrics.getTaskCounterSample()));
+                        counter =
+                                new TaskCounter(
+                                        attemptIdentity(task),
+                                        TaskCounterSample.decode(metrics.getTaskCounterSample()));
                     } else if (metrics.isRecordsReadComplete() && metrics.getRecordsRead() >= 0) {
                         counter = new TaskCounter(attemptIdentity(task), metrics.getRecordsRead());
                     } else {
@@ -105,18 +109,26 @@ public final class FlinkThroughputWindows {
             Map<JobVertexID, ResourceProfile> profiles,
             Map<JobVertexID, Long> backlogs,
             Duration window) {
-        if (counters.isEmpty() || !profiles.keySet().containsAll(counters.keySet())
-                || counters.values().stream().flatMap(tasks -> tasks.values().stream())
-                        .anyMatch(task -> task.nativeSample != null && task.nativeSample.sampledAtMillis > observedAtMillis)) {
+        if (counters.isEmpty()
+                || !profiles.keySet().containsAll(counters.keySet())
+                || counters.values().stream()
+                        .flatMap(tasks -> tasks.values().stream())
+                        .anyMatch(
+                                task ->
+                                        task.nativeSample != null
+                                                && task.nativeSample.sampledAtMillis
+                                                        > observedAtMillis)) {
             samples.clear();
             return;
         }
         var next = new Sample(jobId, observedAtMillis, counters, profiles, backlogs);
         var last = samples.peekLast();
         long width = window.toMillis();
-        if (last != null && (!next.sameExecution(last)
-                || next.time <= last.time || !next.nativeTimed && next.time - last.time > width
-                || next.countersRegressed(last))) {
+        if (last != null
+                && (!next.sameExecution(last)
+                        || next.time <= last.time
+                        || !next.nativeTimed && next.time - last.time > width
+                        || next.countersRegressed(last))) {
             samples.clear();
         } else if (last != null && next.nativeTimed && next.sameNativeSamples(last)) {
             // A cached REST reply cannot move any task's native endpoint forward.
@@ -130,8 +142,8 @@ public final class FlinkThroughputWindows {
     }
 
     /**
-     * Pool up to three consecutive reference windows of at least the requested duration.
-     * Reading it never consumes the history, including during replay or dry-run evaluation.
+     * Pool up to three consecutive reference windows of at least the requested duration. Reading it
+     * never consumes the history, including during replay or dry-run evaluation.
      */
     public synchronized EvaluationRequest attach(
             EvaluationRequest request,
@@ -144,25 +156,44 @@ public final class FlinkThroughputWindows {
         var last = samples.peekLast();
         long width = window.toMillis();
         boolean cacheOperator = snapshot.operators.stream().anyMatch(op -> op.cacheSensitive);
-        if (last != null && last.jobId.equals(snapshot.jobId) && last.profiles.equals(profiles)
+        if (last != null
+                && last.jobId.equals(snapshot.jobId)
+                && last.profiles.equals(profiles)
                 && last.attempts.equals(liveAttempts)
                 && last.time <= snapshot.measuredAtMillis
                 && request.evaluatedAtMillis - last.time <= width) {
-            var byId = snapshot.operators.stream()
-                    .collect(Collectors.toMap(op -> op.operatorId, Function.identity()));
+            var byId =
+                    snapshot.operators.stream()
+                            .collect(Collectors.toMap(op -> op.operatorId, Function.identity()));
             for (var operator : snapshot.operators) {
                 if (!operator.cacheSensitive) {
                     continue;
                 }
                 var id = JobVertexID.fromHexString(operator.operatorId);
-                if (last.counters.getOrDefault(id, Map.of()).size() != operator.current.parallelism) {
+                if (last.counters.getOrDefault(id, Map.of()).size()
+                        != operator.current.parallelism) {
                     continue;
                 }
                 var sources = upstreamSources(operator, byId);
-                var calibration = last.nativeTimed
-                        ? localCalibration(request, operator, id, sources,
-                                exclusiveInputs(operator, byId, last), last, width, observationWeight)
-                        : legacyCalibration(snapshot, operator, id, sources, last, width, observationWeight);
+                var calibration =
+                        last.nativeTimed
+                                ? localCalibration(
+                                        request,
+                                        operator,
+                                        id,
+                                        sources,
+                                        exclusiveInputs(operator, byId, last),
+                                        last,
+                                        width,
+                                        observationWeight)
+                                : legacyCalibration(
+                                        snapshot,
+                                        operator,
+                                        id,
+                                        sources,
+                                        last,
+                                        width,
+                                        observationWeight);
                 if (calibration != null) {
                     calibrations.put(operator.operatorId, calibration);
                 }
@@ -170,15 +201,33 @@ public final class FlinkThroughputWindows {
         }
         boolean managedCache = request.policy.cacheMemoryConversion != null;
         if (!cacheOperator || !managedCache) {
-            snapshot = new ClusterSnapshot(snapshot.jobId, snapshot.snapshotId, snapshot.executionGeneration,
-                    snapshot.measuredAtMillis, snapshot.windowStartMillis, snapshot.windowEndMillis,
-                    false, snapshot.operators, snapshot.workers, snapshot.stateBackend,
-                    snapshot.lastReconfigurationMillis, snapshot.reconfigurationInProgress,
-                    snapshot.capabilities);
+            snapshot =
+                    new ClusterSnapshot(
+                            snapshot.jobId,
+                            snapshot.snapshotId,
+                            snapshot.executionGeneration,
+                            snapshot.measuredAtMillis,
+                            snapshot.windowStartMillis,
+                            snapshot.windowEndMillis,
+                            false,
+                            snapshot.operators,
+                            snapshot.workers,
+                            snapshot.stateBackend,
+                            snapshot.lastReconfigurationMillis,
+                            snapshot.reconfigurationInProgress,
+                            snapshot.capabilities);
         }
         // No default fallback when the calibrated feature is explicitly enabled.
-        return new EvaluationRequest(request.schemaVersion, snapshot, request.constraints, request.policy,
-                request.previousState, request.evaluatedAtMillis, null, null, managedCache ? calibrations : null);
+        return new EvaluationRequest(
+                request.schemaVersion,
+                snapshot,
+                request.constraints,
+                request.policy,
+                request.previousState,
+                request.evaluatedAtMillis,
+                null,
+                null,
+                managedCache ? calibrations : null);
     }
 
     private ThroughputCalibration localCalibration(
@@ -193,9 +242,13 @@ public final class FlinkThroughputWindows {
         var snapshot = request.snapshot;
         long widthNanos = Duration.ofMillis(width).toNanos();
         long skewLimit = Math.min(1_000, width / 20);
-        long lastProducerSample = last.counters.get(id).values().stream()
-                .mapToLong(task -> task.nativeSample.sampledAtMillis).min().orElseThrow();
-        if (request.evaluatedAtMillis - lastProducerSample > Math.min(width, FORECAST_HORIZON_MILLIS)) {
+        long lastProducerSample =
+                last.counters.get(id).values().stream()
+                        .mapToLong(task -> task.nativeSample.sampledAtMillis)
+                        .min()
+                        .orElseThrow();
+        if (request.evaluatedAtMillis - lastProducerSample
+                > Math.min(width, FORECAST_HORIZON_MILLIS)) {
             return null;
         }
 
@@ -224,15 +277,20 @@ public final class FlinkThroughputWindows {
                 // At least one task has not advanced at this endpoint.
                 continue;
             }
-            if (segment.maxElapsed > widthNanos + skewLimit * 1_000_000 || segment.skew > skewLimit
+            if (segment.maxElapsed > widthNanos + skewLimit * 1_000_000
+                    || segment.skew > skewLimit
                     || (snapshot.lastReconfigurationMillis != null
                             && segment.start < snapshot.lastReconfigurationMillis)) {
                 break;
             }
 
             var capacity = capacityEvidence(point, newer, id, exclusiveInputs, skewLimit);
-            intervalCapacity = newer == end ? capacity
-                    : intervalCapacity != null && capacity != null ? intervalCapacity.combine(capacity) : null;
+            intervalCapacity =
+                    newer == end
+                            ? capacity
+                            : intervalCapacity != null && capacity != null
+                                    ? intervalCapacity.combine(capacity)
+                                    : null;
             intervalBacklogged &= hasBacklog(point.backlogs, sources);
             intervalSkew = Math.max(intervalSkew, segment.skew);
             intervalLow = Math.min(intervalLow, segment.rate);
@@ -268,14 +326,18 @@ public final class FlinkThroughputWindows {
             if (windows == 1 && intervalCapacity != null) {
                 // Both intervals share the same per-task endpoint. Use its earliest
                 // native timestamp for the common boundary on the wire.
-                previousWindow = new ThroughputCalibration.CapacityWindow(
-                        interval.start, latest.start, interval.rate);
+                previousWindow =
+                        new ThroughputCalibration.CapacityWindow(
+                                interval.start, latest.start, interval.rate);
             }
             pooled = combined;
             minimumRate = nextMinimum;
             maximumRate = nextMaximum;
             if (intervalCapacity != null) {
-                pooledCapacity = pooledCapacity == null ? intervalCapacity : pooledCapacity.combine(intervalCapacity);
+                pooledCapacity =
+                        pooledCapacity == null
+                                ? intervalCapacity
+                                : pooledCapacity.combine(intervalCapacity);
             }
             pooledSkew = Math.max(pooledSkew, intervalSkew);
             intervalSkew = 0;
@@ -288,15 +350,30 @@ public final class FlinkThroughputWindows {
         return windows == 0 || pooled == null
                 ? null
                 : new ThroughputCalibration(
-                        snapshot.jobId, snapshot.executionGeneration, operator.current,
-                        pooled.start, pooled.end, pooled.records, backlogged, observationWeight,
+                        snapshot.jobId,
+                        snapshot.executionGeneration,
+                        operator.current,
+                        pooled.start,
+                        pooled.end,
+                        pooled.records,
+                        backlogged,
+                        observationWeight,
                         new ThroughputCalibration.ObservedRateRange(
-                                Math.min(minimumRate, pooled.rate), Math.max(maximumRate, pooled.rate)),
+                                Math.min(minimumRate, pooled.rate),
+                                Math.max(maximumRate, pooled.rate)),
                         pooledCapacity == null ? Kind.REALIZED_FLOW : Kind.CAPACITY,
                         pooledCapacity,
-                        new ObservedTiming(pooled.rate, pooled.oldestEnd, pooled.minElapsed,
-                                pooled.maxElapsed, pooledSkew),
-                        new ReferenceRegime(latest.start, latest.rate, windows, FORECAST_HORIZON_MILLIS,
+                        new ObservedTiming(
+                                pooled.rate,
+                                pooled.oldestEnd,
+                                pooled.minElapsed,
+                                pooled.maxElapsed,
+                                pooledSkew),
+                        new ReferenceRegime(
+                                latest.start,
+                                latest.rate,
+                                windows,
+                                FORECAST_HORIZON_MILLIS,
                                 previousWindow));
     }
 
@@ -343,8 +420,14 @@ public final class FlinkThroughputWindows {
         return windows == 0
                 ? null
                 : new ThroughputCalibration(
-                        snapshot.jobId, snapshot.executionGeneration, operator.current,
-                        end.time, last.time, pooledRecords, true, observationWeight,
+                        snapshot.jobId,
+                        snapshot.executionGeneration,
+                        operator.current,
+                        end.time,
+                        last.time,
+                        pooledRecords,
+                        true,
+                        observationWeight,
                         new ThroughputCalibration.ObservedRateRange(minimumRate, maximumRate));
     }
 
@@ -391,21 +474,31 @@ public final class FlinkThroughputWindows {
         for (String parent : operator.upstreamOperators) {
             var parentId = JobVertexID.fromHexString(parent);
             var upstream = topology.get(parent);
-            if (upstream == null || latest.counters.getOrDefault(parentId, Map.of()).size()
-                    != upstream.current.parallelism) {
+            if (upstream == null
+                    || latest.counters.getOrDefault(parentId, Map.of()).size()
+                            != upstream.current.parallelism) {
                 return Set.of();
             }
-            if (topology.values().stream().anyMatch(other ->
-                    other != operator && other.upstreamOperators.contains(parent))) {
+            if (topology.values().stream()
+                    .anyMatch(
+                            other ->
+                                    other != operator
+                                            && other.upstreamOperators.contains(parent))) {
                 // Backpressure on a fan-out task cannot be assigned to a single consumer.
                 return Set.of();
             }
         }
-        return operator.upstreamOperators.stream().map(JobVertexID::fromHexString).collect(Collectors.toSet());
+        return operator.upstreamOperators.stream()
+                .map(JobVertexID::fromHexString)
+                .collect(Collectors.toSet());
     }
 
     private static CapacityEvidence capacityEvidence(
-            Sample before, Sample after, JobVertexID vertex, Set<JobVertexID> inputs, long skewLimit) {
+            Sample before,
+            Sample after,
+            JobVertexID vertex,
+            Set<JobVertexID> inputs,
+            long skewLimit) {
         if (inputs.isEmpty()) {
             return null;
         }
@@ -425,8 +518,12 @@ public final class FlinkThroughputWindows {
                 var current = entry.getValue();
                 double elapsed = current.elapsedNanosSince(previous) / 1_000_000.0;
                 long pressure = current.backpressured - previous.backpressured;
-                if (elapsed <= 0 || previous.written < 0 || current.written <= previous.written
-                        || previous.backpressured < 0 || pressure <= 0 || pressure > 1.1 * elapsed) {
+                if (elapsed <= 0
+                        || previous.written < 0
+                        || current.written <= previous.written
+                        || previous.backpressured < 0
+                        || pressure <= 0
+                        || pressure > 1.1 * elapsed) {
                     return null;
                 }
                 upstreamPressure = Math.min(upstreamPressure, pressure / elapsed);
@@ -447,23 +544,38 @@ public final class FlinkThroughputWindows {
             long backpressured = current.backpressured - previous.backpressured;
             long records = current.records - previous.records;
             double total = busy + idle + backpressured;
-            if (elapsed <= 0 || records <= 0 || previous.busy < 0 || previous.idle < 0 || previous.backpressured < 0
-                    || !Double.isFinite(busy) || busy < 0 || idle < 0 || backpressured < 0
-                    || total < .9 * elapsed || total > 1.1 * elapsed) {
+            if (elapsed <= 0
+                    || records <= 0
+                    || previous.busy < 0
+                    || previous.idle < 0
+                    || previous.backpressured < 0
+                    || !Double.isFinite(busy)
+                    || busy < 0
+                    || idle < 0
+                    || backpressured < 0
+                    || total < .9 * elapsed
+                    || total > 1.1 * elapsed) {
                 return null;
             }
             minBusy = Math.min(minBusy, busy / elapsed);
             // The details response can report zero for a missing timer. Count unaccounted
             // time against both idle and downstream availability rather than assume zero.
             maxIdle = Math.max(maxIdle, Math.max(idle, elapsed - busy - backpressured) / elapsed);
-            maxBackpressured = Math.max(maxBackpressured,
-                    Math.max(backpressured, elapsed - busy - idle) / elapsed);
+            maxBackpressured =
+                    Math.max(
+                            maxBackpressured,
+                            Math.max(backpressured, elapsed - busy - idle) / elapsed);
             double rate = records / elapsed;
             minRate = Math.min(minRate, rate);
             maxRate = Math.max(maxRate, rate);
         }
-        var evidence = new CapacityEvidence(minBusy, Math.min(1, maxIdle), Math.min(1, maxBackpressured),
-                minRate / maxRate, upstreamPressure);
+        var evidence =
+                new CapacityEvidence(
+                        minBusy,
+                        Math.min(1, maxIdle),
+                        Math.min(1, maxBackpressured),
+                        minRate / maxRate,
+                        upstreamPressure);
         return evidence.qualifies() ? evidence : null;
     }
 
@@ -487,7 +599,8 @@ public final class FlinkThroughputWindows {
     }
 
     private static boolean hasBacklog(Map<JobVertexID, Long> backlogs, Set<JobVertexID> sources) {
-        return !sources.isEmpty() && sources.stream().allMatch(id -> backlogs.getOrDefault(id, -1L) >= 0)
+        return !sources.isEmpty()
+                && sources.stream().allMatch(id -> backlogs.getOrDefault(id, -1L) >= 0)
                 && sources.stream().anyMatch(id -> backlogs.get(id) > 0);
     }
 
@@ -522,7 +635,8 @@ public final class FlinkThroughputWindows {
 
         private long elapsedNanosSince(TaskCounter previous) {
             return nativeSample.sequence > previous.nativeSample.sequence
-                    ? nativeSample.relativeNanos - previous.nativeSample.relativeNanos : 0;
+                    ? nativeSample.relativeNanos - previous.nativeSample.relativeNanos
+                    : 0;
         }
     }
 
@@ -535,23 +649,41 @@ public final class FlinkThroughputWindows {
         private final Map<JobVertexID, Long> backlogs;
         private final boolean nativeTimed;
 
-        private Sample(String jobId, long time, Map<JobVertexID, Map<Integer, TaskCounter>> counters,
-                Map<JobVertexID, ResourceProfile> profiles, Map<JobVertexID, Long> backlogs) {
+        private Sample(
+                String jobId,
+                long time,
+                Map<JobVertexID, Map<Integer, TaskCounter>> counters,
+                Map<JobVertexID, ResourceProfile> profiles,
+                Map<JobVertexID, Long> backlogs) {
             this.jobId = jobId;
             this.time = time;
             this.counters = counters;
             this.profiles = Map.copyOf(profiles);
             this.backlogs = Map.copyOf(backlogs);
-            this.nativeTimed = counters.values().stream().flatMap(tasks -> tasks.values().stream())
-                    .allMatch(task -> task.nativeSample != null);
-            this.attempts = counters.entrySet().stream().collect(Collectors.toMap(
-                    Map.Entry::getKey, entry -> entry.getValue().entrySet().stream()
-                            .collect(Collectors.toMap(Map.Entry::getKey, task -> task.getValue().attempt))));
+            this.nativeTimed =
+                    counters.values().stream()
+                            .flatMap(tasks -> tasks.values().stream())
+                            .allMatch(task -> task.nativeSample != null);
+            this.attempts =
+                    counters.entrySet().stream()
+                            .collect(
+                                    Collectors.toMap(
+                                            Map.Entry::getKey,
+                                            entry ->
+                                                    entry.getValue().entrySet().stream()
+                                                            .collect(
+                                                                    Collectors.toMap(
+                                                                            Map.Entry::getKey,
+                                                                            task ->
+                                                                                    task.getValue()
+                                                                                            .attempt))));
         }
 
         private boolean sameExecution(Sample previous) {
-            return jobId.equals(previous.jobId) && profiles.equals(previous.profiles)
-                    && attempts.equals(previous.attempts) && nativeTimed == previous.nativeTimed;
+            return jobId.equals(previous.jobId)
+                    && profiles.equals(previous.profiles)
+                    && attempts.equals(previous.attempts)
+                    && nativeTimed == previous.nativeTimed;
         }
 
         private boolean countersRegressed(Sample previous) {
@@ -571,7 +703,8 @@ public final class FlinkThroughputWindows {
                             || next.sequence < old.sequence
                             || next.sequence == old.sequence && !next.encode().equals(old.encode())
                             || next.sequence > old.sequence
-                                    && (next.relativeNanos <= old.relativeNanos || next.sampledAtMillis < old.sampledAtMillis)) {
+                                    && (next.relativeNanos <= old.relativeNanos
+                                            || next.sampledAtMillis < old.sampledAtMillis)) {
                         return true;
                     }
                 }
@@ -583,7 +716,11 @@ public final class FlinkThroughputWindows {
             for (var vertex : counters.entrySet()) {
                 for (var task : vertex.getValue().entrySet()) {
                     if (task.getValue().nativeSample.sequence
-                            != previous.counters.get(vertex.getKey()).get(task.getKey()).nativeSample.sequence) {
+                            != previous.counters
+                                    .get(vertex.getKey())
+                                    .get(task.getKey())
+                                    .nativeSample
+                                    .sequence) {
                         return false;
                     }
                 }
@@ -594,7 +731,9 @@ public final class FlinkThroughputWindows {
         private long recordsSince(Sample previous, JobVertexID vertex) {
             long records = 0;
             for (var task : counters.get(vertex).entrySet()) {
-                long delta = task.getValue().records - previous.counters.get(vertex).get(task.getKey()).records;
+                long delta =
+                        task.getValue().records
+                                - previous.counters.get(vertex).get(task.getKey()).records;
                 if (Long.MAX_VALUE - records < delta) {
                     return -1;
                 }

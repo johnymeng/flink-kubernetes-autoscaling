@@ -121,7 +121,8 @@ public class MutableIOMetrics extends IOMetrics {
                                 taskCounterSample = packedCounters;
                             }
                         } catch (IllegalArgumentException ignored) {
-                            // Malformed or unsupported producer samples leave this field unavailable.
+                            // Malformed or unsupported producer samples leave this field
+                            // unavailable.
                         }
                     }
                     /**

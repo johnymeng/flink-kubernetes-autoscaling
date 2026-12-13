@@ -65,32 +65,55 @@ class TaskIOMetricGroupTest {
         var job = task.parent().jobId();
         var vertex = attempt.getJobVertexId();
         var store = new MetricStore();
-        store.add(new MetricDump.GaugeDump(new QueryScopeInfo.TaskQueryScopeInfo(job.toString(),
-                vertex.toString(), attempt.getSubtaskIndex(), attempt.getAttemptNumber(), ""),
-                MetricNames.A4S_TASK_COUNTER_SAMPLE, packed));
-        var fetcher = new MetricFetcher() {
-            @Override
-            public void update() {}
+        store.add(
+                new MetricDump.GaugeDump(
+                        new QueryScopeInfo.TaskQueryScopeInfo(
+                                job.toString(),
+                                vertex.toString(),
+                                attempt.getSubtaskIndex(),
+                                attempt.getAttemptNumber(),
+                                ""),
+                        MetricNames.A4S_TASK_COUNTER_SAMPLE,
+                        packed));
+        var fetcher =
+                new MetricFetcher() {
+                    @Override
+                    public void update() {}
 
-            @Override
-            public MetricStore getMetricStore() {
-                return store;
-            }
+                    @Override
+                    public MetricStore getMetricStore() {
+                        return store;
+                    }
 
-            @Override
-            public long getLastUpdateTime() {
-                return 0;
-            }
-        };
+                    @Override
+                    public long getLastUpdateTime() {
+                        return 0;
+                    }
+                };
         var timestamps = new long[ExecutionState.values().length];
-        var execution = new ArchivedExecution(null, null, attempt, ExecutionState.RUNNING, null,
-                null, null, timestamps, timestamps);
-        var reply = SubtaskExecutionAttemptDetailsInfo.create(execution, fetcher, job, vertex, List.of());
+        var execution =
+                new ArchivedExecution(
+                        null,
+                        null,
+                        attempt,
+                        ExecutionState.RUNNING,
+                        null,
+                        null,
+                        null,
+                        timestamps,
+                        timestamps);
+        var reply =
+                SubtaskExecutionAttemptDetailsInfo.create(
+                        execution, fetcher, job, vertex, List.of());
         var mapper = RestMapperUtils.getStrictObjectMapper();
         clock.advanceTime(Duration.ofSeconds(20));
-        var repeatedReply = SubtaskExecutionAttemptDetailsInfo.create(execution, fetcher, job, vertex, List.of());
-        var cached = mapper.readValue(mapper.writeValueAsBytes(repeatedReply.getIoMetricsInfo()),
-                IOMetricsInfo.class);
+        var repeatedReply =
+                SubtaskExecutionAttemptDetailsInfo.create(
+                        execution, fetcher, job, vertex, List.of());
+        var cached =
+                mapper.readValue(
+                        mapper.writeValueAsBytes(repeatedReply.getIoMetricsInfo()),
+                        IOMetricsInfo.class);
         assertThat(reply.getIoMetricsInfo().getTaskCounterSample()).isEqualTo(packed);
         assertThat(cached.getTaskCounterSample()).isEqualTo(packed);
 

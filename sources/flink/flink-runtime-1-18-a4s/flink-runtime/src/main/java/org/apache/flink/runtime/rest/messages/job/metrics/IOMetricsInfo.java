@@ -87,13 +87,31 @@ public final class IOMetricsInfo {
     public static final String FIELD_NAME_TASK_COUNTER_SAMPLE = "task-counter-sample";
     @Nullable private final String taskCounterSample;
 
-    public IOMetricsInfo(long bytesRead, boolean bytesReadComplete, long bytesWritten,
-            boolean bytesWrittenComplete, long recordsRead, boolean recordsReadComplete,
-            long recordsWritten, boolean recordsWrittenComplete, long accumulatedBackpressured,
-            long accumulatedIdle, double accumulatedBusy) {
-        this(bytesRead, bytesReadComplete, bytesWritten, bytesWrittenComplete, recordsRead,
-                recordsReadComplete, recordsWritten, recordsWrittenComplete, accumulatedBackpressured,
-                accumulatedIdle, accumulatedBusy, null);
+    public IOMetricsInfo(
+            long bytesRead,
+            boolean bytesReadComplete,
+            long bytesWritten,
+            boolean bytesWrittenComplete,
+            long recordsRead,
+            boolean recordsReadComplete,
+            long recordsWritten,
+            boolean recordsWrittenComplete,
+            long accumulatedBackpressured,
+            long accumulatedIdle,
+            double accumulatedBusy) {
+        this(
+                bytesRead,
+                bytesReadComplete,
+                bytesWritten,
+                bytesWrittenComplete,
+                recordsRead,
+                recordsReadComplete,
+                recordsWritten,
+                recordsWrittenComplete,
+                accumulatedBackpressured,
+                accumulatedIdle,
+                accumulatedBusy,
+                null);
     }
 
     @JsonCreator

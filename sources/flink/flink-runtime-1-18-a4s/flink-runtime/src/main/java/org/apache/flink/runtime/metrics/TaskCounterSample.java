@@ -30,11 +30,26 @@ public final class TaskCounterSample {
     public final long idle;
     public final long backpressured;
 
-    public TaskCounterSample(String attemptId, long sequence, long sampledAtMillis,
-            long relativeNanos, long read, long written, long busy, long idle, long backpressured) {
-        if (attemptId == null || attemptId.isBlank() || attemptId.indexOf('|') >= 0
-                || sequence <= 0 || sampledAtMillis <= 0 || read < 0 || written < 0
-                || busy < -1 || idle < -1 || backpressured < -1) {
+    public TaskCounterSample(
+            String attemptId,
+            long sequence,
+            long sampledAtMillis,
+            long relativeNanos,
+            long read,
+            long written,
+            long busy,
+            long idle,
+            long backpressured) {
+        if (attemptId == null
+                || attemptId.isBlank()
+                || attemptId.indexOf('|') >= 0
+                || sequence <= 0
+                || sampledAtMillis <= 0
+                || read < 0
+                || written < 0
+                || busy < -1
+                || idle < -1
+                || backpressured < -1) {
             throw new IllegalArgumentException("Invalid task counter sample");
         }
         this.attemptId = attemptId;
@@ -49,8 +64,24 @@ public final class TaskCounterSample {
     }
 
     public String encode() {
-        return "1|" + attemptId + "|" + sequence + "|" + sampledAtMillis + "|" + relativeNanos
-                + "|" + read + "|" + written + "|" + busy + "|" + idle + "|" + backpressured;
+        return "1|"
+                + attemptId
+                + "|"
+                + sequence
+                + "|"
+                + sampledAtMillis
+                + "|"
+                + relativeNanos
+                + "|"
+                + read
+                + "|"
+                + written
+                + "|"
+                + busy
+                + "|"
+                + idle
+                + "|"
+                + backpressured;
     }
 
     public static TaskCounterSample decode(String packed) {
@@ -58,8 +89,15 @@ public final class TaskCounterSample {
         if (fields.length != 10 || !"1".equals(fields[0])) {
             throw new IllegalArgumentException("Invalid task counter sample format");
         }
-        return new TaskCounterSample(fields[1], Long.parseLong(fields[2]), Long.parseLong(fields[3]),
-                Long.parseLong(fields[4]), Long.parseLong(fields[5]), Long.parseLong(fields[6]),
-                Long.parseLong(fields[7]), Long.parseLong(fields[8]), Long.parseLong(fields[9]));
+        return new TaskCounterSample(
+                fields[1],
+                Long.parseLong(fields[2]),
+                Long.parseLong(fields[3]),
+                Long.parseLong(fields[4]),
+                Long.parseLong(fields[5]),
+                Long.parseLong(fields[6]),
+                Long.parseLong(fields[7]),
+                Long.parseLong(fields[8]),
+                Long.parseLong(fields[9]));
     }
 }
