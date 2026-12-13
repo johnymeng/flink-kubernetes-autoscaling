@@ -60,3 +60,33 @@ Recorded zeros stay zero and missing measurements stay blank.
 MPLBACKEND=Agg python3 experiments/1729-checkpoint-aware-rescaling/plot.py \
   --query q20 --run-dir experiments/standard-nexmark/results/q20/q20-a4s-01
 ```
+
+## Score Q8 A4S forecasts
+
+For the capped GKE scale-out profile, pass
+`--manifest experiments/q8-gke-native-rescale.json` to the standard runner
+with the GCP environment and the matching A4S runtime and operator images.
+The profile selects QuickMRC, enables block-cache capacity telemetry, and
+keeps the requested managed allocation at 192 MiB per task.
+
+The Q8 runner records task attempts and join-input counters under
+`observer/attempt-samples.jsonl`. For A4S it also captures the cache identity,
+capacity and applied managed-memory reservation exposed by Flink. Save
+the operator log with Kubernetes timestamps from the operator watching the
+run, then score and redraw the run.
+
+```bash
+python3 experiments/q8_model_forecast.py "$run_dir" \
+  --operator-log "$run_dir/operator.log" --horizon-sec 60
+MPLBACKEND=Agg python3 experiments/plot_run.py --query q8 \
+  --run-dir "$run_dir" --throughput-target 80000
+```
+
+The forecast pairs record the exact issue time, horizon, runtime attempts,
+physical cache capacity, applied slot allocation, and covered seconds. The
+scorer uses the actual counter observation times and apportions compatible
+deltas by the fractional interval at each window boundary. It leaves
+the realized rate blank after an attempt, cache or allocation change, a
+counter reset or coverage gap, or when the horizon extends past cutoff.
+The chart displays the latest eligible forecast from each grid bucket at
+its issue time beside measured join input, with a separate source meter panel.

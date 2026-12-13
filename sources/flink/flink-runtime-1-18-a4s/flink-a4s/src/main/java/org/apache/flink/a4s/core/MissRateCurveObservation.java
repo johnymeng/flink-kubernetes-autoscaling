@@ -33,6 +33,8 @@ public class MissRateCurveObservation {
 
     public static final String FIELD_NAME_OBSERVED_PARALLELISM = "observedParallelism";
 
+    public static final String FIELD_NAME_CACHE_ACCESSES = "cacheAccessSample";
+
     /** Indicates whether a usable curve was published and why it may be unavailable. */
     public enum Status {
         AVAILABLE,
@@ -55,6 +57,7 @@ public class MissRateCurveObservation {
     private final MissRateCurve curve;
 
     @Nullable private final Integer observedParallelism;
+    @Nullable private final CacheAccessSample cacheAccessSample;
 
     protected MissRateCurveObservation(@Nullable Status status, @Nullable MissRateCurve curve) {
         this(status, curve, null);
@@ -64,6 +67,14 @@ public class MissRateCurveObservation {
             @Nullable Status status,
             @Nullable MissRateCurve curve,
             @Nullable Integer observedParallelism) {
+        this(status, curve, observedParallelism, null);
+    }
+
+    protected MissRateCurveObservation(
+            @Nullable Status status,
+            @Nullable MissRateCurve curve,
+            @Nullable Integer observedParallelism,
+            @Nullable CacheAccessSample cacheAccessSample) {
         if (curve != null && !curve.getPoints().isEmpty()) {
             boolean valid = (status == null || status == Status.AVAILABLE) && curve.isUsable();
             this.status = valid ? Status.AVAILABLE : Status.INVALID_RESPONSE;
@@ -77,6 +88,14 @@ public class MissRateCurveObservation {
             this.curve = null;
         }
         this.observedParallelism = this.curve == null ? null : observedParallelism;
+        this.cacheAccessSample = this.curve == null ? null : cacheAccessSample;
+    }
+
+    @JsonProperty(FIELD_NAME_CACHE_ACCESSES)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @Nullable
+    public CacheAccessSample getCacheAccessSample() {
+        return cacheAccessSample;
     }
 
     /** Number of running subtasks whose measurements determine the scaled cache-size axis. */

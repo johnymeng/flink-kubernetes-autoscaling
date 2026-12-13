@@ -525,6 +525,9 @@ void LRUCacheShard::SetStrictCapacityLimit(bool strict_capacity_limit) {
 
 Cache::Handle* LRUCacheShard::Lookup(const Slice& key, uint32_t hash) {
   MutexLock l(&mutex_);
+  if (quick_mrc_enabled_) {
+    ++quick_mrc_reference_count_;
+  }
   LRUHandle* e = table_.Lookup(key, hash);
   if (e != nullptr) {
     if (quick_mrc_enabled_ && QuickMRCShouldSample()) {
@@ -796,6 +799,11 @@ uint64_t LRUCacheShard::GetQuickMRCCompleteMissCount() const {
   return quick_mrc_complete_miss_count_;
 }
 
+uint64_t LRUCacheShard::GetQuickMRCReferenceCount() const {
+  MutexLock l(&mutex_);
+  return quick_mrc_reference_count_;
+}
+
 void LRUCacheShard::ResetQuickMRCStats() {
   MutexLock l(&mutex_);
   quick_mrc_histogram_.clear();
@@ -924,6 +932,14 @@ std::vector<uint64_t> LRUCache::GetQuickMRCStackDistanceHistogram() const {
   }
   merged.push_back(complete_miss_count);
   return merged;
+}
+
+uint64_t LRUCache::GetQuickMRCReferenceCount() const {
+  uint64_t total = 0;
+  for (int i = 0; i < num_shards_; ++i) {
+    total += shards_[i].GetQuickMRCReferenceCount();
+  }
+  return total;
 }
 
 void LRUCache::ResetQuickMRCStats() {

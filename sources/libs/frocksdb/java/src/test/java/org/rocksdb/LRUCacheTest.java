@@ -51,6 +51,7 @@ public class LRUCacheTest {
         quickMrcSamplingRate, quickMrcHistogramBinSize)) {
       final long[] histogram = lruCache.getStackDistanceHistogram();
       assertThat(histogram).isNotNull();
+      assertThat(lruCache.getQuickMRCReferenceCount()).isZero();
       lruCache.resetQuickMRCStats();
       assertThat(lruCache.getStackDistanceHistogram()).isNotNull();
     }

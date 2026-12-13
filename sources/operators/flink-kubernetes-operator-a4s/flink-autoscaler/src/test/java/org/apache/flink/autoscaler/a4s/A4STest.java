@@ -73,6 +73,36 @@ public class A4STest {
         assertThat(result.get(operator).getMemoryMB()).isEqualTo(350.0);
     }
 
+    @Test
+    void usesTheThroughputRecommendationWhenNoPlacementCoversIt() {
+        var operator = new JobVertexID();
+        var topology = new JobTopology(new VertexInfo(operator, Map.of(), 1, 8));
+        var metrics = new EvaluatedMetrics(Map.of(operator, Map.of()), Map.of());
+        metrics.setMemoryParallelismCurves(
+                Map.of(operator, MemoryParallelismCurve.builder().addPoint(2, 400).build()));
+        var a4s = new A4S(topology, metrics, Map.of(operator, new ScalingSummary(1, 3, Map.of())));
+
+        assertThat(a4s.makeDecision(new Configuration())).isEmpty();
+    }
+
+    @Test
+    void searchesPastTheMinimumFeasibleParallelismWhenItNeedsTooMuchMemory() {
+        var operator = new JobVertexID();
+        var topology = new JobTopology(new VertexInfo(operator, Map.of(), 1, 8));
+        var metrics = new EvaluatedMetrics(Map.of(operator, Map.of()), Map.of());
+        metrics.setMemoryParallelismCurves(
+                Map.of(
+                        operator,
+                        MemoryParallelismCurve.builder()
+                                .addPoint(2, 800)
+                                .addPoint(3, 400)
+                                .build()));
+        var a4s = new A4S(topology, metrics, Map.of(operator, new ScalingSummary(1, 1, Map.of())));
+
+        assertThat(a4s.makeDecision(new Configuration()).get(operator).getParallelism())
+                .isEqualTo(3);
+    }
+
     @ParameterizedTest
     @CsvSource({"1, 800.0", "2, 500.0", "4, 300.0", "8, 200.0"})
     void testPlace_mpcWithMultipleParallelismLevels(int parallelism, double expectedMemory) {

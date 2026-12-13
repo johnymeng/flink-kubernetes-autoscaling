@@ -17,8 +17,10 @@
 
 package org.apache.flink.autoscaler;
 
+import org.apache.flink.a4s.core.CacheAccessSample;
 import org.apache.flink.a4s.core.MissRateCurve;
 import org.apache.flink.annotation.VisibleForTesting;
+import org.apache.flink.autoscaler.a4s.BlockAccessCost;
 import org.apache.flink.autoscaler.a4s.MemoryParallelismCurve;
 import org.apache.flink.autoscaler.config.AutoScalerOptions;
 import org.apache.flink.autoscaler.metrics.CollectedMetricHistory;
@@ -29,6 +31,7 @@ import org.apache.flink.autoscaler.metrics.EvaluatedScalingMetric;
 import org.apache.flink.autoscaler.metrics.MetricAggregator;
 import org.apache.flink.autoscaler.metrics.ScalingMetric;
 import org.apache.flink.autoscaler.topology.JobTopology;
+import org.apache.flink.autoscaler.topology.VertexInfo;
 import org.apache.flink.autoscaler.utils.AutoScalerUtils;
 import org.apache.flink.autoscaler.utils.a4s.A4SAggregatedMetricsResponseBody.TaskTimeTotals;
 import org.apache.flink.configuration.Configuration;
@@ -42,6 +45,8 @@ import javax.annotation.Nullable;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -85,7 +90,7 @@ public class ScalingMetricEvaluator {
         var topology = collectedMetrics.getJobTopology();
         CollectedMetrics latestCollectedMetrics = metricsHistory.get(metricsHistory.lastKey());
         boolean standaloneA4s = AutoScalerOptions.usesStandaloneA4s(conf);
-        boolean legacyA4s =
+        boolean integratedA4s =
                 conf.get(AutoScalerOptions.JUSTIN_ENABLED)
                         && conf.get(AutoScalerOptions.A4S_ENABLED)
                         && !standaloneA4s;
@@ -116,19 +121,14 @@ public class ScalingMetricEvaluator {
                             restartTime));
 
             var curve = collectedMissRateCurves.get(vertex);
-            if (legacyA4s && curve != null) {
-                var mpc =
-                        MemoryParallelismCurve.fromMissRateCurve(
-                                scalingOutput.get(vertex).get(TARGET_DATA_RATE).getAverage(),
-                                conf.get(AutoScalerOptions.A4S_MISS_LATENCY_SEC),
-                                conf.get(AutoScalerOptions.A4S_HIT_LATENCY_SEC),
-                                conf.get(AutoScalerOptions.VERTEX_MIN_PARALLELISM),
-                                conf.get(AutoScalerOptions.VERTEX_MAX_PARALLELISM),
-                                topology.get(vertex).getParallelism(),
-                                curve);
-                if (mpc != null) {
-                    memoryParallelismCurves.put(vertex, mpc);
-                }
+            if (integratedA4s && curve != null) {
+                evaluateIntegratedA4s(
+                        conf,
+                        topology.get(vertex),
+                        curve,
+                        metricsHistory,
+                        scalingOutput.get(vertex),
+                        memoryParallelismCurves);
             }
         }
 
@@ -147,6 +147,81 @@ public class ScalingMetricEvaluator {
                 collectedMetrics.getObservedStateSizes(),
                 Map.copyOf(taskTimeFractions),
                 collectedMetrics.getObservedStateAccessTiming());
+    }
+
+    private static void evaluateIntegratedA4s(
+            Configuration conf,
+            VertexInfo vertex,
+            MissRateCurve curve,
+            SortedMap<Instant, CollectedMetrics> history,
+            Map<ScalingMetric, EvaluatedScalingMetric> output,
+            Map<JobVertexID, MemoryParallelismCurve> placements) {
+        var samples = new ArrayList<CacheAccessSample>();
+        for (var metrics : history.values()) {
+            samples.add(metrics.getCacheAccessSamples().get(vertex.getId()));
+        }
+        Collections.reverse(samples);
+        var frequency = BlockAccessCost.accessesPerRecord(samples);
+        if (frequency.isEmpty()) {
+            LOG.debug("A4S: No compatible cache access window for vertex {}", vertex.getId());
+            return;
+        }
+
+        double hitLatency = conf.get(AutoScalerOptions.A4S_HIT_LATENCY_SEC);
+        double missPenalty = conf.get(AutoScalerOptions.A4S_MISS_LATENCY_SEC) - hitLatency;
+        if (!Double.isFinite(hitLatency)
+                || hitLatency <= 0
+                || !Double.isFinite(missPenalty)
+                || missPenalty <= 0) {
+            LOG.warn(
+                    "A4S requires finite miss latency above a positive hit latency. Skipping cache"
+                            + " sizing for {}",
+                    vertex.getId());
+            return;
+        }
+        double accesses = frequency.getAsDouble();
+        var cost = new BlockAccessCost(hitLatency, missPenalty, accesses);
+        int parallelism = vertex.getParallelism();
+        var latest = samples.get(0);
+        Long cacheBytes = latest.getUniformCacheBytesPerTask();
+        if (cacheBytes != null && cacheBytes <= Long.MAX_VALUE / parallelism) {
+            var missFraction = BlockAccessCost.missFractionAt(curve, cacheBytes * parallelism);
+            if (missFraction.isPresent()) {
+                double fraction = missFraction.getAsDouble();
+                double prediction = cost.capacity(parallelism, fraction);
+                output.put(
+                        ScalingMetric.A4S_PREDICTED_CAPACITY,
+                        EvaluatedScalingMetric.of(prediction));
+                LOG.info(
+                        "A4S_MODEL vertex={} parallelism={} capacity={} legacyCapacity={}"
+                                + " accessesPerRecord={} missFraction={} cacheBytesPerTask={}"
+                                + " attempts={}",
+                        vertex.getId(),
+                        parallelism,
+                        prediction,
+                        parallelism / (hitLatency + fraction * missPenalty),
+                        accesses,
+                        fraction,
+                        cacheBytes,
+                        latest.getAttempts());
+            }
+        }
+
+        if (accesses > 0) {
+            var placement =
+                    MemoryParallelismCurve.forBlockAccessCost(
+                            output.get(TARGET_DATA_RATE).getAverage(),
+                            cost,
+                            Math.max(1, conf.get(AutoScalerOptions.VERTEX_MIN_PARALLELISM)),
+                            Math.min(
+                                    vertex.getMaxParallelism(),
+                                    conf.get(AutoScalerOptions.VERTEX_MAX_PARALLELISM)),
+                            parallelism,
+                            curve);
+            if (!placement.getPoints().isEmpty()) {
+                placements.put(vertex.getId(), placement);
+            }
+        }
     }
 
     @VisibleForTesting

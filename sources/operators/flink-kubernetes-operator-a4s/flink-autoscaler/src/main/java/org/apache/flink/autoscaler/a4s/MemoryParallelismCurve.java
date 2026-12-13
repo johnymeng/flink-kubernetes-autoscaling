@@ -126,6 +126,32 @@ public class MemoryParallelismCurve {
         return new Builder();
     }
 
+    /** Solve the cache requirement per task, retaining only candidates supported by the curve. */
+    public static MemoryParallelismCurve forBlockAccessCost(
+            double targetRecordsPerSecond,
+            BlockAccessCost cost,
+            int minParallelism,
+            int maxParallelism,
+            int observedParallelism,
+            MissRateCurve mrc) {
+        var builder = builder().targetThroughput(targetRecordsPerSecond);
+        if (!(targetRecordsPerSecond > 0) || !Double.isFinite(targetRecordsPerSecond)) {
+            return builder.build();
+        }
+        for (int parallelism = minParallelism; parallelism <= maxParallelism; parallelism++) {
+            double missBudget = cost.missBudget(parallelism, targetRecordsPerSecond);
+            for (var point : mrc.getPoints()) {
+                if (point.getMissRate() <= missBudget) {
+                    builder.addPoint(
+                            parallelism,
+                            point.getCacheSizeBytes() / (observedParallelism * 1048576.0));
+                    break;
+                }
+            }
+        }
+        return builder.build();
+    }
+
     /** Builds a curve from cache capacities measured on a single task. */
     public static MemoryParallelismCurve fromMissRateCurve(
             double targetThroughputPerSec,
@@ -184,7 +210,8 @@ public class MemoryParallelismCurve {
             if (maximumMissRate <= 0) {
                 throw new IllegalStateException(
                         String.format(
-                                "Maximum miss-rate <= 0. parallelism=%d targetThroughput=%f hitLatencySec=%f missLatencySec=%f",
+                                "Maximum miss-rate <= 0. parallelism=%d targetThroughput=%f"
+                                        + " hitLatencySec=%f missLatencySec=%f",
                                 parallelism,
                                 targetThroughputPerSec,
                                 hitLatencySec,
