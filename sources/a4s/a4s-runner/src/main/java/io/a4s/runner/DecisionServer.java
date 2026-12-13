@@ -101,6 +101,7 @@ final class DecisionServer implements AutoCloseable {
                                         List.of(
                                                 A4sPolicy.MODEL_VERSION,
                                                 A4sPolicy.CALIBRATED_MODEL_VERSION,
+                                                A4sPolicy.REGIME_CALIBRATED_MODEL_VERSION,
                                                 A4sPolicy.MEASURED_MODEL_VERSION,
                                                 A4sPolicy.ANALYTICAL_MODEL_VERSION,
                                                 A4sPolicy.ROCKSDB_WRITE_MODEL_VERSION,

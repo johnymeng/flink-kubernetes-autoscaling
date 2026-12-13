@@ -24,8 +24,11 @@ import com.fasterxml.jackson.databind.MapperFeature;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import io.a4s.api.AnalyticalCostProfile;
+import io.a4s.api.AnalyticalEvidence;
 import io.a4s.api.EvaluationRequest;
 import io.a4s.api.CacheMemoryConversion;
+import io.a4s.api.CacheTimingWindow;
+import io.a4s.api.CompactionBacklog;
 import io.a4s.api.OperatorDecision;
 import io.a4s.api.OperatorTelemetry;
 import io.a4s.api.PolicyConfiguration;
@@ -33,6 +36,7 @@ import io.a4s.api.RocksDbWriteBuffer;
 import io.a4s.api.RocksDbWritePressure;
 import io.a4s.api.ServiceTimeObservation;
 import io.a4s.api.ThroughputCalibration;
+import io.a4s.api.Worker;
 import java.io.IOException;
 import java.util.List;
 import java.util.Map;
@@ -53,6 +57,7 @@ public final class Wire {
                     .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
                     .enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
                     .addMixIn(OperatorTelemetry.class, OperatorTelemetryFields.class)
+                    .addMixIn(Worker.class, WorkerFields.class)
                     .addMixIn(PolicyConfiguration.class, PolicyConfigurationFields.class)
                     .addMixIn(EvaluationRequest.class, EvaluationRequestFields.class)
                     .addMixIn(ThroughputCalibration.class, ThroughputCalibrationFields.class)
@@ -68,16 +73,34 @@ public final class Wire {
         public Map<String, List<AnalyticalCostProfile>> analyticalCostProfiles;
         @JsonInclude(JsonInclude.Include.NON_NULL)
         public Map<String, ThroughputCalibration> throughputCalibrations;
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        public AnalyticalEvidence analyticalEvidence;
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        public Map<String, CompactionBacklog> compactionBacklogs;
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        public Map<String, CacheTimingWindow> cacheTimingWindows;
     }
 
     private abstract static class OperatorDecisionFields {
         @JsonInclude(JsonInclude.Include.NON_NULL)
         public String limitingResource;
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        public Double predictedRealizedRecordsPerSecond;
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        public Long forecastHorizonMillis;
     }
 
     private abstract static class ThroughputCalibrationFields {
         @JsonInclude(JsonInclude.Include.NON_NULL)
         public ThroughputCalibration.ObservedRateRange localRateRange;
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        public ThroughputCalibration.CapacityEvidence capacityEvidence;
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        public ThroughputCalibration.ObservedTiming observedTiming;
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        public ThroughputCalibration.ReferenceRegime referenceRegime;
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        public ThroughputCalibration.BacklogTrend backlogTrend;
     }
 
     private abstract static class AnalyticalCostProfileFields {
@@ -85,11 +108,24 @@ public final class Wire {
         public RocksDbWriteBuffer rocksDbWriteBuffer;
         @JsonInclude(JsonInclude.Include.NON_NULL)
         public RocksDbWritePressure rocksDbWritePressure;
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        public List<AnalyticalCostProfile.TaskDemand> taskDemands;
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        public AnalyticalCostProfile.FlowAvailability flowAvailability;
+    }
+
+    private abstract static class WorkerFields {
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        public Long placementUpperBytes;
     }
 
     private abstract static class WorkerDemandFields {
         @JsonInclude(JsonInclude.Include.NON_NULL)
         public AnalyticalCostProfile.RocksDbBackgroundDemand rocksDbBackground;
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        public Double availableNetworkBytesPerSecond;
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        public Double networkBytesPerInput;
     }
 
     private abstract static class OperatorTelemetryFields {

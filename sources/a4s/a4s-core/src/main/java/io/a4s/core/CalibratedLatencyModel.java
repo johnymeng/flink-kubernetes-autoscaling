@@ -32,7 +32,11 @@ public final class CalibratedLatencyModel implements PerformanceModel {
     private final ThroughputCalibration calibration;
 
     public CalibratedLatencyModel(PolicyConfiguration policy, ThroughputCalibration calibration) {
-        this.fixed = new FixedLatencyModel(policy);
+        this(new FixedLatencyModel(policy), calibration);
+    }
+
+    CalibratedLatencyModel(FixedLatencyModel fixed, ThroughputCalibration calibration) {
+        this.fixed = fixed;
         this.calibration = calibration;
     }
 
@@ -66,22 +70,19 @@ public final class CalibratedLatencyModel implements PerformanceModel {
     }
 
     private OptionalDouble factor(OperatorMetrics current, List<CachePoint> measuredCurve) {
+        if (!calibration.supportsCapacityProjection() || !calibration.hasCoherentRegime()) {
+            return OptionalDouble.empty();
+        }
         var reference = fixed.predict(current, calibration.allocation, measuredCurve);
-        if (!calibration.backlogged || reference.isEmpty()) {
+        if (reference.isEmpty()) {
             return OptionalDouble.empty();
         }
         double nominal = reference.getAsDouble();
-        double weight = calibration.observationWeight;
         double measured = calibration.observedRecordsPerSecond();
         var range = calibration.localRateRange;
-        // Keep the earlier arithmetic for exact replay of requests without local rate history.
-        double factor = 1 - weight + weight * measured / nominal;
-        if (range != null) {
-            double boundedPrior =
-                    Math.max(range.minimumRecordsPerSecond,
-                            Math.min(range.maximumRecordsPerSecond, nominal));
-            factor = (weight * measured + (1 - weight) * boundedPrior) / nominal;
-        }
+        double prior = range == null ? measured : Math.max(range.minimumRecordsPerSecond,
+                Math.min(range.maximumRecordsPerSecond, nominal));
+        double factor = (measured + (1 - calibration.observationWeight) * (prior - measured)) / nominal;
         return factor > 0 && Double.isFinite(factor)
                 ? OptionalDouble.of(factor) : OptionalDouble.empty();
     }

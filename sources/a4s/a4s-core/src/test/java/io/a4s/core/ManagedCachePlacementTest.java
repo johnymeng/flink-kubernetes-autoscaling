@@ -38,12 +38,16 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ManagedCachePlacementTest {
     private static final long MIB = 1024L * 1024L;
     private static final CacheMemoryConversion ROCKSDB =
             new CacheMemoryConversion(new BigDecimal("2.5"), 3);
+    private static final ThroughputCalibration.CapacityEvidence SATURATED =
+            new ThroughputCalibration.CapacityEvidence(.98, .01, .01, .95, .20);
 
     @Test
     void reserves120MibPerTaskFor400MibAggregatePhysicalCacheAtP4() {
@@ -100,7 +104,7 @@ class ManagedCachePlacementTest {
     }
 
     @Test
-    void adjustableCalibrationMovesFixedPredictionsInBothDirections() {
+    void unboundedNominalPriorCannotMoveTheReferenceAwayFromTheObservedRate() {
         var original = onlineResize(160 * MIB, 25_000.0, 192 * MIB, 416 * MIB, null);
         var join = original.snapshot.operators.get(0);
         double fixed = new FixedLatencyModel(original.policy).predict(join, join.current).orElseThrow();
@@ -108,7 +112,7 @@ class ManagedCachePlacementTest {
             var request = calibrated(original, original.snapshot.executionGeneration, 1000L, records, true);
             var calibrated = new CalibratedLatencyModel(original.policy, request.throughputCalibrations.get("join"));
             double prediction = calibrated.predict(join, join.current).orElseThrow();
-            assertEquals(.25 * fixed + .75 * records, prediction, 1e-6);
+            assertEquals(records, prediction, 1e-6);
             assertEquals(records > fixed, prediction > fixed);
         }
     }
@@ -124,7 +128,8 @@ class ManagedCachePlacementTest {
             var calibration = new ThroughputCalibration(
                     original.snapshot.jobId, original.snapshot.executionGeneration,
                     join.current, 0, 1000, observed, true, .75,
-                    new ThroughputCalibration.ObservedRateRange(minimum, maximum));
+                    new ThroughputCalibration.ObservedRateRange(minimum, maximum),
+                    ThroughputCalibration.Kind.CAPACITY, SATURATED);
             double expected = .75 * observed + .25 * Math.max(minimum, Math.min(maximum, nominal));
             assertEquals(expected, new CalibratedLatencyModel(original.policy, calibration)
                     .predict(join, join.current).orElseThrow(), 1e-6);
@@ -138,8 +143,9 @@ class ManagedCachePlacementTest {
         var join = original.snapshot.operators.get(0);
         var calibration = new ThroughputCalibration(
                 original.snapshot.jobId, original.snapshot.executionGeneration,
-                join.current, 0, 1000, 25_000, true, .75,
-                new ThroughputCalibration.ObservedRateRange(25_000, 25_000));
+                join.current, 0, 1000, 25_000, false, .75,
+                new ThroughputCalibration.ObservedRateRange(25_000, 25_000),
+                ThroughputCalibration.Kind.CAPACITY, SATURATED);
         var request = new EvaluationRequest(original.schemaVersion, original.snapshot,
                 original.constraints, original.policy, original.previousState,
                 original.evaluatedAtMillis, null, null, Map.of("join", calibration));
@@ -165,14 +171,12 @@ class ManagedCachePlacementTest {
         assertEquals(A4sPolicy.CALIBRATED_MODEL_VERSION, plan.modelVersion);
         var join = plan.operators.get("join");
         assertEquals(192 * MIB, join.target.managedMemoryPerTaskBytes);
-        var operator = original.snapshot.operators.get(0);
-        double fixed = new FixedLatencyModel(original.policy).predict(operator, operator.current).orElseThrow();
-        assertEquals(4 * (.25 * fixed + .75 * 25_000), join.predictedRecordsPerSecond, 1e-6);
+        assertEquals(100_000.0, join.predictedRecordsPerSecond, 1e-6);
         assertTrue(planner.isApplicable(calibrated, plan, 1000L));
     }
 
     @Test
-    void holdsForUnbackloggedFutureExpiredOrOldGenerationCalibration() {
+    void holdsForFlowFutureExpiredOrOldGenerationCalibration() {
         var planner = new A4sPolicy();
         var original = onlineResize(160 * MIB, 25_000.0, 192 * MIB, 416 * MIB, null);
         var generation = original.snapshot.executionGeneration;
@@ -188,10 +192,59 @@ class ManagedCachePlacementTest {
         assertEquals(ScalingPlan.Action.INSUFFICIENT_METRICS, planner.evaluate(evaluatedLater).action);
     }
 
+    @Test
+    void recordedBacklogAndIdleJoinCannotTurnTwentyThousandIntoFortyThousand() {
+        var current = new OperatorConfiguration(2, 160 * MIB, 192 * MIB, 1.0);
+        var candidate = new OperatorConfiguration(4, 160 * MIB, 192 * MIB, 1.0);
+        var telemetry = new OperatorTelemetry(20_000.0, 20_000.0, 20_000.0, .2, .8, 0.0, null,
+                384 * MIB, 192 * MIB, null, null, null, null, null, null, 200L, Map.of(), 320 * MIB);
+        var join = new OperatorMetrics("join", "window", true, current, 2, 4, List.of(4), 4, true,
+                39_000.0, List.of(), OperatorMetrics.CapacityAxis.MEASURED_CACHE_BYTES,
+                List.of(new CachePoint(MIB, .75), new CachePoint(320 * MIB, .20),
+                        new CachePoint(640 * MIB, .19)), null, telemetry);
+        var policy = new PolicyConfiguration(PolicyConfiguration.Mode.CACHE, 4, 21.66254e-6,
+                69.62373e-6, 32 * MIB, null, ROCKSDB);
+        var original = request(join, 192 * MIB,
+                List.of(new Worker("a", 416 * MIB, 2.), new Worker("b", 416 * MIB, 2.)), policy);
+        // The legacy constructor had no capacity evidence even though it marked source backlog.
+        var flow = new ThroughputCalibration(original.snapshot.jobId, original.snapshot.executionGeneration,
+                current, 0, 1000, 20_000, true, .75,
+                new ThroughputCalibration.ObservedRateRange(20_000, 20_000));
+        var request = new EvaluationRequest(original.schemaVersion, original.snapshot, original.constraints,
+                original.policy, original.previousState, original.evaluatedAtMillis, null, null, Map.of("join", flow));
+        var plan = new A4sPolicy().evaluate(request);
+        assertEquals(20_000.0, flow.observedRecordsPerSecond());
+        assertEquals(ThroughputCalibration.Kind.REALIZED_FLOW, flow.kind);
+        assertEquals(ScalingPlan.Action.INSUFFICIENT_METRICS, plan.action);
+        assertTrue(plan.operators.isEmpty());
+        assertTrue(new CalibratedLatencyModel(policy, flow).predict(join, candidate).isEmpty());
+        assertThrows(IllegalArgumentException.class, () -> new ThroughputCalibration(
+                original.snapshot.jobId, original.snapshot.executionGeneration, current, 0, 1000,
+                20_000, true, .75, null, ThroughputCalibration.Kind.CAPACITY,
+                new ThroughputCalibration.CapacityEvidence(.20, .80, 0., 1., .2)));
+    }
+
+    @Test
+    void rejectsHistoricalRangesThatSpanDifferentRegimes() {
+        var original = onlineResize(160 * MIB, 25_000.0, 192 * MIB, 416 * MIB, null);
+        var join = original.snapshot.operators.get(0);
+        var mixed = new ThroughputCalibration(original.snapshot.jobId, original.snapshot.executionGeneration,
+                join.current, 0, 1000, 53_333, true, .75,
+                new ThroughputCalibration.ObservedRateRange(40_000, 80_000),
+                ThroughputCalibration.Kind.CAPACITY, SATURATED);
+        var request = new EvaluationRequest(original.schemaVersion, original.snapshot,
+                original.constraints, original.policy, original.previousState,
+                original.evaluatedAtMillis, null, null, Map.of("join", mixed));
+        assertTrue(new CalibratedLatencyModel(request.policy, mixed).predict(join, join.current).isEmpty());
+        assertEquals(ScalingPlan.Action.INSUFFICIENT_METRICS, new A4sPolicy().evaluate(request).action);
+    }
+
     private static EvaluationRequest calibrated(
             EvaluationRequest original, String generation, long end, long records, boolean backlogged) {
         var window = new ThroughputCalibration(original.snapshot.jobId, generation,
-                original.snapshot.operators.get(0).current, 0, end, records, backlogged, .75);
+                original.snapshot.operators.get(0).current, 0, end, records, backlogged, .75, null,
+                backlogged ? ThroughputCalibration.Kind.CAPACITY : ThroughputCalibration.Kind.REALIZED_FLOW,
+                backlogged ? SATURATED : null);
         return new EvaluationRequest(original.schemaVersion, original.snapshot, original.constraints,
                 original.policy, original.previousState, original.evaluatedAtMillis, null, null, Map.of("join", window));
     }
@@ -258,6 +311,59 @@ class ManagedCachePlacementTest {
         assertEquals(1_280 * MIB, join.targetTotalCacheBytes.longValue());
         assertEquals(84_000.0, join.predictedRecordsPerSecond, 1e-6);
         assertTrue(planner.isApplicable(request, plan, 1000L));
+    }
+
+    @Test
+    void probesRequestedPlacementWithAnUnchangedCacheAndNoPredictedThroughput() {
+        var planner = new A4sPolicy();
+        var request = placementProbe(true, 416 * MIB, 192 * MIB, 25_000, true);
+        var plan = planner.evaluate(request);
+        assertEquals(ScalingPlan.Action.RESCALE, plan.action);
+        var join = plan.operators.get("join");
+        assertEquals(4, join.target.parallelism);
+        assertEquals(192 * MIB, join.target.managedMemoryPerTaskBytes);
+        assertEquals(160 * MIB, join.target.cachePerTaskBytes);
+        assertNull(join.predictedRecordsPerSecond);
+        assertNull(join.modeledMinimumTotalCacheBytes);
+        assertTrue(planner.isApplicable(request, plan, 1000));
+    }
+
+    @Test
+    void refusesPlacementProbeWithoutOptInFreshCapacityOrEnoughResources() {
+        var planner = new A4sPolicy();
+        for (var request : List.of(
+                placementProbe(false, 416 * MIB, 192 * MIB, 25_000, true),
+                placementProbe(true, 416 * MIB - 1, 192 * MIB, 25_000, true),
+                placementProbe(true, 416 * MIB, 192 * MIB - 1, 25_000, true),
+                placementProbe(true, 416 * MIB, 192 * MIB, 80_000, true),
+                placementProbe(true, 416 * MIB, 192 * MIB, 25_000, false))) {
+            assertEquals(ScalingPlan.Action.INFEASIBLE_CONFIGURATION, planner.evaluate(request).action);
+        }
+    }
+
+    private static EvaluationRequest placementProbe(boolean enabled, long workerBytes,
+            long managedLimit, long measuredRate, boolean nativeWindow) {
+        var original = onlineResize(160 * MIB, measuredRate, managedLimit, workerBytes, null);
+        var old = original.snapshot.operators.get(0);
+        var telemetry = new OperatorTelemetry(
+                null, null, (double) measuredRate, null, null, null, null, 208 * MIB, 208 * MIB,
+                null, null, null, null, null, null, null, Map.of("0", "worker-a"), 160 * MIB);
+        var join = new OperatorMetrics(old.operatorId, old.operatorType, old.stateful, old.current,
+                old.minParallelism, old.maxParallelism, old.permittedParallelisms, old.startingParallelism,
+                old.cacheSensitive, old.targetRecordsPerSecond, old.upstreamOperators, old.capacityAxis,
+                old.missRateCurve, old.histogram, telemetry);
+        var placed = request(join, managedLimit, original.snapshot.workers, original.policy);
+        var constraints = new ScalingConstraints(0, Long.MAX_VALUE, null, managedLimit, 4.0,
+                0, 1000, null, null, null, false, enabled);
+        var calibration = new ThroughputCalibration(placed.snapshot.jobId,
+                placed.snapshot.executionGeneration, join.current, 999, 1000, measuredRate / 1000,
+                true, .75, new ThroughputCalibration.ObservedRateRange(measuredRate, measuredRate),
+                ThroughputCalibration.Kind.CAPACITY, SATURATED,
+                nativeWindow ? new ThroughputCalibration.ObservedTiming(
+                        measuredRate, 1000, 1_000_000, 1_000_000, 0) : null,
+                nativeWindow ? new ThroughputCalibration.ReferenceRegime(999, measuredRate, 1, 15) : null);
+        return new EvaluationRequest(placed.schemaVersion, placed.snapshot, constraints, placed.policy,
+                placed.previousState, placed.evaluatedAtMillis, null, null, Map.of("join", calibration));
     }
 
     private static EvaluationRequest steadyOnlineRequest(int limit, double targetRate) {

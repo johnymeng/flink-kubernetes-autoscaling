@@ -1,0 +1,273 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+
+package io.a4s.core;
+
+import io.a4s.api.CacheMemoryConversion;
+import io.a4s.api.CachePoint;
+import io.a4s.api.ClusterSnapshot;
+import io.a4s.api.EvaluationRequest;
+import io.a4s.api.JointWriteDemand;
+import io.a4s.api.OperatorConfiguration;
+import io.a4s.api.OperatorDecision;
+import io.a4s.api.OperatorMetrics;
+import io.a4s.api.OperatorTelemetry;
+import io.a4s.api.PlatformCapabilities;
+import io.a4s.api.PolicyConfiguration;
+import io.a4s.api.PolicyState;
+import io.a4s.api.ScalingConstraints;
+import io.a4s.api.ScalingPlan;
+import io.a4s.api.ThroughputCalibration;
+import io.a4s.api.Worker;
+import org.junit.jupiter.api.Test;
+
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class JointResourcePlannerTest {
+    private static final long MIB = 1L << 20;
+    private static final long NOW = 100_000;
+    private static final CacheMemoryConversion CONVERSION =
+            new CacheMemoryConversion(new BigDecimal("2.5"), 3);
+    private static final List<Worker> TWO_WORKERS = List.of(worker("one"), worker("two"));
+
+    @Test
+    void sizesBothResourcesFromQualifiedCapacityAndBalancesWorkerDemand() {
+        var twoWorkers = plan(request(TWO_WORKERS, true, NOW - 1_000, 192 * MIB), null);
+        assertEquals(3, twoWorkers.target.parallelism);
+        assertEquals(128 * MIB, twoWorkers.target.managedMemoryPerTaskBytes);
+        assertTrue(twoWorkers.predictedRecordsPerSecond >= 50_000);
+        assertFalse(A4sPolicy.isBacklogScaleUpTrial(
+                twoWorkers.limitingResource, twoWorkers.predictedRecordsPerSecond));
+
+        var threeWorkers = plan(request(List.of(worker("one"), worker("two"), worker("three")),
+                true, NOW - 1_000, 192 * MIB), null);
+        assertEquals(3, threeWorkers.target.parallelism);
+        assertEquals(64 * MIB, threeWorkers.target.managedMemoryPerTaskBytes);
+    }
+
+    @Test
+    void flowCanOnlySizeMemoryForAnAlreadyAuthorizedParallelismTrial() {
+        var request = request(TWO_WORKERS, false, NOW - 1_000, 192 * MIB);
+        assertNull(plan(request, null));
+        var target = allocation(3, 64 * MIB);
+        var backlogTrial = new OperatorDecision(target, target.totalCacheBytes(), null,
+                null, null, A4sPolicy.BACKLOG_SCALE_UP_TRIAL);
+        var decision = plan(request, List.of(backlogTrial));
+        assertEquals(3, decision.target.parallelism);
+        assertEquals(128 * MIB, decision.target.managedMemoryPerTaskBytes);
+        assertNull(decision.predictedRecordsPerSecond);
+        assertTrue(A4sPolicy.isBacklogScaleUpTrial(
+                decision.limitingResource, decision.predictedRecordsPerSecond));
+    }
+
+    @Test
+    void rejectsStaleWriteEvidenceUnmeasuredWorkerSpreadAndInsufficientMemory() {
+        assertNull(plan(request(TWO_WORKERS, true, NOW - 12_001, 192 * MIB), null));
+        assertNull(plan(request(TWO_WORKERS, true, NOW - 1_000, 70 * MIB), null));
+        var mixed = List.of(worker("one"), new Worker("two", 1_200 * MIB, 2.0));
+        assertNull(plan(request(mixed, true, NOW - 1_000, 192 * MIB), null));
+    }
+
+    @Test
+    void usesMeasuredDemandAboveOneBufferStepWhenItFitsTheReservationCap() {
+        var target = allocation(3, 64 * MIB);
+        var backlogTrial = List.of(new OperatorDecision(target, target.totalCacheBytes(), null,
+                null, null, A4sPolicy.BACKLOG_SCALE_UP_TRIAL));
+        var request = request(TWO_WORKERS, false, NOW - 1_000, 192 * MIB, 11_000_000);
+        var decision = plan(request, backlogTrial);
+        assertEquals(146 * MIB, decision.target.managedMemoryPerTaskBytes);
+        assertNull(decision.predictedRecordsPerSecond);
+
+        var tooSmall = request(TWO_WORKERS, false, NOW - 1_000, 145 * MIB, 11_000_000);
+        assertNull(plan(tooSmall, backlogTrial));
+    }
+
+    @Test
+    void reservesForPersistentCompactionWithoutCreditingItAsProcessingCapacity() {
+        var clear = request(TWO_WORKERS, true, NOW - 1_000, 192 * MIB);
+        var debt = request(TWO_WORKERS, true, NOW - 1_000, 192 * MIB, 14_400_000, 240 * MIB);
+        var baseline = plan(clear, null);
+        var pressured = plan(debt, null);
+        assertEquals(baseline.target.parallelism, pressured.target.parallelism);
+        assertEquals(192 * MIB, pressured.target.managedMemoryPerTaskBytes);
+        assertEquals(baseline.predictedRecordsPerSecond, pressured.predictedRecordsPerSecond);
+    }
+
+    @Test
+    void probesTheLargestPermittedShapeWhenThereIsWriteHeadroomWithoutAQualifiedCapacity() {
+        var request = request(TWO_WORKERS, true, NOW - 1_000, 192 * MIB, 5_600_000, null, 6_000);
+        var policy = new A4sPolicy();
+        var plan = policy.evaluate(request);
+        assertEquals(ScalingPlan.Action.RESCALE, plan.action);
+        var decision = plan.operators.get("stateful");
+        assertEquals(JointResourcePlanner.PROBE, decision.limitingResource);
+        assertEquals(4, decision.target.parallelism);
+        assertEquals(192 * MIB, decision.target.managedMemoryPerTaskBytes);
+        assertNull(decision.predictedRecordsPerSecond);
+        assertTrue(A4sPolicy.isBacklogScaleUpTrial(decision.limitingResource, null));
+        assertTrue(policy.isApplicable(request, plan, NOW));
+    }
+
+    @Test
+    void doesNotProbeWhenTheCapCannotCoverWritesEvenWithoutHeadroom() {
+        var request = request(TWO_WORKERS, true, NOW - 1_000, 192 * MIB, 4_500_000, null, 6_000);
+        assertNull(plan(request, null));
+    }
+
+    @Test
+    void usesMeasuredReadCacheGrowthWhenAWriteProjectionExceedsTheCap() {
+        var request = request(TWO_WORKERS, true, NOW - 1_000, 192 * MIB, 4_500_000, null, 6_000);
+        var decision = plan(withMeasuredCachePressure(request, false), null);
+        assertEquals(JointResourcePlanner.PROBE, decision.limitingResource);
+        assertEquals(4, decision.target.parallelism);
+        assertEquals(128 * MIB, decision.target.managedMemoryPerTaskBytes);
+        assertNull(decision.predictedRecordsPerSecond);
+    }
+
+    @Test
+    void sizesTheBacklogProbeForAFeasibleUnevenPlacement() {
+        var request = request(TWO_WORKERS, false, NOW - 1_000, 192 * MIB, 5_600_000, null, 6_000);
+        request = withMeasuredCachePressure(request, true);
+        var target = allocation(3, 64 * MIB);
+        var fallback = new OperatorDecision(target, target.totalCacheBytes(), null,
+                null, null, A4sPolicy.BACKLOG_SCALE_UP_TRIAL);
+        var decisions = JointResourcePlanner.scaleUp(request, List.of(fallback), op -> true, choices -> true);
+        assertEquals(JointResourcePlanner.PROBE, decisions.get(0).limitingResource);
+        assertEquals(4, decisions.get(0).target.parallelism);
+        assertEquals(192 * MIB, decisions.get(0).target.managedMemoryPerTaskBytes);
+        assertNull(decisions.get(0).predictedRecordsPerSecond);
+    }
+
+    private static EvaluationRequest withMeasuredCachePressure(EvaluationRequest request, boolean skew) {
+        var original = request.snapshot.operators.get(0);
+        long cache = original.current.totalCacheBytes();
+        var old = original.telemetry;
+        var pressure = new OperatorTelemetry(6_000.0, null, null, .99, .01, 0.0,
+                null, 180 * MIB, 180 * MIB, cache, null, 60L, 40L,
+                null, null, null, old.taskPlacement, cache);
+        var stateful = new OperatorMetrics("stateful", "vertex", true, original.current,
+                1, 4, List.of(1, 2, 3, 4), 2, true, 50_000.0, List.of(),
+                OperatorMetrics.CapacityAxis.MEASURED_CACHE_BYTES,
+                List.of(new CachePoint(cache, .5), new CachePoint(cache * 2 + 1, .2)), null, pressure);
+        var sourceTelemetry = new OperatorTelemetry(null, null, null, null, null, null,
+                null, 360 * MIB, 180 * MIB, null, null, null, null,
+                null, null, null, Map.of("0", "one", "1", "one"), null);
+        var source = new OperatorMetrics("source", "source", false,
+                new OperatorConfiguration(2, null, 64 * MIB, 1.0), 2, 2, List.of(2), 2, false,
+                null, List.of(), null, List.of(), null, sourceTelemetry);
+        var snapshot = new ClusterSnapshot("job", "snapshot", "generation", NOW, 60_000, NOW,
+                true, skew ? List.of(stateful, source) : List.of(stateful), request.snapshot.workers,
+                null, null, false, request.snapshot.capabilities);
+        return new EvaluationRequest(EvaluationRequest.SCHEMA_VERSION, snapshot, request.constraints,
+                request.policy, request.previousState, NOW, null, null, request.throughputCalibrations,
+                null, null, request.jointWriteDemands);
+    }
+
+    @Test
+    void policyChecksCapacityCalibrationGenerationBeforeRecommendingACombinedChange() {
+        var planner = new A4sPolicy();
+        var request = request(TWO_WORKERS, true, NOW - 1_000, 192 * MIB);
+        var plan = planner.evaluate(request);
+        assertEquals(ScalingPlan.Action.RESCALE, plan.action);
+        assertEquals(JointResourcePlanner.TRIAL, plan.operators.get("stateful").limitingResource);
+        assertTrue(planner.isApplicable(request, plan, NOW));
+
+        var valid = request.throughputCalibrations.get("stateful");
+        var wrongAttempt = new ThroughputCalibration(valid.jobId, "previous", valid.allocation,
+                valid.windowStartMillis, valid.windowEndMillis, valid.records, valid.backlogged,
+                valid.observationWeight, valid.localRateRange, valid.kind, valid.capacityEvidence,
+                valid.observedTiming, valid.referenceRegime);
+        var mismatched = new EvaluationRequest(EvaluationRequest.SCHEMA_VERSION, request.snapshot,
+                request.constraints, request.policy, request.previousState, NOW, null, null,
+                Map.of("stateful", wrongAttempt), null, null, request.jointWriteDemands);
+        assertEquals(ScalingPlan.Action.INSUFFICIENT_METRICS, planner.evaluate(mismatched).action);
+        assertFalse(planner.isApplicable(mismatched, plan, NOW));
+    }
+
+    private static OperatorDecision plan(EvaluationRequest request, List<OperatorDecision> backlogTrial) {
+        var decisions = JointResourcePlanner.scaleUp(request, backlogTrial, operator -> true, choices -> true);
+        return decisions == null ? null : decisions.get(0);
+    }
+
+    private static Worker worker(String id) {
+        return new Worker(id, 1_200 * MIB, 3.0);
+    }
+
+    private static OperatorConfiguration allocation(int parallelism, long managed) {
+        return new OperatorConfiguration(parallelism, CONVERSION.cacheBytesForManaged(managed), managed, 1.0);
+    }
+
+    private static EvaluationRequest request(List<Worker> workers, boolean capacity, long writeEnd, long cap) {
+        return request(workers, capacity, writeEnd, cap, 14_400_000);
+    }
+
+    private static EvaluationRequest request(List<Worker> workers, boolean capacity, long writeEnd, long cap,
+            double peakWrites) {
+        return request(workers, capacity, writeEnd, cap, peakWrites, null);
+    }
+
+    private static EvaluationRequest request(List<Worker> workers, boolean capacity, long writeEnd, long cap,
+            double peakWrites, Long pressureDebt) {
+        return request(workers, capacity, writeEnd, cap, peakWrites, pressureDebt, 24_000);
+    }
+
+    private static EvaluationRequest request(List<Worker> workers, boolean capacity, long writeEnd, long cap,
+            double peakWrites, Long pressureDebt, long observedRate) {
+        var allocation = allocation(1, 64 * MIB);
+        var telemetry = new OperatorTelemetry(
+                null, null, null, null, null, null, null, 180 * MIB, 180 * MIB,
+                null, null, null, null, null, null, null,
+                Map.of("0", "one"), allocation.totalCacheBytes());
+        var operator = new OperatorMetrics("stateful", "vertex", true, allocation,
+                1, 4, List.of(1, 2, 3, 4), 2, true, 50_000.0, List.of(),
+                OperatorMetrics.CapacityAxis.MEASURED_CACHE_BYTES, List.of(new CachePoint(0, .5)),
+                null, telemetry);
+        var support = PlatformCapabilities.Support.WITH_RESTART;
+        var capabilities = new PlatformCapabilities(Map.of(
+                PlatformCapabilities.Action.PARALLELISM, support,
+                PlatformCapabilities.Action.CACHE_PER_TASK, support,
+                PlatformCapabilities.Action.MANAGED_MEMORY_PER_TASK, support,
+                PlatformCapabilities.Action.STATEFUL_RECOVERY, support));
+        var snapshot = new ClusterSnapshot("job", "snapshot", "generation", NOW, 60_000, NOW,
+                true, List.of(operator), workers, null, null, false, capabilities);
+        var constraints = new ScalingConstraints(0, Long.MAX_VALUE, null, 192 * MIB, 9.0,
+                0, 60_000, null, null, null, false, true);
+        var policy = new PolicyConfiguration(PolicyConfiguration.Mode.CACHE, 4, .00001, .00005,
+                0, null, CONVERSION);
+        var timing = new ThroughputCalibration.ObservedTiming(observedRate, 99_000, 20_000_000_000L,
+                20_000_000_000L, 0);
+        var regime = new ThroughputCalibration.ReferenceRegime(89_000, observedRate, 2, 15_000);
+        var calibrated = new ThroughputCalibration("job", "generation", allocation, 79_000, 99_000,
+                observedRate * 20, capacity, .75, new ThroughputCalibration.ObservedRateRange(observedRate, observedRate),
+                capacity ? ThroughputCalibration.Kind.CAPACITY : ThroughputCalibration.Kind.REALIZED_FLOW,
+                capacity ? new ThroughputCalibration.CapacityEvidence(.98, .02, .01, .95, .2) : null,
+                timing, regime);
+        var writes = new JointWriteDemand("generation", allocation, writeEnd - 20_000, writeEnd, 600,
+                peakWrites, .8, cap, pressureDebt);
+        return new EvaluationRequest(EvaluationRequest.SCHEMA_VERSION, snapshot, constraints, policy,
+                new PolicyState(1, null), NOW, null, null, Map.of("stateful", calibrated),
+                null, null, Map.of("stateful", writes));
+    }
+}

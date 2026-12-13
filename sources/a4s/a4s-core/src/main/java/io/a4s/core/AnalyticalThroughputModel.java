@@ -26,6 +26,16 @@ public final class AnalyticalThroughputModel {
     public static Estimate estimate(AnalyticalCostProfile candidate) {
         double rate = candidate.allocation.parallelism / candidate.foregroundSecondsPerInput();
         String limit = "FOREGROUND";
+        if (candidate.taskDemands != null) {
+            rate = Double.POSITIVE_INFINITY;
+            for (var task : candidate.taskDemands) {
+                double share = task.inputFraction * task.secondsPerInput();
+                if (share > 0 && 1 / share < rate) {
+                    rate = 1 / share;
+                    limit = "TASK:" + task.workerId;
+                }
+            }
+        }
         double additionalEvents = candidate.rocksDbWriteBuffer == null
                 ? 0
                 : candidate.rocksDbWriteBuffer.flushFrequencyMultiplier(
@@ -48,6 +58,13 @@ public final class AnalyticalThroughputModel {
                 if (cpuRate < rate) {
                     rate = cpuRate;
                     limit = "CPU:" + worker.workerId;
+                }
+            }
+            if (worker.networkBytesPerInput != null && worker.networkBytesPerInput > 0) {
+                double networkRate = worker.availableNetworkBytesPerSecond / worker.networkBytesPerInput;
+                if (networkRate < rate) {
+                    rate = networkRate;
+                    limit = "NETWORK:" + worker.workerId;
                 }
             }
             if (ssdSeconds > 0) {
@@ -93,7 +110,17 @@ public final class AnalyticalThroughputModel {
                 }
             }
         }
-        return new Estimate(rate, limit, unthrottled, firstPressure);
+        var flow = candidate.flowAvailability;
+        Double realized = null;
+        if (flow != null) {
+            long activeMillis = flow.horizonMillis - flow.synchronousBlockedMillis
+                    - flow.recoveryUnavailableMillis;
+            double activeFraction = activeMillis / (double) flow.horizonMillis;
+            double input = flow.availableInputRecordsPerSecond + 1000.0 * flow.bufferedInputRecords
+                    / flow.horizonMillis;
+            realized = Math.min(rate * activeFraction, Math.min(input, flow.availableOutputRecordsPerSecond));
+        }
+        return new Estimate(rate, limit, unthrottled, firstPressure, realized);
     }
 
     public static final class Estimate {
@@ -101,16 +128,19 @@ public final class AnalyticalThroughputModel {
         public final String limitingResource;
         public final double unthrottledRecordsPerSecond;
         public final double firstWritePressureAfterSeconds;
+        public final Double realizedRecordsPerSecond;
 
         private Estimate(
                 double recordsPerSecond,
                 String limitingResource,
                 double unthrottledRecordsPerSecond,
-                double firstWritePressureAfterSeconds) {
+                double firstWritePressureAfterSeconds,
+                Double realizedRecordsPerSecond) {
             this.recordsPerSecond = recordsPerSecond;
             this.limitingResource = limitingResource;
             this.unthrottledRecordsPerSecond = unthrottledRecordsPerSecond;
             this.firstWritePressureAfterSeconds = firstWritePressureAfterSeconds;
+            this.realizedRecordsPerSecond = realizedRecordsPerSecond;
         }
     }
 }

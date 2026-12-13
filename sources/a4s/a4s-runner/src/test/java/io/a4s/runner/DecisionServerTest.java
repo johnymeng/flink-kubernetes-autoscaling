@@ -17,6 +17,9 @@
 
 package io.a4s.runner;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 import io.a4s.api.CachePoint;
@@ -77,13 +80,29 @@ class DecisionServerTest {
         var legacy = new ThroughputCalibration("job", "generation", allocation, 0, 1000, 50, true, .75);
         byte[] earlier = Wire.encode(legacy);
         assertFalse(new String(earlier, StandardCharsets.UTF_8).contains("localRateRange"));
-        assertNull(Wire.decode(earlier, ThroughputCalibration.class).localRateRange);
+        var mapper = new ObjectMapper();
+        var priorRecording = (ObjectNode) mapper.readTree(earlier);
+        assertEquals("REALIZED_FLOW", priorRecording.remove("kind").asText());
+        var decodedPrior = Wire.decode(mapper.writeValueAsBytes(priorRecording), ThroughputCalibration.class);
+        assertNull(decodedPrior.localRateRange);
+        assertEquals(ThroughputCalibration.Kind.REALIZED_FLOW, decodedPrior.kind);
+        assertFalse(decodedPrior.supportsCapacityProjection());
 
         var local = new ThroughputCalibration("job", "generation", allocation, 0, 1000, 50, true, .75,
-                new ThroughputCalibration.ObservedRateRange(40, 60));
+                new ThroughputCalibration.ObservedRateRange(50, 60), ThroughputCalibration.Kind.CAPACITY,
+                new ThroughputCalibration.CapacityEvidence(.98, .01, .01, .94, .2),
+                new ThroughputCalibration.ObservedTiming(51, 950, 980_000_000, 1_000_000_000, 50),
+                new ThroughputCalibration.ReferenceRegime(400, 60, 2, 15_000));
         var decoded = Wire.decode(Wire.encode(local), ThroughputCalibration.class);
-        assertEquals(50.0, decoded.observedRecordsPerSecond());
-        assertEquals(40.0, decoded.localRateRange.minimumRecordsPerSecond);
+        assertTrue(decoded.supportsCapacityProjection());
+        assertEquals(.94, decoded.capacityEvidence.minTaskInputRateRatio);
+        assertEquals(51.0, decoded.observedRecordsPerSecond());
+        assertEquals(950L, decoded.oldestEndMillis());
+        assertEquals(50L, decoded.observedTiming.maxEndpointSkewMillis);
+        assertEquals(50.0, decoded.localRateRange.minimumRecordsPerSecond);
+        assertEquals(15_000L, decoded.referenceRegime.forecastHorizonMillis);
+        assertEquals(400L, decoded.referenceRegime.latestWindowStartMillis);
+        assertEquals(2, decoded.referenceRegime.windowCount);
         assertEquals(60.0, decoded.localRateRange.maximumRecordsPerSecond);
     }
 

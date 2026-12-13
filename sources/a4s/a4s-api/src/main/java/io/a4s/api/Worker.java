@@ -18,20 +18,48 @@
 package io.a4s.api;
 
 import java.beans.ConstructorProperties;
+import java.util.Objects;
 
 /** Optional observed allocatable resources advertised by a worker. */
 public final class Worker {
     public final String workerId;
     public final long allocatableBytes;
     public final double allocatableCpuCores;
+    /** Optional upper memory bound when the platform reports truncated capacity. */
+    public final Long placementUpperBytes;
 
-    @ConstructorProperties({"workerId", "allocatableBytes", "allocatableCpuCores"})
     public Worker(String workerId, long allocatableBytes, double allocatableCpuCores) {
+        this(workerId, allocatableBytes, allocatableCpuCores, null);
+    }
+
+    @ConstructorProperties({"workerId", "allocatableBytes", "allocatableCpuCores", "placementUpperBytes"})
+    public Worker(String workerId, long allocatableBytes, double allocatableCpuCores, Long placementUpperBytes) {
         Checks.identity(workerId, "workerId");
         Checks.nonnegative(allocatableBytes, "allocatableBytes");
         Checks.nonnegative(allocatableCpuCores, "allocatableCpuCores");
         this.workerId = workerId;
         this.allocatableBytes = allocatableBytes;
         this.allocatableCpuCores = allocatableCpuCores;
+        Checks.require(placementUpperBytes == null || placementUpperBytes >= allocatableBytes,
+                "Invalid upper placement capacity");
+        this.placementUpperBytes = placementUpperBytes;
+    }
+    @Override
+    public boolean equals(Object other) {
+        if (other == this) {
+            return true;
+        }
+        if (!(other instanceof Worker)) {
+            return false;
+        }
+        var worker = (Worker) other;
+        return workerId.equals(worker.workerId) && allocatableBytes == worker.allocatableBytes
+                && Double.compare(allocatableCpuCores, worker.allocatableCpuCores) == 0
+                && Objects.equals(placementUpperBytes, worker.placementUpperBytes);
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(workerId, allocatableBytes, allocatableCpuCores, placementUpperBytes);
     }
 }

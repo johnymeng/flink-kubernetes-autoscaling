@@ -28,6 +28,9 @@ public final class OperatorDecision {
     public final Double predictedRecordsPerSecond;
     public final Double predictionUncertainty;
     public final String limitingResource;
+    /** Expected flow over the forecast horizon if an input and phase model was supplied. */
+    public final Double predictedRealizedRecordsPerSecond;
+    public final Long forecastHorizonMillis;
 
     public OperatorDecision(
             OperatorConfiguration target,
@@ -39,13 +42,20 @@ public final class OperatorDecision {
                 predictedRecordsPerSecond, predictionUncertainty, null);
     }
 
+    public OperatorDecision(
+            OperatorConfiguration target, Long targetTotalCacheBytes, Long modeledMinimumTotalCacheBytes,
+            Double predictedRecordsPerSecond, Double predictionUncertainty, String limitingResource) {
+        this(target, targetTotalCacheBytes, modeledMinimumTotalCacheBytes, predictedRecordsPerSecond,
+                predictionUncertainty, limitingResource, null, null);
+    }
+
     @ConstructorProperties({
         "target",
         "targetTotalCacheBytes",
         "modeledMinimumTotalCacheBytes",
         "predictedRecordsPerSecond",
         "predictionUncertainty",
-        "limitingResource"
+        "limitingResource", "predictedRealizedRecordsPerSecond", "forecastHorizonMillis"
     })
     public OperatorDecision(
             OperatorConfiguration target,
@@ -53,7 +63,9 @@ public final class OperatorDecision {
             Long modeledMinimumTotalCacheBytes,
             Double predictedRecordsPerSecond,
             Double predictionUncertainty,
-            String limitingResource) {
+            String limitingResource,
+            Double predictedRealizedRecordsPerSecond,
+            Long forecastHorizonMillis) {
         Objects.requireNonNull(target, "target");
         Checks.require(
                 Objects.equals(targetTotalCacheBytes, target.totalCacheBytes()),
@@ -67,5 +79,13 @@ public final class OperatorDecision {
         this.predictedRecordsPerSecond = predictedRecordsPerSecond;
         this.predictionUncertainty = predictionUncertainty;
         this.limitingResource = limitingResource;
+        Checks.nonnegative(predictedRealizedRecordsPerSecond, "predictedRealizedRecordsPerSecond");
+        Checks.require(forecastHorizonMillis == null || forecastHorizonMillis > 0, "Invalid forecast horizon");
+        Checks.require(predictedRealizedRecordsPerSecond == null
+                        || forecastHorizonMillis != null && predictedRecordsPerSecond != null
+                                && predictedRealizedRecordsPerSecond <= predictedRecordsPerSecond,
+                "Realized flow requires a compatible capacity and horizon");
+        this.predictedRealizedRecordsPerSecond = predictedRealizedRecordsPerSecond;
+        this.forecastHorizonMillis = forecastHorizonMillis;
     }
 }

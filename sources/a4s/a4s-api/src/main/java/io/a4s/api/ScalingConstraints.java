@@ -32,20 +32,9 @@ public final class ScalingConstraints {
     public final Double latencyObjectiveMillis;
     public final Long backlogRecoveryMillis;
     public final boolean requiresPlacement;
+    /** Allow a budget-checked scale-up to learn capacity at an unmeasured placement. */
+    public final boolean allowUnmeasuredScaleUp;
 
-    @ConstructorProperties({
-        "minCachePerTaskBytes",
-        "maxCachePerTaskBytes",
-        "totalCacheBudgetBytes",
-        "maxManagedMemoryPerTaskBytes",
-        "cpuBudgetCores",
-        "cooldownMillis",
-        "maxSnapshotAgeMillis",
-        "maxDowntimeMillis",
-        "latencyObjectiveMillis",
-        "backlogRecoveryMillis",
-        "requiresPlacement"
-    })
     public ScalingConstraints(
             long minCachePerTaskBytes,
             long maxCachePerTaskBytes,
@@ -58,6 +47,39 @@ public final class ScalingConstraints {
             Double latencyObjectiveMillis,
             Long backlogRecoveryMillis,
             boolean requiresPlacement) {
+        this(minCachePerTaskBytes, maxCachePerTaskBytes, totalCacheBudgetBytes,
+                maxManagedMemoryPerTaskBytes, cpuBudgetCores, cooldownMillis,
+                maxSnapshotAgeMillis, maxDowntimeMillis, latencyObjectiveMillis,
+                backlogRecoveryMillis, requiresPlacement, false);
+    }
+
+    @ConstructorProperties({
+        "minCachePerTaskBytes",
+        "maxCachePerTaskBytes",
+        "totalCacheBudgetBytes",
+        "maxManagedMemoryPerTaskBytes",
+        "cpuBudgetCores",
+        "cooldownMillis",
+        "maxSnapshotAgeMillis",
+        "maxDowntimeMillis",
+        "latencyObjectiveMillis",
+        "backlogRecoveryMillis",
+        "requiresPlacement",
+        "allowUnmeasuredScaleUp"
+    })
+    public ScalingConstraints(
+            long minCachePerTaskBytes,
+            long maxCachePerTaskBytes,
+            Long totalCacheBudgetBytes,
+            Long maxManagedMemoryPerTaskBytes,
+            Double cpuBudgetCores,
+            long cooldownMillis,
+            long maxSnapshotAgeMillis,
+            Long maxDowntimeMillis,
+            Double latencyObjectiveMillis,
+            Long backlogRecoveryMillis,
+            boolean requiresPlacement,
+            Boolean allowUnmeasuredScaleUp) {
         Checks.require(
                 minCachePerTaskBytes >= 0 && maxCachePerTaskBytes >= minCachePerTaskBytes,
                 "Invalid cache bounds");
@@ -80,5 +102,6 @@ public final class ScalingConstraints {
         this.latencyObjectiveMillis = latencyObjectiveMillis;
         this.backlogRecoveryMillis = backlogRecoveryMillis;
         this.requiresPlacement = requiresPlacement;
+        this.allowUnmeasuredScaleUp = Boolean.TRUE.equals(allowUnmeasuredScaleUp);
     }
 }

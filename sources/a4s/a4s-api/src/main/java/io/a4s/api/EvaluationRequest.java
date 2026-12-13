@@ -40,8 +40,15 @@ public final class EvaluationRequest {
     public final Map<String, List<ServiceTimeObservation>> serviceTimeObservations;
     /** Optional analytical candidate demands, keyed by cache-sensitive operator. */
     public final Map<String, List<AnalyticalCostProfile>> analyticalCostProfiles;
-    /** Optional backlogged reference windows, keyed by cache-sensitive operator. */
+    /** Optional reference windows with an explicit flow or capacity meaning. */
     public final Map<String, ThroughputCalibration> throughputCalibrations;
+    public final AnalyticalEvidence analyticalEvidence;
+    /** Optional live evidence for a bounded same-parallelism managed-memory trial. */
+    public final Map<String, CompactionBacklog> compactionBacklogs;
+    /** Optional write-demand observations for joint scale-up planning. */
+    public final Map<String, JointWriteDemand> jointWriteDemands;
+    /** Native cache timing windows supplement the calibrated MRC model. */
+    public final Map<String, CacheTimingWindow> cacheTimingWindows;
 
     public EvaluationRequest(
             int schemaVersion,
@@ -79,6 +86,64 @@ public final class EvaluationRequest {
                 serviceTimeObservations, analyticalCostProfiles, null);
     }
 
+    public EvaluationRequest(
+            int schemaVersion, ClusterSnapshot snapshot, ScalingConstraints constraints,
+            PolicyConfiguration policy, PolicyState previousState, long evaluatedAtMillis,
+            Map<String, List<ServiceTimeObservation>> serviceTimeObservations,
+            Map<String, List<AnalyticalCostProfile>> analyticalCostProfiles,
+            Map<String, ThroughputCalibration> throughputCalibrations) {
+        this(schemaVersion, snapshot, constraints, policy, previousState, evaluatedAtMillis,
+                serviceTimeObservations, analyticalCostProfiles, throughputCalibrations, null);
+    }
+
+    public EvaluationRequest(
+            int schemaVersion, ClusterSnapshot snapshot, ScalingConstraints constraints,
+            PolicyConfiguration policy, PolicyState previousState, long evaluatedAtMillis,
+            Map<String, List<ServiceTimeObservation>> serviceTimeObservations,
+            Map<String, List<AnalyticalCostProfile>> analyticalCostProfiles,
+            Map<String, ThroughputCalibration> throughputCalibrations,
+            AnalyticalEvidence analyticalEvidence) {
+        this(schemaVersion, snapshot, constraints, policy, previousState, evaluatedAtMillis,
+                serviceTimeObservations, analyticalCostProfiles, throughputCalibrations,
+                analyticalEvidence, null);
+    }
+
+    public EvaluationRequest(
+            int schemaVersion, ClusterSnapshot snapshot, ScalingConstraints constraints,
+            PolicyConfiguration policy, PolicyState previousState, long evaluatedAtMillis,
+            Map<String, List<ServiceTimeObservation>> serviceTimeObservations,
+            Map<String, List<AnalyticalCostProfile>> analyticalCostProfiles,
+            Map<String, ThroughputCalibration> throughputCalibrations,
+            AnalyticalEvidence analyticalEvidence, Map<String, CompactionBacklog> compactionBacklogs) {
+        this(schemaVersion, snapshot, constraints, policy, previousState, evaluatedAtMillis,
+                serviceTimeObservations, analyticalCostProfiles, throughputCalibrations,
+                analyticalEvidence, compactionBacklogs, null);
+    }
+
+    public EvaluationRequest(
+            int schemaVersion,
+            ClusterSnapshot snapshot,
+            ScalingConstraints constraints,
+            PolicyConfiguration policy,
+            PolicyState previousState,
+            long evaluatedAtMillis,
+            Map<String, List<ServiceTimeObservation>> serviceTimeObservations,
+            Map<String, List<AnalyticalCostProfile>> analyticalCostProfiles,
+            Map<String, ThroughputCalibration> throughputCalibrations,
+            AnalyticalEvidence analyticalEvidence,
+            Map<String, CompactionBacklog> compactionBacklogs,
+            Map<String, JointWriteDemand> jointWriteDemands) {
+        this(schemaVersion, snapshot, constraints, policy, previousState, evaluatedAtMillis,
+                serviceTimeObservations, analyticalCostProfiles, throughputCalibrations,
+                analyticalEvidence, compactionBacklogs, jointWriteDemands, null);
+    }
+
+    public EvaluationRequest withCacheTimingWindows(Map<String, CacheTimingWindow> windows) {
+        return new EvaluationRequest(schemaVersion, snapshot, constraints, policy, previousState, evaluatedAtMillis,
+                serviceTimeObservations, analyticalCostProfiles, throughputCalibrations,
+                analyticalEvidence, compactionBacklogs, jointWriteDemands, windows);
+    }
+
     @ConstructorProperties({
         "schemaVersion",
         "snapshot",
@@ -88,7 +153,7 @@ public final class EvaluationRequest {
         "evaluatedAtMillis",
         "serviceTimeObservations",
         "analyticalCostProfiles",
-        "throughputCalibrations"
+        "throughputCalibrations", "analyticalEvidence", "compactionBacklogs", "jointWriteDemands", "cacheTimingWindows"
     })
     public EvaluationRequest(
             int schemaVersion,
@@ -99,7 +164,11 @@ public final class EvaluationRequest {
             long evaluatedAtMillis,
             Map<String, List<ServiceTimeObservation>> serviceTimeObservations,
             Map<String, List<AnalyticalCostProfile>> analyticalCostProfiles,
-            Map<String, ThroughputCalibration> throughputCalibrations) {
+            Map<String, ThroughputCalibration> throughputCalibrations,
+            AnalyticalEvidence analyticalEvidence,
+            Map<String, CompactionBacklog> compactionBacklogs,
+            Map<String, JointWriteDemand> jointWriteDemands,
+            Map<String, CacheTimingWindow> cacheTimingWindows) {
         Checks.require(schemaVersion == SCHEMA_VERSION, "Unsupported API schema version");
         Objects.requireNonNull(snapshot, "snapshot");
         Objects.requireNonNull(constraints, "constraints");
@@ -133,6 +202,22 @@ public final class EvaluationRequest {
         }
         this.throughputCalibrations = throughputCalibrations == null
                 ? null : Map.copyOf(throughputCalibrations);
+        Checks.require(analyticalEvidence == null || analyticalCostProfiles != null,
+                "Analytical evidence requires candidate profiles");
+        this.analyticalEvidence = analyticalEvidence;
+        if (compactionBacklogs != null) {
+            compactionBacklogs.keySet().forEach(id -> requireCacheOperator(snapshot, id));
+        }
+        this.compactionBacklogs = compactionBacklogs == null ? null : Map.copyOf(compactionBacklogs);
+        if (jointWriteDemands != null) {
+            jointWriteDemands.keySet().forEach(id -> requireCacheOperator(snapshot, id));
+        }
+        this.jointWriteDemands = jointWriteDemands == null ? null : Map.copyOf(jointWriteDemands);
+        if (cacheTimingWindows != null) {
+            Checks.require(throughputCalibrations != null, "Cache timings require calibrated CACHE mode");
+            cacheTimingWindows.keySet().forEach(id -> requireCacheOperator(snapshot, id));
+        }
+        this.cacheTimingWindows = cacheTimingWindows == null ? null : Map.copyOf(cacheTimingWindows);
     }
 
     private static <T> Map<String, List<T>> copyCostInputs(

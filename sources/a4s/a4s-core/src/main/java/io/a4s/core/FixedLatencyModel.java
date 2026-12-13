@@ -31,8 +31,12 @@ public final class FixedLatencyModel implements PerformanceModel {
     private final double missPenaltySeconds;
 
     public FixedLatencyModel(PolicyConfiguration policy) {
-        hitSeconds = policy.hitSeconds;
-        missPenaltySeconds = policy.missSeconds - policy.hitSeconds;
+        this(policy.hitSeconds, policy.missSeconds - policy.hitSeconds);
+    }
+
+    FixedLatencyModel(double hitSeconds, double missPenaltySeconds) {
+        this.hitSeconds = hitSeconds;
+        this.missPenaltySeconds = missPenaltySeconds;
     }
 
     public double maximumMissRate(int parallelism, double recordsPerSecond) {

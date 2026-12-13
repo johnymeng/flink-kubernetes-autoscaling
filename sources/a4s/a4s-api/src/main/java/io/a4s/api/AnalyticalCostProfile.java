@@ -19,6 +19,7 @@ package io.a4s.api;
 
 import java.beans.ConstructorProperties;
 import java.util.HashSet;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Objects;
 
@@ -33,6 +34,9 @@ public final class AnalyticalCostProfile {
     public final List<WorkerDemand> workers;
     public final RocksDbWriteBuffer rocksDbWriteBuffer;
     public final RocksDbWritePressure rocksDbWritePressure;
+    /** Task service demands indexed by candidate subtask number. */
+    public final List<TaskDemand> taskDemands;
+    public final FlowAvailability flowAvailability;
 
     public AnalyticalCostProfile(
             OperatorConfiguration allocation,
@@ -61,6 +65,17 @@ public final class AnalyticalCostProfile {
                 workers, rocksDbWriteBuffer, null);
     }
 
+    public AnalyticalCostProfile(
+            OperatorConfiguration allocation, double foregroundBaseSecondsPerInput,
+            double foregroundLookupsPerInput, double foregroundMissFraction,
+            double foregroundSecondsPerMiss, double synchronousWriteSecondsPerInput,
+            List<WorkerDemand> workers, RocksDbWriteBuffer rocksDbWriteBuffer,
+            RocksDbWritePressure rocksDbWritePressure) {
+        this(allocation, foregroundBaseSecondsPerInput, foregroundLookupsPerInput,
+                foregroundMissFraction, foregroundSecondsPerMiss, synchronousWriteSecondsPerInput,
+                workers, rocksDbWriteBuffer, rocksDbWritePressure, null, null);
+    }
+
     @ConstructorProperties({
         "allocation",
         "foregroundBaseSecondsPerInput",
@@ -70,7 +85,7 @@ public final class AnalyticalCostProfile {
         "synchronousWriteSecondsPerInput",
         "workers",
         "rocksDbWriteBuffer",
-        "rocksDbWritePressure"
+        "rocksDbWritePressure", "taskDemands", "flowAvailability"
     })
     public AnalyticalCostProfile(
             OperatorConfiguration allocation,
@@ -81,7 +96,11 @@ public final class AnalyticalCostProfile {
             double synchronousWriteSecondsPerInput,
             List<WorkerDemand> workers,
             RocksDbWriteBuffer rocksDbWriteBuffer,
-            RocksDbWritePressure rocksDbWritePressure) {
+            RocksDbWritePressure rocksDbWritePressure,
+            List<TaskDemand> taskDemands,
+            FlowAvailability flowAvailability) {
+        this.taskDemands = taskDemands == null ? null : List.copyOf(taskDemands);
+        this.flowAvailability = flowAvailability;
         this.allocation = Objects.requireNonNull(allocation, "allocation");
         Checks.require(allocation.cachePerTaskBytes != null, "Candidate cache capacity is required");
         Checks.require(
@@ -101,7 +120,7 @@ public final class AnalyticalCostProfile {
         this.synchronousWriteSecondsPerInput = synchronousWriteSecondsPerInput;
         double foregroundCost = foregroundSecondsPerInput();
         Checks.require(
-                foregroundCost > 0
+                this.taskDemands != null || foregroundCost > 0
                         && Double.isFinite(foregroundCost)
                         && Double.isFinite(allocation.parallelism / foregroundCost),
                 "Invalid foreground service cost");
@@ -125,12 +144,143 @@ public final class AnalyticalCostProfile {
         }
         Checks.require(
                 tasks == allocation.parallelism, "Worker demands must cover all candidate tasks");
+        if (taskDemands != null) {
+            Checks.require(taskDemands.size() == allocation.parallelism,
+                    "Task service demands must cover the candidate allocation");
+            var tasksByWorker = new HashMap<String, Integer>();
+            double totalInput = 0.;
+            for (var task : this.taskDemands) {
+                Checks.require(task.effectiveCacheBytes <= allocation.cachePerTaskBytes,
+                        "Effective cache exceeds the task cache reservation");
+                totalInput += task.inputFraction;
+                tasksByWorker.merge(task.workerId, 1, Integer::sum);
+            }
+            Checks.require(Math.abs(totalInput - 1) <= 1e-6, "Task input fractions must cover all input");
+            for (var worker : this.workers) {
+                Checks.require(tasksByWorker.getOrDefault(worker.workerId, 0) == worker.tasks,
+                        "Task service demands disagree with worker placement");
+            }
+        }
     }
 
     public double foregroundSecondsPerInput() {
         return foregroundBaseSecondsPerInput
                 + foregroundLookupsPerInput * foregroundMissFraction * foregroundSecondsPerMiss
                 + synchronousWriteSecondsPerInput;
+    }
+
+    /** A task's input share and service demand for an explicitly modeled placement. */
+    public static final class TaskDemand {
+        public final String workerId;
+        public final double inputFraction;
+        public final long effectiveCacheBytes;
+        public final String lookupPopulation;
+        public final List<StreamDemand> streams;
+
+        @ConstructorProperties({"workerId", "inputFraction", "effectiveCacheBytes", "lookupPopulation", "streams"})
+        public TaskDemand(String workerId, double inputFraction, long effectiveCacheBytes,
+                String lookupPopulation, List<StreamDemand> streams) {
+            Checks.identity(workerId, "workerId");
+            Checks.fraction(inputFraction, "inputFraction");
+            Checks.nonnegative(effectiveCacheBytes, "effectiveCacheBytes");
+            Checks.identity(lookupPopulation, "lookupPopulation");
+            this.workerId = workerId;
+            this.inputFraction = inputFraction;
+            this.effectiveCacheBytes = effectiveCacheBytes;
+            this.lookupPopulation = lookupPopulation;
+            this.streams = List.copyOf(streams);
+            var identities = new HashSet<String>();
+            double total = 0;
+            for (var stream : this.streams) {
+                Checks.require(identities.add(stream.sourceId), "Duplicate delivered input stream");
+                total += stream.deliveredFraction;
+            }
+            Checks.require(Math.abs(total - 1) <= 1e-6, "Delivered fractions must cover all task input");
+            Checks.require(secondsPerInput() > 0 && Double.isFinite(secondsPerInput())
+                            && (inputFraction == 0 || Double.isFinite(1 / (inputFraction * secondsPerInput()))),
+                    "Invalid weighted task service cost");
+        }
+
+        public double secondsPerInput() {
+            return streams.stream().mapToDouble(stream -> stream.deliveredFraction * stream.secondsPerInput()).sum();
+        }
+    }
+
+    /** Costs for one delivered input, with miss and write times incremental to the all-hit baseline. */
+    public static final class StreamDemand {
+        public final String sourceId;
+        public final double deliveredFraction;
+        public final double baseSeconds;
+        public final double lookupsPerInput;
+        public final double missFraction;
+        public final double incrementalSecondsPerMiss;
+        public final double extraSynchronousWriteSeconds;
+
+        @ConstructorProperties({"sourceId", "deliveredFraction", "baseSeconds", "lookupsPerInput",
+                "missFraction", "incrementalSecondsPerMiss", "extraSynchronousWriteSeconds"})
+        public StreamDemand(String sourceId, double deliveredFraction, double baseSeconds,
+                double lookupsPerInput, double missFraction, double incrementalSecondsPerMiss,
+                double extraSynchronousWriteSeconds) {
+            Checks.identity(sourceId, "sourceId");
+            Checks.fraction(deliveredFraction, "deliveredFraction");
+            Checks.nonnegative(baseSeconds, "baseSeconds");
+            Checks.nonnegative(lookupsPerInput, "lookupsPerInput");
+            Checks.fraction(missFraction, "missFraction");
+            Checks.nonnegative(incrementalSecondsPerMiss, "incrementalSecondsPerMiss");
+            Checks.nonnegative(extraSynchronousWriteSeconds, "extraSynchronousWriteSeconds");
+            this.sourceId = sourceId;
+            this.deliveredFraction = deliveredFraction;
+            this.baseSeconds = baseSeconds;
+            this.lookupsPerInput = lookupsPerInput;
+            this.missFraction = missFraction;
+            this.incrementalSecondsPerMiss = incrementalSecondsPerMiss;
+            this.extraSynchronousWriteSeconds = extraSynchronousWriteSeconds;
+        }
+
+        public double secondsPerInput() {
+            return baseSeconds + lookupsPerInput * missFraction * incrementalSecondsPerMiss
+                    + extraSynchronousWriteSeconds;
+        }
+    }
+
+    /**
+     * Delivered input and output service during the horizon, with separately counted input
+     * already in the channel. Alignment/synchronous blocking and recovery are disjoint.
+     * Asynchronous I/O consumes worker service budgets during execution.
+     */
+    public static final class FlowAvailability {
+        public final long horizonMillis;
+        public final double availableInputRecordsPerSecond;
+        public final double availableOutputRecordsPerSecond;
+        public final long synchronousBlockedMillis;
+        public final long recoveryUnavailableMillis;
+        public final long bufferedInputRecords;
+
+        public FlowAvailability(long horizonMillis, double availableInputRecordsPerSecond,
+                double availableOutputRecordsPerSecond, long synchronousBlockedMillis) {
+            this(horizonMillis, availableInputRecordsPerSecond, availableOutputRecordsPerSecond,
+                    synchronousBlockedMillis, 0, 0);
+        }
+
+        @ConstructorProperties({"horizonMillis", "availableInputRecordsPerSecond",
+                "availableOutputRecordsPerSecond", "synchronousBlockedMillis",
+                "recoveryUnavailableMillis", "bufferedInputRecords"})
+        public FlowAvailability(long horizonMillis, double availableInputRecordsPerSecond,
+                double availableOutputRecordsPerSecond, long synchronousBlockedMillis,
+                long recoveryUnavailableMillis, long bufferedInputRecords) {
+            Checks.require(horizonMillis > 0 && synchronousBlockedMillis >= 0
+                    && recoveryUnavailableMillis >= 0 && recoveryUnavailableMillis <= horizonMillis
+                    && synchronousBlockedMillis <= horizonMillis - recoveryUnavailableMillis
+                    && bufferedInputRecords >= 0, "Invalid flow forecast interval");
+            Checks.nonnegative(availableInputRecordsPerSecond, "availableInputRecordsPerSecond");
+            Checks.nonnegative(availableOutputRecordsPerSecond, "availableOutputRecordsPerSecond");
+            this.horizonMillis = horizonMillis;
+            this.availableInputRecordsPerSecond = availableInputRecordsPerSecond;
+            this.availableOutputRecordsPerSecond = availableOutputRecordsPerSecond;
+            this.synchronousBlockedMillis = synchronousBlockedMillis;
+            this.recoveryUnavailableMillis = recoveryUnavailableMillis;
+            this.bufferedInputRecords = bufferedInputRecords;
+        }
     }
 
     /**
@@ -148,6 +298,8 @@ public final class AnalyticalCostProfile {
         public final double ssdReadSecondsPerInput;
         public final double ssdWriteSecondsPerInput;
         public final RocksDbBackgroundDemand rocksDbBackground;
+        public final Double availableNetworkBytesPerSecond;
+        public final Double networkBytesPerInput;
 
         public WorkerDemand(
                 String workerId,
@@ -162,6 +314,15 @@ public final class AnalyticalCostProfile {
                     null);
         }
 
+        public WorkerDemand(
+                String workerId, int tasks, double availableCpuCores, double cpuCoreSecondsPerInput,
+                double availableSsdSecondsPerSecond, double ssdReadSecondsPerInput,
+                double ssdWriteSecondsPerInput, RocksDbBackgroundDemand rocksDbBackground) {
+            this(workerId, tasks, availableCpuCores, cpuCoreSecondsPerInput,
+                    availableSsdSecondsPerSecond, ssdReadSecondsPerInput,
+                    ssdWriteSecondsPerInput, rocksDbBackground, null, null);
+        }
+
         @ConstructorProperties({
             "workerId",
             "tasks",
@@ -170,7 +331,7 @@ public final class AnalyticalCostProfile {
             "availableSsdSecondsPerSecond",
             "ssdReadSecondsPerInput",
             "ssdWriteSecondsPerInput",
-            "rocksDbBackground"
+            "rocksDbBackground", "availableNetworkBytesPerSecond", "networkBytesPerInput"
         })
         public WorkerDemand(
                 String workerId,
@@ -180,7 +341,9 @@ public final class AnalyticalCostProfile {
                 double availableSsdSecondsPerSecond,
                 double ssdReadSecondsPerInput,
                 double ssdWriteSecondsPerInput,
-                RocksDbBackgroundDemand rocksDbBackground) {
+                RocksDbBackgroundDemand rocksDbBackground,
+                Double availableNetworkBytesPerSecond,
+                Double networkBytesPerInput) {
             Checks.identity(workerId, "workerId");
             Checks.require(tasks > 0, "Worker task count must be positive");
             Checks.nonnegative(availableCpuCores, "availableCpuCores");
@@ -199,6 +362,12 @@ public final class AnalyticalCostProfile {
             this.ssdReadSecondsPerInput = ssdReadSecondsPerInput;
             this.ssdWriteSecondsPerInput = ssdWriteSecondsPerInput;
             this.rocksDbBackground = rocksDbBackground;
+            Checks.require((availableNetworkBytesPerSecond == null) == (networkBytesPerInput == null),
+                    "Network service and demand must be supplied together");
+            Checks.nonnegative(availableNetworkBytesPerSecond, "availableNetworkBytesPerSecond");
+            Checks.nonnegative(networkBytesPerInput, "networkBytesPerInput");
+            this.availableNetworkBytesPerSecond = availableNetworkBytesPerSecond;
+            this.networkBytesPerInput = networkBytesPerInput;
             if (rocksDbBackground != null) {
                 Checks.require(
                         rocksDbBackground.eventCpuCoreSecondsPerInput <= cpuCoreSecondsPerInput
