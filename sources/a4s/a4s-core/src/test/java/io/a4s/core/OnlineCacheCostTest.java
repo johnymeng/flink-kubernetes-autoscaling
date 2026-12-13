@@ -126,9 +126,37 @@ class OnlineCacheCostTest {
         assertTrue(engine.isApplicable(learned, plan, NOW));
         assertFalse(engine.isApplicable(learned, plan, NOW + 11_001));
 
+        var brief = withCapacityWindows(learned, allocation, capacity, 36_700, 36_700, 1);
+        assertEquals(ScalingPlan.Action.INFEASIBLE_CONFIGURATION, engine.evaluate(brief).action);
+        assertFalse(engine.isApplicable(brief, plan, NOW));
+
+        var sustained = withCapacityWindows(learned, allocation, capacity, 36_700, 37_100, 2);
+        var sustainedPlan = engine.evaluate(sustained);
+        assertEquals(ScalingPlan.Action.RESCALE, sustainedPlan.action, sustainedPlan.rationale);
+        assertEquals("ONLINE_CACHE_MEMORY_TRIAL", sustainedPlan.operators.get("test").limitingResource);
+        assertTrue(engine.isApplicable(sustained, sustainedPlan, NOW));
+
+        var nearTarget = withCapacityWindows(learned, allocation, capacity, 36_700, 41_000, 2);
+        assertEquals(ScalingPlan.Action.INFEASIBLE_CONFIGURATION, engine.evaluate(nearTarget).action);
+
         var wrongExecution = new CacheTimingWindow("job", "old", allocation, before, after);
         assertEquals(ScalingPlan.Action.INFEASIBLE_CONFIGURATION,
                 engine.evaluate(cold.withCacheTimingWindows(Map.of("test", wrongExecution))).action);
+    }
+
+    private static EvaluationRequest withCapacityWindows(EvaluationRequest request,
+            OperatorConfiguration allocation, ThroughputCalibration.CapacityEvidence evidence,
+            long rate, long maximumRate, int windows) {
+        long duration = windows * 20_000L;
+        var timing = new ThroughputCalibration.ObservedTiming(rate, NOW,
+                duration * 1_000_000L, duration * 1_000_000L, 0);
+        var regime = new ThroughputCalibration.ReferenceRegime(NOW - 20_000, rate, windows, 15_000);
+        var calibration = new ThroughputCalibration("job", "generation", allocation, NOW - duration, NOW,
+                duration * rate / 1000, true, .75, new ThroughputCalibration.ObservedRateRange(rate, maximumRate),
+                ThroughputCalibration.Kind.CAPACITY, evidence, timing, regime);
+        return new EvaluationRequest(request.schemaVersion, request.snapshot, request.constraints,
+                request.policy, request.previousState, NOW, null, null, Map.of("test", calibration))
+                .withCacheTimingWindows(request.cacheTimingWindows);
     }
 
     private static void checkFit(int parallelism, int lookupsPerRecord, int baselineMicros,

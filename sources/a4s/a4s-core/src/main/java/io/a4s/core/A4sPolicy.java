@@ -670,10 +670,14 @@ public final class A4sPolicy implements ScalingPolicy {
      * corroboration from separate windows in the same attempt and throughput regime.
      */
     static boolean hasCapacityShortfall(ThroughputCalibration calibration, double targetRate) {
+        if (calibration == null || !calibration.supportsCapacityProjection()) {
+            return false;
+        }
         var regime = calibration.referenceRegime;
-        double highestRate = calibration.localRateRange.maximumRecordsPerSecond;
-        return highestRate < targetRate
-                && (regime.windowCount >= 2 || highestRate < SEVERE_CAPACITY_SHORTFALL_RATIO * targetRate);
+        var range = calibration.localRateRange;
+        double highestRate = range == null ? calibration.observedRecordsPerSecond() : range.maximumRecordsPerSecond;
+        return highestRate < SEVERE_CAPACITY_SHORTFALL_RATIO * targetRate
+                || (highestRate < targetRate && regime != null && regime.windowCount >= 2);
     }
 
     private static List<OperatorDecision> boundedTrial(EvaluationRequest request) {
@@ -1135,7 +1139,10 @@ public final class A4sPolicy implements ScalingPolicy {
             if (curve != null && observedPlacement(operator) && !sameAllocation(current, target)) {
                 // A memory change may replace tasks even at the same parallelism. Use the curve
                 // to size a bounded trial, without publishing a capacity claim for that placement.
+                var calibrations = request.throughputCalibrations;
+                var calibration = calibrations == null ? null : calibrations.get(operator.operatorId);
                 if (!request.constraints.allowUnmeasuredScaleUp || parallelism != current.parallelism
+                        || !hasCapacityShortfall(calibration, operator.targetRecordsPerSecond)
                         || current.managedMemoryPerTaskBytes == null || managed == null
                         || managed <= current.managedMemoryPerTaskBytes
                         || managed - current.managedMemoryPerTaskBytes > current.managedMemoryPerTaskBytes
