@@ -45,6 +45,7 @@ import org.junit.jupiter.api.Test;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -274,6 +275,132 @@ class FlinkThroughputWindowsTest {
         assertEquals(Kind.REALIZED_FLOW, calibration.kind);
         assertEquals(20_000.0, calibration.observedRecordsPerSecond());
         assertNull(calibration.referenceRegime);
+    }
+
+    @Test
+    void missingNativeInputStillPreservesTheJoinNativeRate() {
+        var source =
+                new JobVertexDetailsInfo(SOURCE, "source", 1, 4, 1000, List.of(legacyTask(0, 0)));
+        observeAt(11_000, Map.of(SOURCE, source, JOIN, vertices(1_000, 0, 0, 0).get(JOIN)));
+        observeAt(
+                19_000,
+                Map.of(SOURCE, source, JOIN, vertices(16_000, 0, 300_000, 300_000).get(JOIN)));
+        observeAt(
+                31_000,
+                Map.of(SOURCE, source, JOIN, vertices(31_000, 0, 600_000, 600_000).get(JOIN)));
+        var calibration = attach(31_000, 0, MEMORY).throughputCalibrations.get(JOIN.toHexString());
+        assertEquals(Kind.REALIZED_FLOW, calibration.kind);
+        assertNotNull(calibration.observedTiming);
+        assertEquals(1_000L, calibration.windowStartMillis);
+        assertEquals(40_000.0, calibration.observedRecordsPerSecond());
+    }
+
+    @Test
+    void unrelatedMissingAndLegacyMetricsDoNotResetIndependentCapacityWindows() {
+        var other = new JobVertexID();
+        var profiles =
+                Map.of(SOURCE, profile(MEMORY), JOIN, profile(MEMORY), other, profile(MEMORY));
+        var extra =
+                new JobVertexDetailsInfo(other, "unrelated", 1, 4, 1000, List.of(legacyTask(0, 0)));
+        Map<JobVertexID, JobVertexDetailsInfo> vertices = Map.of();
+        for (int n = 0; n < 3; n++) {
+            long time = 1_000L + 20_000L * n;
+            vertices =
+                    new HashMap<>(
+                            measuredVertices(
+                                    time,
+                                    n * 400_000L,
+                                    n * 400_000L,
+                                    n * 800_000L,
+                                    n * 3_000L,
+                                    n * 19_600.0,
+                                    n * 300L,
+                                    n * 100L));
+            if (n != 1) {
+                vertices.put(other, extra);
+            }
+            windows.observe(
+                    "job",
+                    time,
+                    FlinkThroughputWindows.counters(vertices),
+                    profiles,
+                    Map.of(SOURCE, 200L),
+                    WINDOW);
+        }
+        var original = request(41_000, MEMORY);
+        var source = original.snapshot.operators.get(0);
+        var unrelated =
+                new OperatorMetrics(
+                        other.toHexString(),
+                        "unrelated",
+                        null,
+                        source.current,
+                        1,
+                        1,
+                        List.of(),
+                        1,
+                        false,
+                        null,
+                        List.of(),
+                        null,
+                        List.of(),
+                        null,
+                        null);
+        var snapshot =
+                new ClusterSnapshot(
+                        "job",
+                        "snapshot",
+                        "generation",
+                        41_000,
+                        0,
+                        41_000,
+                        true,
+                        List.of(source, original.snapshot.operators.get(1), unrelated),
+                        List.of(),
+                        "rocksdb",
+                        null,
+                        false,
+                        original.snapshot.capabilities);
+        var request =
+                new EvaluationRequest(
+                        1,
+                        snapshot,
+                        original.constraints,
+                        original.policy,
+                        original.previousState,
+                        original.evaluatedAtMillis);
+        var calibration =
+                windows.attach(request, profiles, attempts(vertices), WINDOW, .75)
+                        .throughputCalibrations
+                        .get(JOIN.toHexString());
+        assertEquals(Kind.CAPACITY, calibration.kind);
+        assertEquals(40_000.0, calibration.observedRecordsPerSecond());
+        assertEquals(2, calibration.referenceRegime.windowCount);
+        assertNotNull(calibration.referenceRegime.previousWindow);
+    }
+
+    @Test
+    void partialNativeJoinCoverageBreaksOnlyThatVertexWindow() {
+        observeAt(1_000, vertices(1_000, 0, 0, 0));
+        observeAt(
+                11_000,
+                Map.of(
+                        SOURCE,
+                        vertices(11_000, 0, 0, 0).get(SOURCE),
+                        JOIN,
+                        new JobVertexDetailsInfo(
+                                JOIN,
+                                "join",
+                                2,
+                                4,
+                                1000,
+                                List.of(task(11_000, 0, 0, 200_000), legacyTask(1, 200_000)))));
+        observeAt(21_000, vertices(21_000, 0, 400_000, 400_000));
+        assertTrue(attach(21_000, 0, MEMORY).throughputCalibrations.isEmpty());
+        observeAt(41_000, vertices(41_000, 0, 800_000, 800_000));
+        var calibration = attach(41_000, 0, MEMORY).throughputCalibrations.get(JOIN.toHexString());
+        assertEquals(21_000L, calibration.windowStartMillis);
+        assertEquals(40_000.0, calibration.observedRecordsPerSecond());
     }
 
     private static SubtaskExecutionAttemptDetailsInfo legacyTask(int subtask, long read) {
@@ -602,20 +729,24 @@ class FlinkThroughputWindowsTest {
     }
 
     private EvaluationRequest attach(EvaluationRequest request, int attempt, long memory) {
-        var live =
-                vertices(1_000, attempt, 0, 0).entrySet().stream()
-                        .collect(
-                                Collectors.toMap(
-                                        Map.Entry::getKey,
-                                        e ->
-                                                e.getValue().getSubtasks().stream()
-                                                        .collect(
-                                                                Collectors.toMap(
-                                                                        SubtaskExecutionAttemptDetailsInfo
-                                                                                ::getSubtaskIndex,
-                                                                        FlinkThroughputWindows
-                                                                                ::attemptIdentity))));
-        return windows.attach(request, profiles(memory), live, WINDOW, .75);
+        return windows.attach(
+                request, profiles(memory), attempts(vertices(1_000, attempt, 0, 0)), WINDOW, .75);
+    }
+
+    private static Map<JobVertexID, Map<Integer, String>> attempts(
+            Map<JobVertexID, JobVertexDetailsInfo> vertices) {
+        return vertices.entrySet().stream()
+                .collect(
+                        Collectors.toMap(
+                                Map.Entry::getKey,
+                                entry ->
+                                        entry.getValue().getSubtasks().stream()
+                                                .collect(
+                                                        Collectors.toMap(
+                                                                SubtaskExecutionAttemptDetailsInfo
+                                                                        ::getSubtaskIndex,
+                                                                FlinkThroughputWindows
+                                                                        ::attemptIdentity))));
     }
 
     private static EvaluationRequest request(long now, long memory) {

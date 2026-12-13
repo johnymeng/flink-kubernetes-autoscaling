@@ -27,6 +27,19 @@ public class JobVertexMessageParameters extends JobMessageParameters {
 
     public final JobVertexIdPathParameter jobVertexIdPathParameter = new JobVertexIdPathParameter();
 
+    public final TaskCounterSampleParameter taskCounterSampleParameter =
+            new TaskCounterSampleParameter();
+
+    private final boolean acceptsTaskCounterSamples;
+
+    public JobVertexMessageParameters() {
+        this(false);
+    }
+
+    JobVertexMessageParameters(boolean acceptsTaskCounterSamples) {
+        this.acceptsTaskCounterSamples = acceptsTaskCounterSamples;
+    }
+
     @Override
     public Collection<MessagePathParameter<?>> getPathParameters() {
         return Arrays.asList(jobPathParameter, jobVertexIdPathParameter);
@@ -34,6 +47,35 @@ public class JobVertexMessageParameters extends JobMessageParameters {
 
     @Override
     public Collection<MessageQueryParameter<?>> getQueryParameters() {
-        return Collections.emptySet();
+        return acceptsTaskCounterSamples
+                ? Collections.singleton(taskCounterSampleParameter)
+                : Collections.emptySet();
+    }
+
+    /** Opts in to producer-timed counters on the job vertex details endpoint. */
+    public static final class TaskCounterSampleParameter extends MessageQueryParameter<Boolean> {
+        public static final String KEY = "a4s-task-counter-sample";
+
+        public TaskCounterSampleParameter() {
+            super(KEY, MessageParameterRequisiteness.OPTIONAL);
+        }
+
+        @Override
+        public Boolean convertStringToValue(String value) throws ConversionException {
+            if ("true".equals(value) || "false".equals(value)) {
+                return Boolean.valueOf(value);
+            }
+            throw new ConversionException(KEY + " must be true or false");
+        }
+
+        @Override
+        public String convertValueToString(Boolean value) {
+            return value.toString();
+        }
+
+        @Override
+        public String getDescription() {
+            return "Include the producer-timed task counter sample in vertex details.";
+        }
     }
 }

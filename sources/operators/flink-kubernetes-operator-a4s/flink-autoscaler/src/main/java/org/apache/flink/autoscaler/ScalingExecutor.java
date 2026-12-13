@@ -69,6 +69,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -555,7 +556,7 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
         var requests = new HashMap<JobVertexID, CompletableFuture<JobVertexDetailsInfo>>();
         try (var client = context.getRestClusterClient()) {
             for (var vertex : vertices) {
-                requests.put(vertex, queryVertexDetails(client, context.getJobID(), vertex));
+                requests.put(vertex, queryVertexDetails(client, context.getJobID(), vertex, true));
             }
             CompletableFuture.allOf(requests.values().toArray(new CompletableFuture<?>[0]))
                     .get(context.getConfiguration().get(FLINK_CLIENT_TIMEOUT).toMillis(), TimeUnit.MILLISECONDS);
@@ -598,11 +599,15 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
     }
 
     private static CompletableFuture<JobVertexDetailsInfo> queryVertexDetails(
-            RestClusterClient<?> client, JobID job, JobVertexID vertex) throws IOException {
+            RestClusterClient<?> client, JobID job, JobVertexID vertex, boolean includeCounterSamples)
+            throws IOException {
         var headers = JobVertexDetailsHeaders.getInstance();
         var parameters = headers.getUnresolvedMessageParameters();
         parameters.jobPathParameter.resolve(job);
         parameters.jobVertexIdPathParameter.resolve(vertex);
+        if (includeCounterSamples) {
+            parameters.taskCounterSampleParameter.resolve(List.of(true));
+        }
         return client.sendRequest(headers, parameters, EmptyRequestBody.getInstance());
     }
 
@@ -648,7 +653,7 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
                                 + "/"
                                 + vertex.getStartTime());
                 if (!live.isFinished()) {
-                    pending.put(id, queryVertexDetails(client, context.getJobID(), id));
+                    pending.put(id, queryVertexDetails(client, context.getJobID(), id, false));
                 }
             }
             CompletableFuture.allOf(pending.values().toArray(new CompletableFuture<?>[0]))

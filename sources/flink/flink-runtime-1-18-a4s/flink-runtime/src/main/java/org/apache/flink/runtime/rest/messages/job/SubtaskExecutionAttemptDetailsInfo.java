@@ -199,6 +199,16 @@ public class SubtaskExecutionAttemptDetailsInfo implements ResponseBody {
             JobID jobID,
             JobVertexID jobVertexID,
             @Nullable List<SubtaskExecutionAttemptDetailsInfo> otherConcurrentAttempts) {
+        return create(execution, metricFetcher, jobID, jobVertexID, otherConcurrentAttempts, false);
+    }
+
+    public static SubtaskExecutionAttemptDetailsInfo create(
+            AccessExecution execution,
+            @Nullable MetricFetcher metricFetcher,
+            JobID jobID,
+            JobVertexID jobVertexID,
+            @Nullable List<SubtaskExecutionAttemptDetailsInfo> otherConcurrentAttempts,
+            boolean includeCounterSample) {
         final ExecutionState status = execution.getState();
         final long now = System.currentTimeMillis();
 
@@ -215,7 +225,12 @@ public class SubtaskExecutionAttemptDetailsInfo implements ResponseBody {
         final long duration = startTime > 0 ? ((endTime > 0 ? endTime : now) - startTime) : -1;
 
         final MutableIOMetrics ioMetrics = new MutableIOMetrics();
-        ioMetrics.addIOMetrics(execution, metricFetcher, jobID.toString(), jobVertexID.toString());
+        ioMetrics.addIOMetrics(
+                execution,
+                metricFetcher,
+                jobID.toString(),
+                jobVertexID.toString(),
+                includeCounterSample);
 
         final IOMetricsInfo ioMetricsInfo =
                 new IOMetricsInfo(

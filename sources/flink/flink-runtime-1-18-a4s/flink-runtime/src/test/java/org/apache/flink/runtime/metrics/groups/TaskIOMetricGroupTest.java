@@ -30,8 +30,13 @@ import org.apache.flink.runtime.metrics.MetricNames;
 import org.apache.flink.runtime.metrics.TaskCounterSample;
 import org.apache.flink.runtime.metrics.dump.MetricDump;
 import org.apache.flink.runtime.metrics.dump.QueryScopeInfo;
+import org.apache.flink.runtime.rest.handler.HandlerRequest;
 import org.apache.flink.runtime.rest.handler.legacy.metrics.MetricFetcher;
 import org.apache.flink.runtime.rest.handler.legacy.metrics.MetricStore;
+import org.apache.flink.runtime.rest.messages.EmptyRequestBody;
+import org.apache.flink.runtime.rest.messages.JobVertexDetailsHeaders;
+import org.apache.flink.runtime.rest.messages.JobVertexMessageParameters;
+import org.apache.flink.runtime.rest.messages.JobVertexMessageParameters.TaskCounterSampleParameter;
 import org.apache.flink.runtime.rest.messages.job.SubtaskExecutionAttemptDetailsInfo;
 import org.apache.flink.runtime.rest.messages.job.metrics.IOMetricsInfo;
 import org.apache.flink.runtime.rest.util.RestMapperUtils;
@@ -102,14 +107,21 @@ class TaskIOMetricGroupTest {
                         null,
                         timestamps,
                         timestamps);
-        var reply =
+        var mapper = RestMapperUtils.getStrictObjectMapper();
+        var defaultReply =
                 SubtaskExecutionAttemptDetailsInfo.create(
                         execution, fetcher, job, vertex, List.of());
-        var mapper = RestMapperUtils.getStrictObjectMapper();
+        assertThat(
+                        mapper.valueToTree(defaultReply.getIoMetricsInfo())
+                                .has(IOMetricsInfo.FIELD_NAME_TASK_COUNTER_SAMPLE))
+                .isFalse();
+        var reply =
+                SubtaskExecutionAttemptDetailsInfo.create(
+                        execution, fetcher, job, vertex, List.of(), true);
         clock.advanceTime(Duration.ofSeconds(20));
         var repeatedReply =
                 SubtaskExecutionAttemptDetailsInfo.create(
-                        execution, fetcher, job, vertex, List.of());
+                        execution, fetcher, job, vertex, List.of(), true);
         var cached =
                 mapper.readValue(
                         mapper.writeValueAsBytes(repeatedReply.getIoMetricsInfo()),
@@ -122,6 +134,39 @@ class TaskIOMetricGroupTest {
         assertThat(next.read).isEqualTo(first.read);
         assertThat(next.relativeNanos - first.relativeNanos).isEqualTo(20_000_000_000L);
         assertThat(next.sampledAtMillis).isEqualTo(21_000L);
+    }
+
+    @Test
+    void legacyVertexRequestsAndHandlersTreatCounterOptInAsOptional() throws Exception {
+        var headers = JobVertexDetailsHeaders.getInstance();
+        var target = Map.of(TaskCounterSampleParameter.KEY, List.of("true"));
+        var legacyHandler =
+                HandlerRequest.resolveParametersAndCreate(
+                        EmptyRequestBody.getInstance(),
+                        new JobVertexMessageParameters(),
+                        Map.of(),
+                        target,
+                        List.of());
+        assertThat(legacyHandler.getQueryParameter(TaskCounterSampleParameter.class)).isEmpty();
+
+        var oldClient =
+                HandlerRequest.resolveParametersAndCreate(
+                        EmptyRequestBody.getInstance(),
+                        headers.getUnresolvedMessageParameters(),
+                        Map.of(),
+                        Map.of(),
+                        List.of());
+        assertThat(oldClient.getQueryParameter(TaskCounterSampleParameter.class)).isEmpty();
+
+        var newClient =
+                HandlerRequest.resolveParametersAndCreate(
+                        EmptyRequestBody.getInstance(),
+                        headers.getUnresolvedMessageParameters(),
+                        Map.of(),
+                        target,
+                        List.of());
+        assertThat(newClient.getQueryParameter(TaskCounterSampleParameter.class))
+                .containsExactly(true);
     }
 
     @Test

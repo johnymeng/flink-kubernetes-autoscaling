@@ -34,6 +34,7 @@ import org.apache.flink.runtime.rest.messages.JobIDPathParameter;
 import org.apache.flink.runtime.rest.messages.JobVertexDetailsInfo;
 import org.apache.flink.runtime.rest.messages.JobVertexIdPathParameter;
 import org.apache.flink.runtime.rest.messages.JobVertexMessageParameters;
+import org.apache.flink.runtime.rest.messages.JobVertexMessageParameters.TaskCounterSampleParameter;
 import org.apache.flink.runtime.rest.messages.MessageHeaders;
 import org.apache.flink.runtime.rest.messages.ResponseBody;
 import org.apache.flink.runtime.rest.messages.job.SubtaskExecutionAttemptDetailsInfo;
@@ -89,7 +90,9 @@ public class JobVertexDetailsHandler
             throw new NotFoundException(String.format("JobVertex %s not found", jobVertexID));
         }
 
-        return createJobVertexDetailsInfo(jobVertex, jobID, metricFetcher);
+        boolean includeCounterSamples =
+                request.getQueryParameter(TaskCounterSampleParameter.class).contains(true);
+        return createJobVertexDetailsInfo(jobVertex, jobID, metricFetcher, includeCounterSamples);
     }
 
     @Override
@@ -98,7 +101,7 @@ public class JobVertexDetailsHandler
         Collection<? extends AccessExecutionJobVertex> vertices = graph.getAllVertices().values();
         List<ArchivedJson> archive = new ArrayList<>(vertices.size());
         for (AccessExecutionJobVertex task : vertices) {
-            ResponseBody json = createJobVertexDetailsInfo(task, graph.getJobID(), null);
+            ResponseBody json = createJobVertexDetailsInfo(task, graph.getJobID(), null, false);
             String path =
                     getMessageHeaders()
                             .getTargetRestEndpointURL()
@@ -114,7 +117,8 @@ public class JobVertexDetailsHandler
     private static JobVertexDetailsInfo createJobVertexDetailsInfo(
             AccessExecutionJobVertex jobVertex,
             JobID jobID,
-            @Nullable MetricFetcher metricFetcher) {
+            @Nullable MetricFetcher metricFetcher,
+            boolean includeCounterSamples) {
         List<SubtaskExecutionAttemptDetailsInfo> subtasks = new ArrayList<>();
         final long now = System.currentTimeMillis();
         for (AccessExecutionVertex vertex : jobVertex.getTaskVertices()) {
@@ -137,7 +141,12 @@ public class JobVertexDetailsHandler
 
             subtasks.add(
                     SubtaskExecutionAttemptDetailsInfo.create(
-                            execution, metricFetcher, jobID, jobVertexID, otherConcurrentAttempts));
+                            execution,
+                            metricFetcher,
+                            jobID,
+                            jobVertexID,
+                            otherConcurrentAttempts,
+                            includeCounterSamples));
         }
 
         return new JobVertexDetailsInfo(

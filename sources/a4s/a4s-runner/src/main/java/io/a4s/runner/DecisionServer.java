@@ -108,6 +108,7 @@ final class DecisionServer implements AutoCloseable {
                                                 A4sPolicy.ROCKSDB_PRESSURE_MODEL_VERSION)));
                     }
                     break;
+                case Wire.ORDERED_CAPACITY_PATH:
                 case "/v1/evaluate":
                     route = path;
                     if (requireMethod(exchange, method, "POST")) {

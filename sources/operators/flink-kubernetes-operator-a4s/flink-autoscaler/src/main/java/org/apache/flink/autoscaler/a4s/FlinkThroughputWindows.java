@@ -109,30 +109,15 @@ public final class FlinkThroughputWindows {
             Map<JobVertexID, ResourceProfile> profiles,
             Map<JobVertexID, Long> backlogs,
             Duration window) {
-        if (counters.isEmpty()
-                || !profiles.keySet().containsAll(counters.keySet())
-                || counters.values().stream()
-                        .flatMap(tasks -> tasks.values().stream())
-                        .anyMatch(
-                                task ->
-                                        task.nativeSample != null
-                                                && task.nativeSample.sampledAtMillis
-                                                        > observedAtMillis)) {
+        if (!profiles.keySet().containsAll(counters.keySet())) {
             samples.clear();
             return;
         }
         var next = new Sample(jobId, observedAtMillis, counters, profiles, backlogs);
         var last = samples.peekLast();
         long width = window.toMillis();
-        if (last != null
-                && (!next.sameExecution(last)
-                        || next.time <= last.time
-                        || !next.nativeTimed && next.time - last.time > width
-                        || next.countersRegressed(last))) {
+        if (last != null && (!next.sameLayout(last) || next.time <= last.time)) {
             samples.clear();
-        } else if (last != null && next.nativeTimed && next.sameNativeSamples(last)) {
-            // A cached REST reply cannot move any task's native endpoint forward.
-            return;
         }
         while (!samples.isEmpty()
                 && observedAtMillis - samples.getFirst().time > 2 * MAX_LOCAL_WINDOWS * width) {
@@ -159,7 +144,6 @@ public final class FlinkThroughputWindows {
         if (last != null
                 && last.jobId.equals(snapshot.jobId)
                 && last.profiles.equals(profiles)
-                && last.attempts.equals(liveAttempts)
                 && last.time <= snapshot.measuredAtMillis
                 && request.evaluatedAtMillis - last.time <= width) {
             var byId =
@@ -170,30 +154,34 @@ public final class FlinkThroughputWindows {
                     continue;
                 }
                 var id = JobVertexID.fromHexString(operator.operatorId);
-                if (last.counters.getOrDefault(id, Map.of()).size()
-                        != operator.current.parallelism) {
+                if (!last.matchesLiveAttempts(id, liveAttempts, operator.current.parallelism)) {
                     continue;
                 }
                 var sources = upstreamSources(operator, byId);
-                var calibration =
-                        last.nativeTimed
-                                ? localCalibration(
-                                        request,
-                                        operator,
-                                        id,
-                                        sources,
-                                        exclusiveInputs(operator, byId, last),
-                                        last,
-                                        width,
-                                        observationWeight)
-                                : legacyCalibration(
-                                        snapshot,
-                                        operator,
-                                        id,
-                                        sources,
-                                        last,
-                                        width,
-                                        observationWeight);
+                var timing = last.timing(id);
+                ThroughputCalibration calibration = null;
+                if (timing == Timing.NATIVE) {
+                    calibration =
+                            localCalibration(
+                                    request,
+                                    operator,
+                                    id,
+                                    sources,
+                                    exclusiveInputs(operator, byId, last, liveAttempts),
+                                    last,
+                                    width,
+                                    observationWeight);
+                } else if (timing == Timing.LEGACY) {
+                    calibration =
+                            legacyCalibration(
+                                    snapshot,
+                                    operator,
+                                    id,
+                                    sources,
+                                    last,
+                                    width,
+                                    observationWeight);
+                }
                 if (calibration != null) {
                     calibrations.put(operator.operatorId, calibration);
                 }
@@ -254,6 +242,8 @@ public final class FlinkThroughputWindows {
 
         var end = last;
         var newer = last;
+        var previousPoll = last;
+        boolean compatibleInputs = !exclusiveInputs.isEmpty();
         int windows = 0;
         NativeWindow latest = null;
         NativeWindow pooled = null;
@@ -272,6 +262,13 @@ public final class FlinkThroughputWindows {
         prior.next();
         while (prior.hasNext() && windows < MAX_LOCAL_WINDOWS) {
             var point = prior.next();
+            if (!previousPoll.continues(point, id, Timing.NATIVE)) {
+                break;
+            }
+            for (var input : exclusiveInputs) {
+                compatibleInputs &= previousPoll.continues(point, input, Timing.NATIVE);
+            }
+            previousPoll = point;
             var segment = nativeWindow(point, newer, id);
             if (segment == null) {
                 // At least one task has not advanced at this endpoint.
@@ -284,7 +281,10 @@ public final class FlinkThroughputWindows {
                 break;
             }
 
-            var capacity = capacityEvidence(point, newer, id, exclusiveInputs, skewLimit);
+            var capacity =
+                    compatibleInputs
+                            ? capacityEvidence(point, newer, id, exclusiveInputs, skewLimit)
+                            : null;
             intervalCapacity =
                     newer == end
                             ? capacity
@@ -386,6 +386,7 @@ public final class FlinkThroughputWindows {
             long width,
             double observationWeight) {
         var end = last;
+        var previousPoll = last;
         int windows = 0;
         long pooledRecords = 0;
         double minimumRate = Double.POSITIVE_INFINITY;
@@ -393,6 +394,11 @@ public final class FlinkThroughputWindows {
         var prior = samples.descendingIterator();
         while (prior.hasNext() && windows < MAX_LOCAL_WINDOWS) {
             var point = prior.next();
+            if (previousPoll.time - point.time > width
+                    || !previousPoll.continues(point, id, Timing.LEGACY)) {
+                break;
+            }
+            previousPoll = point;
             if (!hasBacklog(point.backlogs, sources)
                     || (snapshot.lastReconfigurationMillis != null
                             && point.time < snapshot.lastReconfigurationMillis)) {
@@ -470,13 +476,17 @@ public final class FlinkThroughputWindows {
     }
 
     private static Set<JobVertexID> exclusiveInputs(
-            OperatorMetrics operator, Map<String, OperatorMetrics> topology, Sample latest) {
+            OperatorMetrics operator,
+            Map<String, OperatorMetrics> topology,
+            Sample latest,
+            Map<JobVertexID, Map<Integer, String>> liveAttempts) {
         for (String parent : operator.upstreamOperators) {
             var parentId = JobVertexID.fromHexString(parent);
             var upstream = topology.get(parent);
             if (upstream == null
-                    || latest.counters.getOrDefault(parentId, Map.of()).size()
-                            != upstream.current.parallelism) {
+                    || !latest.matchesLiveAttempts(
+                            parentId, liveAttempts, upstream.current.parallelism)
+                    || latest.timing(parentId) != Timing.NATIVE) {
                 return Set.of();
             }
             if (topology.values().stream()
@@ -640,6 +650,12 @@ public final class FlinkThroughputWindows {
         }
     }
 
+    private enum Timing {
+        NATIVE,
+        LEGACY,
+        UNAVAILABLE
+    }
+
     private static final class Sample {
         private final String jobId;
         private final long time;
@@ -647,7 +663,7 @@ public final class FlinkThroughputWindows {
         private final Map<JobVertexID, Map<Integer, String>> attempts;
         private final Map<JobVertexID, ResourceProfile> profiles;
         private final Map<JobVertexID, Long> backlogs;
-        private final boolean nativeTimed;
+        private final Map<JobVertexID, Timing> timings;
 
         private Sample(
                 String jobId,
@@ -660,10 +676,12 @@ public final class FlinkThroughputWindows {
             this.counters = counters;
             this.profiles = Map.copyOf(profiles);
             this.backlogs = Map.copyOf(backlogs);
-            this.nativeTimed =
-                    counters.values().stream()
-                            .flatMap(tasks -> tasks.values().stream())
-                            .allMatch(task -> task.nativeSample != null);
+            this.timings =
+                    counters.entrySet().stream()
+                            .collect(
+                                    Collectors.toMap(
+                                            Map.Entry::getKey,
+                                            entry -> timing(entry.getValue(), time)));
             this.attempts =
                     counters.entrySet().stream()
                             .collect(
@@ -679,53 +697,70 @@ public final class FlinkThroughputWindows {
                                                                                             .attempt))));
         }
 
-        private boolean sameExecution(Sample previous) {
-            return jobId.equals(previous.jobId)
-                    && profiles.equals(previous.profiles)
-                    && attempts.equals(previous.attempts)
-                    && nativeTimed == previous.nativeTimed;
+        private boolean sameLayout(Sample previous) {
+            return jobId.equals(previous.jobId) && profiles.equals(previous.profiles);
         }
 
-        private boolean countersRegressed(Sample previous) {
-            for (var vertex : counters.entrySet()) {
-                for (var task : vertex.getValue().entrySet()) {
-                    var current = task.getValue();
-                    var previousTask = previous.counters.get(vertex.getKey()).get(task.getKey());
-                    if (current.records < previousTask.records) {
-                        return true;
+        private static Timing timing(Map<Integer, TaskCounter> tasks, long receiptTime) {
+            if (tasks.isEmpty()) {
+                return Timing.UNAVAILABLE;
+            }
+            int nativeCount = 0;
+            for (var task : tasks.values()) {
+                if (task.nativeSample != null) {
+                    if (task.nativeSample.sampledAtMillis > receiptTime) {
+                        return Timing.UNAVAILABLE;
                     }
-                    if (!nativeTimed) {
-                        continue;
-                    }
-                    var next = current.nativeSample;
-                    var old = previousTask.nativeSample;
-                    if (!next.attemptId.equals(old.attemptId)
-                            || next.sequence < old.sequence
-                            || next.sequence == old.sequence && !next.encode().equals(old.encode())
-                            || next.sequence > old.sequence
-                                    && (next.relativeNanos <= old.relativeNanos
-                                            || next.sampledAtMillis < old.sampledAtMillis)) {
-                        return true;
-                    }
+                    nativeCount++;
                 }
             }
-            return false;
+            if (nativeCount == tasks.size()) {
+                return Timing.NATIVE;
+            }
+            return nativeCount == 0 ? Timing.LEGACY : Timing.UNAVAILABLE;
         }
 
-        private boolean sameNativeSamples(Sample previous) {
-            for (var vertex : counters.entrySet()) {
-                for (var task : vertex.getValue().entrySet()) {
-                    if (task.getValue().nativeSample.sequence
-                            != previous.counters
-                                    .get(vertex.getKey())
-                                    .get(task.getKey())
-                                    .nativeSample
-                                    .sequence) {
-                        return false;
-                    }
+        private Timing timing(JobVertexID vertex) {
+            return timings.getOrDefault(vertex, Timing.UNAVAILABLE);
+        }
+
+        private boolean matchesLiveAttempts(
+                JobVertexID vertex, Map<JobVertexID, Map<Integer, String>> live, int parallelism) {
+            var sampled = attempts.getOrDefault(vertex, Map.of());
+            return sampled.size() == parallelism && sampled.equals(live.get(vertex));
+        }
+
+        private boolean continues(Sample previous, JobVertexID vertex, Timing timing) {
+            var currentAttempts = attempts.get(vertex);
+            if (timing(vertex) != timing
+                    || previous.timing(vertex) != timing
+                    || currentAttempts == null
+                    || !currentAttempts.equals(previous.attempts.get(vertex))) {
+                return false;
+            }
+            for (var task : counters.get(vertex).entrySet()) {
+                var current = task.getValue();
+                var old = previous.counters.get(vertex).get(task.getKey());
+                if (current.records < old.records) {
+                    return false;
+                }
+                if (timing == Timing.NATIVE
+                        && !continuesNative(current.nativeSample, old.nativeSample)) {
+                    return false;
                 }
             }
             return true;
+        }
+
+        private static boolean continuesNative(TaskCounterSample next, TaskCounterSample old) {
+            if (!next.attemptId.equals(old.attemptId) || next.sequence < old.sequence) {
+                return false;
+            }
+            if (next.sequence == old.sequence) {
+                return next.encode().equals(old.encode());
+            }
+            return next.relativeNanos > old.relativeNanos
+                    && next.sampledAtMillis >= old.sampledAtMillis;
         }
 
         private long recordsSince(Sample previous, JobVertexID vertex) {

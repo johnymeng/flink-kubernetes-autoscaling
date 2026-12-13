@@ -50,7 +50,7 @@ public class JobVertexDetailsHeaders
 
     @Override
     public JobVertexMessageParameters getUnresolvedMessageParameters() {
-        return new JobVertexMessageParameters();
+        return new JobVertexMessageParameters(true);
     }
 
     @Override

@@ -20,6 +20,7 @@ package io.a4s.http;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.MapperFeature;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
@@ -144,7 +145,27 @@ public final class Wire {
         public CacheMemoryConversion cacheMemoryConversion;
     }
 
+    public static final String ORDERED_CAPACITY_PATH = "/v1/evaluate/ordered-capacity";
+
     private Wire() {}
+
+    static boolean hasOrderedCapacity(EvaluationRequest request) {
+        return request.throughputCalibrations != null
+                && request.throughputCalibrations.values().stream()
+                        .anyMatch(calibration -> calibration.referenceRegime != null
+                                && calibration.referenceRegime.previousWindow != null);
+    }
+
+    static byte[] encodeLegacyEvaluation(EvaluationRequest request) throws IOException {
+        ObjectNode payload = JSON.valueToTree(request);
+        for (var calibration : payload.path("throughputCalibrations")) {
+            var regime = calibration.path("referenceRegime");
+            if (regime instanceof ObjectNode) {
+                ((ObjectNode) regime).remove("previousWindow");
+            }
+        }
+        return encode(payload);
+    }
 
     public static byte[] encode(Object value) throws IOException {
         return encodeBounded(value, MAX_BODY_BYTES);

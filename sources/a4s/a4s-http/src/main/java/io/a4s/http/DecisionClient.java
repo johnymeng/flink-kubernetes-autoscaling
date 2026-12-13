@@ -63,33 +63,57 @@ public final class DecisionClient {
                 || !(base.getPath().isEmpty() || base.getPath().equals("/"))) {
             throw new IllegalArgumentException("Expected the HTTP(S) origin of the A4S runner");
         }
-        var builder =
-                HttpRequest.newBuilder(base.resolve("/v1/evaluate"))
-                        .timeout(timeout)
-                        .header("Content-Type", "application/json");
-        long started = observer == null ? 0 : System.nanoTime();
+        long started = System.nanoTime();
+        boolean ordered = Wire.hasOrderedCapacity(request);
+        long encodingStarted = started;
         byte[] requestBody = Wire.encode(request);
-        long encoded = observer == null ? 0 : System.nanoTime();
-        var outgoing = builder.POST(HttpRequest.BodyPublishers.ofByteArray(requestBody)).build();
+        long encodeNanos = System.nanoTime() - encodingStarted;
+        String path = ordered ? Wire.ORDERED_CAPACITY_PATH : "/v1/evaluate";
+        var response = exchange(base.resolve(path), remaining(timeout, started), requestBody);
+        if (ordered && response.statusCode() == 404) {
+            // V1 runners without the extension reject its route without evaluating the request.
+            encodingStarted = System.nanoTime();
+            requestBody = Wire.encodeLegacyEvaluation(request);
+            encodeNanos += System.nanoTime() - encodingStarted;
+            response = exchange(base.resolve("/v1/evaluate"), remaining(timeout, started), requestBody);
+        }
+        if (response.statusCode() != 200) {
+            throw new IOException("A4S runner returned HTTP " + response.statusCode());
+        }
+        long received = System.nanoTime();
+        byte[] responseBody = response.body();
+        var plan = Wire.decode(responseBody, ScalingPlan.class);
+        if (observer != null) {
+            observer.accept(
+                    new Timings(
+                            requestBody.length,
+                            responseBody.length,
+                            encodeNanos,
+                            received - started - encodeNanos,
+                            System.nanoTime() - received));
+        }
+        return plan;
+    }
+
+    private static Duration remaining(Duration timeout, long started) throws IOException {
+        long nanos = timeout.toNanos() - (System.nanoTime() - started);
+        if (nanos <= 0) {
+            throw new IOException("A4S request timed out");
+        }
+        return Duration.ofNanos(nanos);
+    }
+
+    private HttpResponse<byte[]> exchange(URI endpoint, Duration timeout, byte[] requestBody)
+            throws IOException, InterruptedException {
+        var outgoing =
+                HttpRequest.newBuilder(endpoint)
+                        .timeout(timeout)
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofByteArray(requestBody))
+                        .build();
         var inFlight = http.sendAsync(outgoing, response -> new BoundedBody());
         try {
-            var response = inFlight.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
-            if (response.statusCode() != 200) {
-                throw new IOException("A4S runner returned HTTP " + response.statusCode());
-            }
-            long received = observer == null ? 0 : System.nanoTime();
-            byte[] responseBody = response.body();
-            var plan = Wire.decode(responseBody, ScalingPlan.class);
-            if (observer != null) {
-                observer.accept(
-                        new Timings(
-                                requestBody.length,
-                                responseBody.length,
-                                encoded - started,
-                                received - encoded,
-                                System.nanoTime() - received));
-            }
-            return plan;
+            return inFlight.get(timeout.toNanos(), TimeUnit.NANOSECONDS);
         } catch (ExecutionException | TimeoutException e) {
             throw new IOException("A4S request failed or timed out", e);
         } finally {

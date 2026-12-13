@@ -85,6 +85,15 @@ public class MutableIOMetrics extends IOMetrics {
      */
     public void addIOMetrics(
             AccessExecution attempt, @Nullable MetricFetcher fetcher, String jobID, String taskID) {
+        addIOMetrics(attempt, fetcher, jobID, taskID, false);
+    }
+
+    public void addIOMetrics(
+            AccessExecution attempt,
+            @Nullable MetricFetcher fetcher,
+            String jobID,
+            String taskID,
+            boolean includeCounterSample) {
         taskCounterSample = null;
         if (attempt.getState().isTerminal()) {
             IOMetrics ioMetrics = attempt.getIOMetrics();
@@ -113,7 +122,10 @@ public class MutableIOMetrics extends IOMetrics {
                                         attempt.getParallelSubtaskIndex(),
                                         attempt.getAttemptNumber());
                 if (metrics != null) {
-                    String packedCounters = metrics.getMetric(MetricNames.A4S_TASK_COUNTER_SAMPLE);
+                    String packedCounters =
+                            includeCounterSample
+                                    ? metrics.getMetric(MetricNames.A4S_TASK_COUNTER_SAMPLE)
+                                    : null;
                     if (packedCounters != null && attempt.getAttemptId() != null) {
                         try {
                             var sampled = TaskCounterSample.decode(packedCounters);

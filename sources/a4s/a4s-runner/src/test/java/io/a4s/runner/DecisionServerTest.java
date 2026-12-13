@@ -19,14 +19,17 @@ package io.a4s.runner;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.sun.net.httpserver.HttpServer;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import io.a4s.api.CacheMemoryConversion;
 import io.a4s.api.CachePoint;
 import io.a4s.api.EvaluationRequest;
 import io.a4s.api.MigrationEstimate;
 import io.a4s.api.OperatorConfiguration;
 import io.a4s.api.OperatorMetrics;
+import io.a4s.api.PolicyConfiguration;
 import io.a4s.api.ScalingPlan;
 import io.a4s.api.ThroughputCalibration;
 import io.a4s.api.Worker;
@@ -36,6 +39,7 @@ import io.a4s.http.DecisionClient;
 import io.a4s.http.SnapshotRecorder;
 import io.a4s.http.Wire;
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -48,6 +52,7 @@ import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.OptionalLong;
@@ -57,6 +62,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -104,6 +110,104 @@ class DecisionServerTest {
         assertEquals(400L, decoded.referenceRegime.latestWindowStartMillis);
         assertEquals(2, decoded.referenceRegime.windowCount);
         assertEquals(60.0, decoded.localRateRange.maximumRecordsPerSecond);
+    }
+
+    @Test
+    void currentClientPreservesOrderedWindowsOnCurrentRunnerAndAcceptsLegacyRequests()
+            throws Exception {
+        var observed = new AtomicReference<EvaluationRequest>();
+        try (var server = new DecisionServer(new InetSocketAddress("127.0.0.1", 0), request -> {
+            observed.set(request);
+            return new A4sPolicy().evaluate(request);
+        })) {
+            server.start();
+            var client = new DecisionClient();
+            var deadline = Duration.ofSeconds(2);
+            client.evaluate(endpoint(server), deadline, orderedCapacityRequest());
+            assertNotNull(observed.get().throughputCalibrations.get("join").referenceRegime.previousWindow);
+
+            var oldRequest = Wire.encode(Wire.decode(EXAMPLE, EvaluationRequest.class));
+            var legacyReply = HttpClient.newHttpClient().send(
+                    HttpRequest.newBuilder(endpoint(server).resolve("/v1/evaluate"))
+                            .header("Content-Type", "application/json")
+                            .POST(HttpRequest.BodyPublishers.ofByteArray(oldRequest)).build(),
+                    HttpResponse.BodyHandlers.ofByteArray());
+            assertEquals(200, legacyReply.statusCode());
+            assertNull(observed.get().throughputCalibrations);
+        }
+    }
+
+    @Test
+    void currentClientFallsBackToLegacyPayloadOnlyForAnUnsupportedRoute() throws Exception {
+        var status = new AtomicInteger(404);
+        var attempted = new AtomicInteger();
+        var legacyRequest = new AtomicReference<EvaluationRequest>();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext(Wire.ORDERED_CAPACITY_PATH, exchange -> {
+            try {
+                attempted.incrementAndGet();
+                exchange.getRequestBody().readAllBytes();
+                exchange.sendResponseHeaders(status.get(), -1);
+            } finally {
+                exchange.close();
+            }
+        });
+        server.createContext("/v1/evaluate", exchange -> {
+            try {
+                byte[] bytes = exchange.getRequestBody().readAllBytes();
+                // Emulate the legacy V1 decoder's strict handling of this unrecognized property.
+                if (new String(bytes, StandardCharsets.UTF_8).contains("\"previousWindow\"")) {
+                    exchange.sendResponseHeaders(400, -1);
+                    return;
+                }
+                var request = Wire.decode(bytes, EvaluationRequest.class);
+                legacyRequest.set(request);
+                byte[] response = Wire.encode(new A4sPolicy().evaluate(request));
+                exchange.sendResponseHeaders(200, response.length);
+                exchange.getResponseBody().write(response);
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            URI endpoint = URI.create("http://127.0.0.1:" + server.getAddress().getPort());
+            var client = new DecisionClient();
+            var request = orderedCapacityRequest();
+            client.evaluate(endpoint, Duration.ofSeconds(2), request);
+            assertEquals(1, attempted.get());
+            var regime = legacyRequest.get().throughputCalibrations.get("join").referenceRegime;
+            assertNull(regime.previousWindow);
+            assertEquals(2, regime.windowCount);
+            assertEquals(60.0, regime.latestRecordsPerSecond);
+
+            status.set(400);
+            legacyRequest.set(null);
+            var rejection = assertThrows(IOException.class,
+                    () -> client.evaluate(endpoint, Duration.ofSeconds(2), request));
+            assertTrue(rejection.getMessage().contains("HTTP 400"));
+            assertEquals(2, attempted.get());
+            assertNull(legacyRequest.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private static EvaluationRequest orderedCapacityRequest() throws IOException {
+        var old = Wire.decode(EXAMPLE, EvaluationRequest.class);
+        var allocation = old.snapshot.operators.stream()
+                .filter(operator -> operator.operatorId.equals("join")).findFirst().orElseThrow().current;
+        var calibration = new ThroughputCalibration(old.snapshot.jobId, old.snapshot.executionGeneration,
+                allocation, 0, 1000, 50, true, .75,
+                new ThroughputCalibration.ObservedRateRange(50, 60), ThroughputCalibration.Kind.CAPACITY,
+                new ThroughputCalibration.CapacityEvidence(.98, .01, .01, .94, .2),
+                new ThroughputCalibration.ObservedTiming(51, 950, 980_000_000, 1_000_000_000, 50),
+                new ThroughputCalibration.ReferenceRegime(400, 60, 2, 15_000,
+                        new ThroughputCalibration.CapacityWindow(0, 400, 50)));
+        var policy = new PolicyConfiguration(PolicyConfiguration.Mode.CACHE, 4, 2e-5, 7e-5,
+                0, null, new CacheMemoryConversion(new BigDecimal("2.5"), 3));
+        return new EvaluationRequest(old.schemaVersion, old.snapshot, old.constraints, policy,
+                old.previousState, old.evaluatedAtMillis, null, null, Map.of("join", calibration));
     }
 
     @Test
