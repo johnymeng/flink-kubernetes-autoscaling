@@ -19,7 +19,10 @@
 package org.apache.flink.runtime.rest.messages.job.metrics;
 
 import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.annotation.JsonCreator;
+import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.annotation.JsonInclude;
 import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.annotation.JsonProperty;
+
+import javax.annotation.Nullable;
 
 import java.util.Objects;
 
@@ -81,6 +84,18 @@ public final class IOMetricsInfo {
     @JsonProperty(FIELD_NAME_ACC_BUSY)
     private final double accumulatedBusy;
 
+    public static final String FIELD_NAME_TASK_COUNTER_SAMPLE = "task-counter-sample";
+    @Nullable private final String taskCounterSample;
+
+    public IOMetricsInfo(long bytesRead, boolean bytesReadComplete, long bytesWritten,
+            boolean bytesWrittenComplete, long recordsRead, boolean recordsReadComplete,
+            long recordsWritten, boolean recordsWrittenComplete, long accumulatedBackpressured,
+            long accumulatedIdle, double accumulatedBusy) {
+        this(bytesRead, bytesReadComplete, bytesWritten, bytesWrittenComplete, recordsRead,
+                recordsReadComplete, recordsWritten, recordsWrittenComplete, accumulatedBackpressured,
+                accumulatedIdle, accumulatedBusy, null);
+    }
+
     @JsonCreator
     public IOMetricsInfo(
             @JsonProperty(FIELD_NAME_BYTES_READ) long bytesRead,
@@ -93,7 +108,8 @@ public final class IOMetricsInfo {
             @JsonProperty(FIELD_NAME_RECORDS_WRITTEN_COMPLETE) boolean recordsWrittenComplete,
             @JsonProperty(FIELD_NAME_ACC_BACK_PRESSURE) long accumulatedBackpressured,
             @JsonProperty(FIELD_NAME_ACC_IDLE) long accumulatedIdle,
-            @JsonProperty(FIELD_NAME_ACC_BUSY) double accumulatedBusy) {
+            @JsonProperty(FIELD_NAME_ACC_BUSY) double accumulatedBusy,
+            @JsonProperty(FIELD_NAME_TASK_COUNTER_SAMPLE) @Nullable String taskCounterSample) {
         this.bytesRead = bytesRead;
         this.bytesReadComplete = bytesReadComplete;
         this.bytesWritten = bytesWritten;
@@ -105,6 +121,7 @@ public final class IOMetricsInfo {
         this.accumulatedBackpressured = accumulatedBackpressured;
         this.accumulatedIdle = accumulatedIdle;
         this.accumulatedBusy = accumulatedBusy;
+        this.taskCounterSample = taskCounterSample;
     }
 
     public long getBytesRead() {
@@ -151,6 +168,13 @@ public final class IOMetricsInfo {
         return accumulatedIdle;
     }
 
+    @JsonProperty(FIELD_NAME_TASK_COUNTER_SAMPLE)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @Nullable
+    public String getTaskCounterSample() {
+        return taskCounterSample;
+    }
+
     @Override
     public boolean equals(Object o) {
         if (this == o) {
@@ -170,7 +194,8 @@ public final class IOMetricsInfo {
                 && recordsWrittenComplete == that.recordsWrittenComplete
                 && accumulatedBackpressured == that.accumulatedBackpressured
                 && accumulatedBusy == that.accumulatedBusy
-                && accumulatedIdle == that.accumulatedIdle;
+                && accumulatedIdle == that.accumulatedIdle
+                && Objects.equals(taskCounterSample, that.taskCounterSample);
     }
 
     @Override
@@ -186,6 +211,7 @@ public final class IOMetricsInfo {
                 recordsWrittenComplete,
                 accumulatedBackpressured,
                 accumulatedBusy,
-                accumulatedIdle);
+                accumulatedIdle,
+                taskCounterSample);
     }
 }

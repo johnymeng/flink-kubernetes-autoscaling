@@ -20,6 +20,7 @@ package org.apache.flink.autoscaler.a4s;
 import org.apache.flink.runtime.clusterframework.types.ResourceProfile;
 import org.apache.flink.runtime.execution.ExecutionState;
 import org.apache.flink.runtime.jobgraph.JobVertexID;
+import org.apache.flink.runtime.metrics.TaskCounterSample;
 import org.apache.flink.runtime.rest.messages.JobVertexDetailsInfo;
 import org.apache.flink.runtime.rest.messages.job.SubtaskExecutionAttemptDetailsInfo;
 
@@ -27,6 +28,10 @@ import io.a4s.api.ClusterSnapshot;
 import io.a4s.api.EvaluationRequest;
 import io.a4s.api.OperatorMetrics;
 import io.a4s.api.ThroughputCalibration;
+import io.a4s.api.ThroughputCalibration.CapacityEvidence;
+import io.a4s.api.ThroughputCalibration.Kind;
+import io.a4s.api.ThroughputCalibration.ObservedTiming;
+import io.a4s.api.ThroughputCalibration.ReferenceRegime;
 
 import java.time.Duration;
 import java.util.ArrayDeque;
@@ -38,9 +43,10 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
-/** In-memory wall-time input windows for the running Flink execution. */
+/** In-memory input windows measured on the TaskManagers of a running Flink execution. */
 public final class FlinkThroughputWindows {
     private static final int MAX_LOCAL_WINDOWS = 3;
+    private static final long FORECAST_HORIZON_MILLIS = 15_000;
     private final ArrayDeque<Sample> samples = new ArrayDeque<>();
 
     public static String attemptIdentity(SubtaskExecutionAttemptDetailsInfo task) {
@@ -60,9 +66,26 @@ public final class FlinkThroughputWindows {
                         || task.getTaskmanagerId().isBlank()
                         || "(unassigned)".equals(task.getTaskmanagerId())
                         || !task.getOtherConcurrentAttempts().isEmpty()
-                        || metrics == null || !metrics.isRecordsReadComplete() || metrics.getRecordsRead() < 0
-                        || tasks.putIfAbsent(task.getSubtaskIndex(),
-                                new TaskCounter(attemptIdentity(task), metrics.getRecordsRead())) != null) {
+                        || metrics == null) {
+                    tasks.clear();
+                    break;
+                }
+                try {
+                    TaskCounter counter;
+                    if (metrics.getTaskCounterSample() != null) {
+                        counter = new TaskCounter(attemptIdentity(task),
+                                TaskCounterSample.decode(metrics.getTaskCounterSample()));
+                    } else if (metrics.isRecordsReadComplete() && metrics.getRecordsRead() >= 0) {
+                        counter = new TaskCounter(attemptIdentity(task), metrics.getRecordsRead());
+                    } else {
+                        tasks.clear();
+                        break;
+                    }
+                    if (tasks.putIfAbsent(task.getSubtaskIndex(), counter) != null) {
+                        tasks.clear();
+                        break;
+                    }
+                } catch (IllegalArgumentException invalidSample) {
                     tasks.clear();
                     break;
                 }
@@ -82,7 +105,9 @@ public final class FlinkThroughputWindows {
             Map<JobVertexID, ResourceProfile> profiles,
             Map<JobVertexID, Long> backlogs,
             Duration window) {
-        if (counters.isEmpty() || !profiles.keySet().containsAll(counters.keySet())) {
+        if (counters.isEmpty() || !profiles.keySet().containsAll(counters.keySet())
+                || counters.values().stream().flatMap(tasks -> tasks.values().stream())
+                        .anyMatch(task -> task.nativeSample != null && task.nativeSample.sampledAtMillis > observedAtMillis)) {
             samples.clear();
             return;
         }
@@ -90,9 +115,12 @@ public final class FlinkThroughputWindows {
         var last = samples.peekLast();
         long width = window.toMillis();
         if (last != null && (!next.sameExecution(last)
-                || next.time - last.time > width || next.time <= last.time
+                || next.time <= last.time || !next.nativeTimed && next.time - last.time > width
                 || next.countersRegressed(last))) {
             samples.clear();
+        } else if (last != null && next.nativeTimed && next.sameNativeSamples(last)) {
+            // A cached REST reply cannot move any task's native endpoint forward.
+            return;
         }
         while (!samples.isEmpty()
                 && observedAtMillis - samples.getFirst().time > 2 * MAX_LOCAL_WINDOWS * width) {
@@ -131,8 +159,10 @@ public final class FlinkThroughputWindows {
                     continue;
                 }
                 var sources = upstreamSources(operator, byId);
-                var calibration = localCalibration(
-                        snapshot, operator, id, sources, last, width, observationWeight);
+                var calibration = last.nativeTimed
+                        ? localCalibration(request, operator, id, sources,
+                                exclusiveInputs(operator, byId, last), last, width, observationWeight)
+                        : legacyCalibration(snapshot, operator, id, sources, last, width, observationWeight);
                 if (calibration != null) {
                     calibrations.put(operator.operatorId, calibration);
                 }
@@ -152,6 +182,125 @@ public final class FlinkThroughputWindows {
     }
 
     private ThroughputCalibration localCalibration(
+            EvaluationRequest request,
+            OperatorMetrics operator,
+            JobVertexID id,
+            Set<JobVertexID> sources,
+            Set<JobVertexID> exclusiveInputs,
+            Sample last,
+            long width,
+            double observationWeight) {
+        var snapshot = request.snapshot;
+        long widthNanos = Duration.ofMillis(width).toNanos();
+        long skewLimit = Math.min(1_000, width / 20);
+        long lastProducerSample = last.counters.get(id).values().stream()
+                .mapToLong(task -> task.nativeSample.sampledAtMillis).min().orElseThrow();
+        if (request.evaluatedAtMillis - lastProducerSample > Math.min(width, FORECAST_HORIZON_MILLIS)) {
+            return null;
+        }
+
+        var end = last;
+        var newer = last;
+        int windows = 0;
+        NativeWindow latest = null;
+        NativeWindow pooled = null;
+        ThroughputCalibration.CapacityWindow previousWindow = null;
+        long pooledSkew = 0;
+        long intervalSkew = 0;
+        double intervalLow = Double.POSITIVE_INFINITY;
+        double intervalHigh = 0;
+        double minimumRate = Double.POSITIVE_INFINITY;
+        double maximumRate = 0;
+        boolean backlogged = hasBacklog(last.backlogs, sources);
+        boolean intervalBacklogged = backlogged;
+        CapacityEvidence intervalCapacity = null;
+        CapacityEvidence pooledCapacity = null;
+        var prior = samples.descendingIterator();
+        prior.next();
+        while (prior.hasNext() && windows < MAX_LOCAL_WINDOWS) {
+            var point = prior.next();
+            var segment = nativeWindow(point, newer, id);
+            if (segment == null) {
+                // At least one task has not advanced at this endpoint.
+                continue;
+            }
+            if (segment.maxElapsed > widthNanos + skewLimit * 1_000_000 || segment.skew > skewLimit
+                    || (snapshot.lastReconfigurationMillis != null
+                            && segment.start < snapshot.lastReconfigurationMillis)) {
+                break;
+            }
+
+            var capacity = capacityEvidence(point, newer, id, exclusiveInputs, skewLimit);
+            intervalCapacity = newer == end ? capacity
+                    : intervalCapacity != null && capacity != null ? intervalCapacity.combine(capacity) : null;
+            intervalBacklogged &= hasBacklog(point.backlogs, sources);
+            intervalSkew = Math.max(intervalSkew, segment.skew);
+            intervalLow = Math.min(intervalLow, segment.rate);
+            intervalHigh = Math.max(intervalHigh, segment.rate);
+            newer = point;
+
+            var interval = nativeWindow(point, end, id);
+            if (interval == null || interval.maxElapsed > 2 * widthNanos) {
+                break;
+            }
+            if (interval.minElapsed < widthNanos) {
+                continue;
+            }
+            if (!ThroughputCalibration.sameRegime(intervalLow, intervalHigh)) {
+                intervalCapacity = null;
+            }
+            if (windows != 0 && (pooledCapacity == null) != (intervalCapacity == null)) {
+                break;
+            }
+
+            var combined = nativeWindow(point, last, id);
+            if (combined == null) {
+                break;
+            }
+            double nextMinimum = Math.min(interval.rate, Math.min(minimumRate, combined.rate));
+            double nextMaximum = Math.max(interval.rate, Math.max(maximumRate, combined.rate));
+            if (!ThroughputCalibration.sameRegime(nextMinimum, nextMaximum)) {
+                break;
+            }
+            if (latest == null) {
+                latest = interval;
+            }
+            if (windows == 1 && intervalCapacity != null) {
+                // Both intervals share the same per-task endpoint. Use its earliest
+                // native timestamp for the common boundary on the wire.
+                previousWindow = new ThroughputCalibration.CapacityWindow(
+                        interval.start, latest.start, interval.rate);
+            }
+            pooled = combined;
+            minimumRate = nextMinimum;
+            maximumRate = nextMaximum;
+            if (intervalCapacity != null) {
+                pooledCapacity = pooledCapacity == null ? intervalCapacity : pooledCapacity.combine(intervalCapacity);
+            }
+            pooledSkew = Math.max(pooledSkew, intervalSkew);
+            intervalSkew = 0;
+            intervalLow = Double.POSITIVE_INFINITY;
+            intervalHigh = 0;
+            backlogged &= intervalBacklogged;
+            end = point;
+            windows++;
+        }
+        return windows == 0 || pooled == null
+                ? null
+                : new ThroughputCalibration(
+                        snapshot.jobId, snapshot.executionGeneration, operator.current,
+                        pooled.start, pooled.end, pooled.records, backlogged, observationWeight,
+                        new ThroughputCalibration.ObservedRateRange(
+                                Math.min(minimumRate, pooled.rate), Math.max(maximumRate, pooled.rate)),
+                        pooledCapacity == null ? Kind.REALIZED_FLOW : Kind.CAPACITY,
+                        pooledCapacity,
+                        new ObservedTiming(pooled.rate, pooled.oldestEnd, pooled.minElapsed,
+                                pooled.maxElapsed, pooledSkew),
+                        new ReferenceRegime(latest.start, latest.rate, windows, FORECAST_HORIZON_MILLIS,
+                                previousWindow));
+    }
+
+    private ThroughputCalibration legacyCalibration(
             ClusterSnapshot snapshot,
             OperatorMetrics operator,
             JobVertexID id,
@@ -199,6 +348,125 @@ public final class FlinkThroughputWindows {
                         new ThroughputCalibration.ObservedRateRange(minimumRate, maximumRate));
     }
 
+    private static NativeWindow nativeWindow(Sample before, Sample after, JobVertexID vertex) {
+        var result = new NativeWindow();
+        long latestStart = 0;
+        for (var entry : after.counters.get(vertex).entrySet()) {
+            var previous = before.counters.get(vertex).get(entry.getKey());
+            var current = entry.getValue();
+            long elapsed = current.elapsedNanosSince(previous);
+            long records = current.records - previous.records;
+            if (elapsed <= 0 || records < 0 || Long.MAX_VALUE - result.records < records) {
+                return null;
+            }
+            result.start = Math.min(result.start, previous.nativeSample.sampledAtMillis);
+            latestStart = Math.max(latestStart, previous.nativeSample.sampledAtMillis);
+            result.end = Math.max(result.end, current.nativeSample.sampledAtMillis);
+            result.oldestEnd = Math.min(result.oldestEnd, current.nativeSample.sampledAtMillis);
+            result.minElapsed = Math.min(result.minElapsed, elapsed);
+            result.maxElapsed = Math.max(result.maxElapsed, elapsed);
+            result.records += records;
+            result.rate += 1_000_000_000.0 * records / elapsed;
+        }
+        if (latestStart >= result.oldestEnd) {
+            return null;
+        }
+        result.skew = Math.max(latestStart - result.start, result.end - result.oldestEnd);
+        return result;
+    }
+
+    private static final class NativeWindow {
+        private long start = Long.MAX_VALUE;
+        private long end;
+        private long oldestEnd = Long.MAX_VALUE;
+        private long minElapsed = Long.MAX_VALUE;
+        private long maxElapsed;
+        private long records;
+        private long skew;
+        private double rate;
+    }
+
+    private static Set<JobVertexID> exclusiveInputs(
+            OperatorMetrics operator, Map<String, OperatorMetrics> topology, Sample latest) {
+        for (String parent : operator.upstreamOperators) {
+            var parentId = JobVertexID.fromHexString(parent);
+            var upstream = topology.get(parent);
+            if (upstream == null || latest.counters.getOrDefault(parentId, Map.of()).size()
+                    != upstream.current.parallelism) {
+                return Set.of();
+            }
+            if (topology.values().stream().anyMatch(other ->
+                    other != operator && other.upstreamOperators.contains(parent))) {
+                // Backpressure on a fan-out task cannot be assigned to a single consumer.
+                return Set.of();
+            }
+        }
+        return operator.upstreamOperators.stream().map(JobVertexID::fromHexString).collect(Collectors.toSet());
+    }
+
+    private static CapacityEvidence capacityEvidence(
+            Sample before, Sample after, JobVertexID vertex, Set<JobVertexID> inputs, long skewLimit) {
+        if (inputs.isEmpty()) {
+            return null;
+        }
+        var vertices = new HashSet<>(inputs);
+        vertices.add(vertex);
+        if (before.endpointSkew(vertices) > skewLimit || after.endpointSkew(vertices) > skewLimit) {
+            return null;
+        }
+        double upstreamPressure = 1;
+        for (var id : inputs) {
+            var tasks = after.counters.get(id);
+            if (tasks == null) {
+                return null;
+            }
+            for (var entry : tasks.entrySet()) {
+                var previous = before.counters.get(id).get(entry.getKey());
+                var current = entry.getValue();
+                double elapsed = current.elapsedNanosSince(previous) / 1_000_000.0;
+                long pressure = current.backpressured - previous.backpressured;
+                if (elapsed <= 0 || previous.written < 0 || current.written <= previous.written
+                        || previous.backpressured < 0 || pressure <= 0 || pressure > 1.1 * elapsed) {
+                    return null;
+                }
+                upstreamPressure = Math.min(upstreamPressure, pressure / elapsed);
+            }
+        }
+
+        double minBusy = 1;
+        double maxIdle = 0;
+        double maxBackpressured = 0;
+        double minRate = Double.POSITIVE_INFINITY;
+        double maxRate = 0;
+        for (var entry : after.counters.get(vertex).entrySet()) {
+            var previous = before.counters.get(vertex).get(entry.getKey());
+            var current = entry.getValue();
+            double elapsed = current.elapsedNanosSince(previous) / 1_000_000.0;
+            double busy = current.busy - previous.busy;
+            long idle = current.idle - previous.idle;
+            long backpressured = current.backpressured - previous.backpressured;
+            long records = current.records - previous.records;
+            double total = busy + idle + backpressured;
+            if (elapsed <= 0 || records <= 0 || previous.busy < 0 || previous.idle < 0 || previous.backpressured < 0
+                    || !Double.isFinite(busy) || busy < 0 || idle < 0 || backpressured < 0
+                    || total < .9 * elapsed || total > 1.1 * elapsed) {
+                return null;
+            }
+            minBusy = Math.min(minBusy, busy / elapsed);
+            // The details response can report zero for a missing timer. Count unaccounted
+            // time against both idle and downstream availability rather than assume zero.
+            maxIdle = Math.max(maxIdle, Math.max(idle, elapsed - busy - backpressured) / elapsed);
+            maxBackpressured = Math.max(maxBackpressured,
+                    Math.max(backpressured, elapsed - busy - idle) / elapsed);
+            double rate = records / elapsed;
+            minRate = Math.min(minRate, rate);
+            maxRate = Math.max(maxRate, rate);
+        }
+        var evidence = new CapacityEvidence(minBusy, Math.min(1, maxIdle), Math.min(1, maxBackpressured),
+                minRate / maxRate, upstreamPressure);
+        return evidence.qualifies() ? evidence : null;
+    }
+
     private static Set<JobVertexID> upstreamSources(
             OperatorMetrics vertex, Map<String, OperatorMetrics> topology) {
         var pending = new ArrayDeque<>(List.of(vertex.operatorId));
@@ -225,11 +493,36 @@ public final class FlinkThroughputWindows {
 
     public static final class TaskCounter {
         private final String attempt;
+        private final TaskCounterSample nativeSample;
         private final long records;
+        private final long written;
+        private final long busy;
+        private final long idle;
+        private final long backpressured;
+
+        private TaskCounter(String attempt, TaskCounterSample nativeSample) {
+            this.attempt = attempt;
+            this.nativeSample = nativeSample;
+            this.records = nativeSample.read;
+            this.written = nativeSample.written;
+            this.busy = nativeSample.busy;
+            this.idle = nativeSample.idle;
+            this.backpressured = nativeSample.backpressured;
+        }
 
         private TaskCounter(String attempt, long records) {
             this.attempt = attempt;
             this.records = records;
+            this.nativeSample = null;
+            this.written = -1;
+            this.busy = -1;
+            this.idle = -1;
+            this.backpressured = -1;
+        }
+
+        private long elapsedNanosSince(TaskCounter previous) {
+            return nativeSample.sequence > previous.nativeSample.sequence
+                    ? nativeSample.relativeNanos - previous.nativeSample.relativeNanos : 0;
         }
     }
 
@@ -240,6 +533,7 @@ public final class FlinkThroughputWindows {
         private final Map<JobVertexID, Map<Integer, String>> attempts;
         private final Map<JobVertexID, ResourceProfile> profiles;
         private final Map<JobVertexID, Long> backlogs;
+        private final boolean nativeTimed;
 
         private Sample(String jobId, long time, Map<JobVertexID, Map<Integer, TaskCounter>> counters,
                 Map<JobVertexID, ResourceProfile> profiles, Map<JobVertexID, Long> backlogs) {
@@ -248,6 +542,8 @@ public final class FlinkThroughputWindows {
             this.counters = counters;
             this.profiles = Map.copyOf(profiles);
             this.backlogs = Map.copyOf(backlogs);
+            this.nativeTimed = counters.values().stream().flatMap(tasks -> tasks.values().stream())
+                    .allMatch(task -> task.nativeSample != null);
             this.attempts = counters.entrySet().stream().collect(Collectors.toMap(
                     Map.Entry::getKey, entry -> entry.getValue().entrySet().stream()
                             .collect(Collectors.toMap(Map.Entry::getKey, task -> task.getValue().attempt))));
@@ -255,18 +551,44 @@ public final class FlinkThroughputWindows {
 
         private boolean sameExecution(Sample previous) {
             return jobId.equals(previous.jobId) && profiles.equals(previous.profiles)
-                    && attempts.equals(previous.attempts);
+                    && attempts.equals(previous.attempts) && nativeTimed == previous.nativeTimed;
         }
 
         private boolean countersRegressed(Sample previous) {
             for (var vertex : counters.entrySet()) {
                 for (var task : vertex.getValue().entrySet()) {
-                    if (task.getValue().records < previous.counters.get(vertex.getKey()).get(task.getKey()).records) {
+                    var current = task.getValue();
+                    var previousTask = previous.counters.get(vertex.getKey()).get(task.getKey());
+                    if (current.records < previousTask.records) {
+                        return true;
+                    }
+                    if (!nativeTimed) {
+                        continue;
+                    }
+                    var next = current.nativeSample;
+                    var old = previousTask.nativeSample;
+                    if (!next.attemptId.equals(old.attemptId)
+                            || next.sequence < old.sequence
+                            || next.sequence == old.sequence && !next.encode().equals(old.encode())
+                            || next.sequence > old.sequence
+                                    && (next.relativeNanos <= old.relativeNanos || next.sampledAtMillis < old.sampledAtMillis)) {
                         return true;
                     }
                 }
             }
             return false;
+        }
+
+        private boolean sameNativeSamples(Sample previous) {
+            for (var vertex : counters.entrySet()) {
+                for (var task : vertex.getValue().entrySet()) {
+                    if (task.getValue().nativeSample.sequence
+                            != previous.counters.get(vertex.getKey()).get(task.getKey()).nativeSample.sequence) {
+                        return false;
+                    }
+                }
+            }
+            return true;
         }
 
         private long recordsSince(Sample previous, JobVertexID vertex) {
@@ -279,6 +601,23 @@ public final class FlinkThroughputWindows {
                 records += delta;
             }
             return records;
+        }
+
+        private long endpointSkew(Set<JobVertexID> vertices) {
+            long earliest = Long.MAX_VALUE;
+            long latest = 0;
+            for (var id : vertices) {
+                var tasks = counters.get(id);
+                if (tasks == null) {
+                    return Long.MAX_VALUE;
+                }
+                for (var task : tasks.values()) {
+                    long time = task.nativeSample.sampledAtMillis;
+                    earliest = Math.min(earliest, time);
+                    latest = Math.max(latest, time);
+                }
+            }
+            return latest - earliest;
         }
     }
 }

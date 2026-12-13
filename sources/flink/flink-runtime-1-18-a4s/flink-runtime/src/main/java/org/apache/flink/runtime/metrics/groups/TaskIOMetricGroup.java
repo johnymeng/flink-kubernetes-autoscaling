@@ -31,6 +31,7 @@ import org.apache.flink.runtime.jobgraph.IntermediateResultPartitionID;
 import org.apache.flink.runtime.metrics.DescriptiveStatisticsHistogram;
 import org.apache.flink.runtime.metrics.MetricNames;
 import org.apache.flink.runtime.metrics.TimerGauge;
+import org.apache.flink.runtime.metrics.TaskCounterSample;
 import org.apache.flink.util.clock.Clock;
 import org.apache.flink.util.clock.SystemClock;
 
@@ -82,6 +83,7 @@ public class TaskIOMetricGroup extends ProxyMetricGroup<TaskMetricGroup> {
 
     private volatile long taskStartTime;
     private long taskInitializeTime;
+    private long counterSampleSequence;
 
     private final Map<IntermediateResultPartitionID, ResultPartitionBytesCounter>
             resultPartitionBytes = new HashMap<>();
@@ -140,6 +142,7 @@ public class TaskIOMetricGroup extends ProxyMetricGroup<TaskMetricGroup> {
         this.accumulatedIdleTime =
                 gauge(MetricNames.ACC_TASK_IDLE_TIME, idleTimePerSecond::getAccumulatedCount);
         gauge(MetricNames.A4S_TASK_TIME_TOTALS, this::snapshotTaskTimes);
+        gauge(MetricNames.A4S_TASK_COUNTER_SAMPLE, this::snapshotTaskCounters);
 
         this.numMailsProcessed = new SimpleCounter();
         this.mailboxThroughput =
@@ -293,29 +296,39 @@ public class TaskIOMetricGroup extends ProxyMetricGroup<TaskMetricGroup> {
 
     @VisibleForTesting
     String snapshotTaskTimes() {
+        return snapshotActivity(false);
+    }
+
+    @VisibleForTesting
+    synchronized String snapshotTaskCounters() {
+        return snapshotActivity(true);
+    }
+
+    private String snapshotActivity(boolean includeCounters) {
         final long started = taskStartTime;
-        if (!busyTimeEnabled || started == INVALID_TIMESTAMP) {
+        if (started == INVALID_TIMESTAMP || (!includeCounters && !busyTimeEnabled)) {
             return "";
         }
-        // The timers update independently. Take one clock reading while they are stable.
+        // Acquire the timer values and counters on the TaskManager, before transport.
         synchronized (idleTimePerSecond) {
             synchronized (softBackPressuredTimePerSecond) {
                 synchronized (hardBackPressuredTimePerSecond) {
                     final long now = clock.absoluteTimeMillis();
+                    final long relative = clock.relativeTimeNanos();
                     final long elapsed = now - started;
                     final long idle = idleTimePerSecond.getAccumulatedCountAt(now);
                     final long soft = softBackPressuredTimePerSecond.getAccumulatedCountAt(now);
                     final long hard = hardBackPressuredTimePerSecond.getAccumulatedCountAt(now);
-                    if (idle < 0
-                            || soft < 0
-                            || hard < 0
-                            || idle > elapsed
-                            || soft > elapsed - idle
-                            || hard > elapsed - idle - soft) {
-                        return "";
+                    boolean compatible = idle >= 0 && soft >= 0 && hard >= 0 && idle <= elapsed
+                            && soft <= elapsed - idle && hard <= elapsed - idle - soft;
+                    long backpressured = compatible ? soft + hard : -1;
+                    long busy = compatible && busyTimeEnabled ? elapsed - idle - backpressured : -1;
+                    if (!includeCounters) {
+                        return compatible ? busy + ":" + idle + ":" + backpressured : "";
                     }
-                    final long backpressured = soft + hard;
-                    return (elapsed - idle - backpressured) + ":" + idle + ":" + backpressured;
+                    return new TaskCounterSample(parentMetricGroup.executionId().toString(), ++counterSampleSequence,
+                            now, relative, numRecordsIn.getCount(), numRecordsOut.getCount(),
+                            busy, compatible ? idle : -1, backpressured).encode();
                 }
             }
         }
