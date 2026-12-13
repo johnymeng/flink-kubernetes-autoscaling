@@ -137,13 +137,37 @@ class JointResourcePlannerTest {
     }
 
     @Test
-    void usesMeasuredReadCacheGrowthWhenAWriteProjectionExceedsTheCap() {
+    void budgetsWritesInTheFirstProbeWhenMeasuredCachePressureJustifiesGrowth() {
         var request = request(TWO_WORKERS, true, NOW - 1_000, 192 * MIB, 4_500_000, null, 6_000);
         var decision = plan(withMeasuredCachePressure(request, false), null);
         assertEquals(JointResourcePlanner.PROBE, decision.limitingResource);
         assertEquals(4, decision.target.parallelism);
+        assertEquals(192 * MIB, decision.target.managedMemoryPerTaskBytes);
+        assertNull(decision.predictedRecordsPerSecond);
+    }
+
+    @Test
+    void fallsBackToMeasuredCacheSizeWhenTheFullWriteReservationDoesNotFit() {
+        var workers = List.of(new Worker("one", 580 * MIB, 3.0), new Worker("two", 580 * MIB, 3.0));
+        var request = request(workers, true, NOW - 1_000, 192 * MIB, 4_500_000, null, 6_000);
+        var decision = plan(withMeasuredCachePressure(request, false), null);
+        assertEquals(4, decision.target.parallelism);
         assertEquals(128 * MIB, decision.target.managedMemoryPerTaskBytes);
         assertNull(decision.predictedRecordsPerSecond);
+    }
+
+    @Test
+    void aSmallShortfallNeedsTwoIndependentBelowTargetCapacityWindows() {
+        var policy = new A4sPolicy();
+        var brief = request(TWO_WORKERS, true, NOW - 1_000, 192 * MIB, 14_400_000, null, 49_000, 1, 49_000);
+        assertNull(plan(brief, null));
+        assertTrue(policy.evaluate(brief).action != ScalingPlan.Action.RESCALE);
+        var alternating = request(TWO_WORKERS, true, NOW - 1_000, 192 * MIB, 14_400_000, null, 49_000, 2, 50_200);
+        assertNull(plan(alternating, null));
+        var persistent = request(TWO_WORKERS, true, NOW - 1_000, 192 * MIB, 14_400_000, null, 49_000, 2, 49_500);
+        assertEquals(JointResourcePlanner.TRIAL, plan(persistent, null).limitingResource);
+        var severe = request(TWO_WORKERS, true, NOW - 1_000, 192 * MIB, 14_400_000, null, 24_000, 1, 24_000);
+        assertEquals(JointResourcePlanner.TRIAL, plan(severe, null).limitingResource);
     }
 
     @Test
@@ -235,6 +259,11 @@ class JointResourcePlannerTest {
 
     private static EvaluationRequest request(List<Worker> workers, boolean capacity, long writeEnd, long cap,
             double peakWrites, Long pressureDebt, long observedRate) {
+        return request(workers, capacity, writeEnd, cap, peakWrites, pressureDebt, observedRate, 2, observedRate);
+    }
+
+    private static EvaluationRequest request(List<Worker> workers, boolean capacity, long writeEnd, long cap,
+            double peakWrites, Long pressureDebt, long observedRate, int windows, long highestRate) {
         var allocation = allocation(1, 64 * MIB);
         var telemetry = new OperatorTelemetry(
                 null, null, null, null, null, null, null, 180 * MIB, 180 * MIB,
@@ -258,9 +287,9 @@ class JointResourcePlannerTest {
                 0, null, CONVERSION);
         var timing = new ThroughputCalibration.ObservedTiming(observedRate, 99_000, 20_000_000_000L,
                 20_000_000_000L, 0);
-        var regime = new ThroughputCalibration.ReferenceRegime(89_000, observedRate, 2, 15_000);
+        var regime = new ThroughputCalibration.ReferenceRegime(windows == 1 ? 79_000 : 89_000, observedRate, windows, 15_000);
         var calibrated = new ThroughputCalibration("job", "generation", allocation, 79_000, 99_000,
-                observedRate * 20, capacity, .75, new ThroughputCalibration.ObservedRateRange(observedRate, observedRate),
+                observedRate * 20, capacity, .75, new ThroughputCalibration.ObservedRateRange(observedRate, highestRate),
                 capacity ? ThroughputCalibration.Kind.CAPACITY : ThroughputCalibration.Kind.REALIZED_FLOW,
                 capacity ? new ThroughputCalibration.CapacityEvidence(.98, .02, .01, .95, .2) : null,
                 timing, regime);

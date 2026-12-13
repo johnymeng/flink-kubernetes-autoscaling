@@ -63,6 +63,7 @@ public final class A4sPolicy implements ScalingPolicy {
     private static final long COMPACTION_EVIDENCE_TTL_MILLIS = 12_000;
     private static final long MIN_COMPACTION_WINDOW_MILLIS = 20_000;
 
+    private static final double SEVERE_CAPACITY_SHORTFALL_RATIO = .90;
     private static final int MAX_BACKLOG_TRIAL_ADDITIONAL_TASKS = 2;
     private static final String ONLINE_CACHE_MEMORY_TRIAL = "ONLINE_CACHE_MEMORY_TRIAL";
     private static final String UNMEASURED_PLACEMENT = "UNMEASURED_PLACEMENT";
@@ -664,6 +665,17 @@ public final class A4sPolicy implements ScalingPolicy {
                 || (JointResourcePlanner.TRIAL.equals(limitingResource) && predictedCapacity == null);
     }
 
+    /**
+     * A large drop can justify acting on one saturated window. A small deficit needs
+     * corroboration from separate windows in the same attempt and throughput regime.
+     */
+    static boolean hasCapacityShortfall(ThroughputCalibration calibration, double targetRate) {
+        var regime = calibration.referenceRegime;
+        double highestRate = calibration.localRateRange.maximumRecordsPerSecond;
+        return highestRate < targetRate
+                && (regime.windowCount >= 2 || highestRate < SEVERE_CAPACITY_SHORTFALL_RATIO * targetRate);
+    }
+
     private static List<OperatorDecision> boundedTrial(EvaluationRequest request) {
         var parallelismTrial = backlogTrial(request);
         var joint = JointResourcePlanner.scaleUp(request, parallelismTrial,
@@ -1172,8 +1184,7 @@ public final class A4sPolicy implements ScalingPolicy {
                     || calibration.observedTiming == null
                     || calibration.referenceRegime == null
                     || !calibration.supportsCapacityProjection()
-                    || calibration.observedRecordsPerSecond() >= operator.targetRecordsPerSecond
-                    || calibration.referenceRegime.latestRecordsPerSecond >= operator.targetRecordsPerSecond) {
+                    || !hasCapacityShortfall(calibration, operator.targetRecordsPerSecond)) {
                 return null;
             }
             var target = new OperatorConfiguration(parallelism, current.cachePerTaskBytes,

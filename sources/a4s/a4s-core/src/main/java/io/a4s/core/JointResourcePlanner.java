@@ -73,7 +73,8 @@ final class JointResourcePlanner {
             boolean capacity = calibration.supportsCapacityProjection();
             // A flow trial already qualified a particular growing upstream backlog.
             // The broad source-backlog flag remains part of the stricter capacity path.
-            if (capacity && !calibration.backlogged
+            if (capacity && (!calibration.backlogged
+                            || !A4sPolicy.hasCapacityShortfall(calibration, operator.targetRecordsPerSecond))
                     || !capacity && (fallback == null || fallback.parallelism <= current.parallelism)) {
                 continue;
             }
@@ -183,10 +184,10 @@ final class JointResourcePlanner {
             if (readMemory == null) {
                 return null;
             }
-            // If an even spread would also exceed the write budget, size this unmeasured
-            // trial from the observed cache curve. No write capacity is claimed.
-            int even = balancedShare(parallelism, request.snapshot.workers.size());
-            if (multiplier * demand.targetUtilization * even / maxTasksPerWorker > limit) {
+            // The measured read benefit justifies the probe. Use the available write
+            // reservation up front. If the full reservation cannot fit this spread,
+            // retain the smaller measured cache trial as an option.
+            if (!fitsSpread(request, operatorIndex, parallelism, managed, maxTasksPerWorker)) {
                 managed = readMemory;
             }
         } else {
