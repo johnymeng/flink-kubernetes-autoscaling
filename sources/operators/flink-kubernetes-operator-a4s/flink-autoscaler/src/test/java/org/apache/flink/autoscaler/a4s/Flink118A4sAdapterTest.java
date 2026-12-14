@@ -37,9 +37,9 @@ import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.time.Instant;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -109,10 +109,18 @@ class Flink118A4sAdapterTest {
         var config = new Configuration();
         config.setString("job.autoscaler.a4s.write-pressure.shadow-metric", "rocksdb.test-metric");
         var clientRequests = new AtomicInteger();
-        var context = new JobAutoScalerContext<>("test", null, null, config, null, () -> {
-            clientRequests.incrementAndGet();
-            throw new IOException("Test stops before opening a Flink REST connection");
-        });
+        var context =
+                new JobAutoScalerContext<>(
+                        "test",
+                        null,
+                        null,
+                        config,
+                        null,
+                        () -> {
+                            clientRequests.incrementAndGet();
+                            throw new IOException(
+                                    "Test stops before opening a Flink REST connection");
+                        });
         var request = request(config, 40 * MIB);
         var plan = new A4sPolicy().evaluate(request);
         var observer = new FlinkWritePressureObserver();

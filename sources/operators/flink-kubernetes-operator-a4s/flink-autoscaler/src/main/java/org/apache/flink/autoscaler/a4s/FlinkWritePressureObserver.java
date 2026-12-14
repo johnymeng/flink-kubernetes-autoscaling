@@ -78,7 +78,10 @@ public final class FlinkWritePressureObserver {
     }
 
     private synchronized void collect(
-            JobAutoScalerContext<?> context, EvaluationRequest request, ScalingPlan selected, String metric) {
+            JobAutoScalerContext<?> context,
+            EvaluationRequest request,
+            ScalingPlan selected,
+            String metric) {
         history.keySet().removeIf(key -> key.startsWith(request.snapshot.jobId + "/")
                 && !key.startsWith(request.snapshot.jobId + "/" + request.snapshot.executionGeneration + "/"));
         try (var client = context.getRestClusterClient()) {
