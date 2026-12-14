@@ -553,16 +553,20 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
 
     Map<JobVertexID, Map<Integer, FlinkThroughputWindows.TaskCounter>> readThroughputCounters(
             Context context, Set<JobVertexID> vertices) throws InterruptedException {
+        boolean nativeCounters =
+                context.getConfiguration().get(AutoScalerOptions.A4S_SINGLE_RESCALE_ENABLED);
         var requests = new HashMap<JobVertexID, CompletableFuture<JobVertexDetailsInfo>>();
         try (var client = context.getRestClusterClient()) {
             for (var vertex : vertices) {
-                requests.put(vertex, queryVertexDetails(client, context.getJobID(), vertex, true));
+                requests.put(
+                        vertex,
+                        queryVertexDetails(client, context.getJobID(), vertex, nativeCounters));
             }
             CompletableFuture.allOf(requests.values().toArray(new CompletableFuture<?>[0]))
                     .get(context.getConfiguration().get(FLINK_CLIENT_TIMEOUT).toMillis(), TimeUnit.MILLISECONDS);
             var replies = new HashMap<JobVertexID, JobVertexDetailsInfo>();
             requests.forEach((vertex, future) -> replies.put(vertex, future.join()));
-            return FlinkThroughputWindows.counters(replies);
+            return FlinkThroughputWindows.counters(replies, nativeCounters);
         } catch (InterruptedException e) {
             throw e;
         } catch (Exception e) {
@@ -590,8 +594,16 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
             clearThroughputWindows(context.getJobKey());
             return;
         }
-        throughputWindows.computeIfAbsent(context.getJobKey(), id -> new FlinkThroughputWindows())
-                .observe(context.getJobID().toString(), sampledAtMillis, counters, profiles, backlogs, window);
+        throughputWindows
+                .computeIfAbsent(context.getJobKey(), id -> new FlinkThroughputWindows())
+                .observe(
+                        context.getJobID().toString(),
+                        sampledAtMillis,
+                        counters,
+                        profiles,
+                        backlogs,
+                        window,
+                        configuration.get(AutoScalerOptions.A4S_SINGLE_RESCALE_ENABLED));
     }
 
     void clearThroughputWindows(KEY jobKey) {

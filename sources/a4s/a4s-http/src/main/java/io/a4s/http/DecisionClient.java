@@ -64,10 +64,13 @@ public final class DecisionClient {
             throw new IllegalArgumentException("Expected the HTTP(S) origin of the A4S runner");
         }
         long started = System.nanoTime();
-        boolean ordered = Wire.hasOrderedCapacity(request);
+        boolean singleRescale = request.policy.singleRescaleEnabled;
+        boolean ordered = !singleRescale && Wire.hasOrderedCapacity(request);
         byte[] requestBody = Wire.encode(request);
         long encodeNanos = observer == null ? 0 : System.nanoTime() - started;
-        String path = ordered ? Wire.ORDERED_CAPACITY_PATH : "/v1/evaluate";
+        String path = singleRescale
+                ? Wire.SINGLE_RESCALE_PATH
+                : ordered ? Wire.ORDERED_CAPACITY_PATH : "/v1/evaluate";
         var response = exchange(base.resolve(path), remaining(timeout, started), requestBody);
         if (ordered && response.statusCode() == 404) {
             // V1 runners without the extension reject its route without evaluating the request.
@@ -77,6 +80,9 @@ public final class DecisionClient {
                 encodeNanos += System.nanoTime() - encodingStarted;
             }
             response = exchange(base.resolve("/v1/evaluate"), remaining(timeout, started), requestBody);
+        }
+        if (singleRescale && response.statusCode() == 404) {
+            throw new IOException("The A4S runner does not support the single-rescale policy");
         }
         if (response.statusCode() != 200) {
             throw new IOException("A4S runner returned HTTP " + response.statusCode());

@@ -92,6 +92,15 @@ class Flink118A4sAdapterTest {
     }
 
     @Test
+    void explicitlyOptsIntoSingleRescalePolicy() {
+        var config = new Configuration();
+        assertFalse(request(config, 40 * MIB).policy.singleRescaleEnabled);
+
+        config.set(AutoScalerOptions.A4S_SINGLE_RESCALE_ENABLED, true);
+        assertTrue(request(config, 40 * MIB).policy.singleRescaleEnabled);
+    }
+
+    @Test
     void productionSkipsRecordingEvenWhenAFileIsConfigured() {
         var config = new Configuration();
         config.set(AutoScalerOptions.A4S_SNAPSHOT_RECORD_FILE, "invalid/path.jsonl");

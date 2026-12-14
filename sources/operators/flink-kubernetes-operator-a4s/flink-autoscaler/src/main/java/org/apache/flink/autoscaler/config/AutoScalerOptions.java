@@ -23,6 +23,7 @@ import org.apache.flink.configuration.ConfigOption;
 import org.apache.flink.configuration.ConfigOptions;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.configuration.MemorySize;
+import org.apache.flink.configuration.TaskManagerOptions;
 
 import java.time.Duration;
 import java.util.List;
@@ -460,6 +461,9 @@ public class AutoScalerOptions {
                     .withFallbackKeys(oldOperatorConfigKey("a4s.conditional-justin.enabled"))
                     .withDescription(
                             "Bind A4S requests to the execution token of the patched Flink runtime.");
+
+    public static final ConfigOption<Boolean> A4S_SINGLE_RESCALE_ENABLED =
+            TaskManagerOptions.A4S_SINGLE_RESCALE_ENABLED;
 
     public static final ConfigOption<Boolean> A4S_THROUGHPUT_CALIBRATION_ENABLED =
             autoScalerConfig("a4s.throughput-calibration.enabled")

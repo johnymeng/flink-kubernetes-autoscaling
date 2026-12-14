@@ -120,7 +120,7 @@ public final class A4sPolicy implements ScalingPolicy {
             }
             var first = frontier.atOrAbove(operator.startingParallelism);
             if (first == null) {
-                if (awaitingCapacityConfirmation(request, operator)) {
+                if (request.policy.singleRescaleEnabled && awaitingCapacityConfirmation(request, operator)) {
                     return hold(request, Action.INSUFFICIENT_METRICS,
                             "Awaiting a second consecutive below-target capacity window for " + operator.operatorId, 0);
                 }
@@ -1168,7 +1168,8 @@ public final class A4sPolicy implements ScalingPolicy {
                 var calibrations = request.throughputCalibrations;
                 var calibration = calibrations == null ? null : calibrations.get(operator.operatorId);
                 if (!request.constraints.allowUnmeasuredScaleUp || parallelism != current.parallelism
-                        || !hasCapacityShortfall(calibration, operator.targetRecordsPerSecond)
+                        || (request.policy.singleRescaleEnabled
+                                && !hasCapacityShortfall(calibration, operator.targetRecordsPerSecond))
                         || current.managedMemoryPerTaskBytes == null || managed == null
                         || managed <= current.managedMemoryPerTaskBytes
                         || managed - current.managedMemoryPerTaskBytes > current.managedMemoryPerTaskBytes
@@ -1217,7 +1218,11 @@ public final class A4sPolicy implements ScalingPolicy {
                     || calibration.observedTiming == null
                     || calibration.referenceRegime == null
                     || !calibration.supportsCapacityProjection()
-                    || !hasCapacityShortfall(calibration, operator.targetRecordsPerSecond)) {
+                    || (request.policy.singleRescaleEnabled
+                            ? !hasCapacityShortfall(calibration, operator.targetRecordsPerSecond)
+                            : calibration.observedRecordsPerSecond() >= operator.targetRecordsPerSecond
+                                    || calibration.referenceRegime.latestRecordsPerSecond
+                                            >= operator.targetRecordsPerSecond)) {
                 return null;
             }
             var target = new OperatorConfiguration(parallelism, current.cachePerTaskBytes,

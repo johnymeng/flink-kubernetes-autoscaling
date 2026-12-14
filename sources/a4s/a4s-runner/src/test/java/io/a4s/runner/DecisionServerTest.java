@@ -125,6 +125,12 @@ class DecisionServerTest {
             var deadline = Duration.ofSeconds(2);
             client.evaluate(endpoint(server), deadline, orderedCapacityRequest());
             assertNotNull(observed.get().throughputCalibrations.get("join").referenceRegime.previousWindow);
+            assertFalse(observed.get().policy.singleRescaleEnabled);
+
+            var enabled = orderedCapacityRequest(true);
+            client.evaluate(endpoint(server), deadline, enabled);
+            assertTrue(observed.get().policy.singleRescaleEnabled);
+            assertNotNull(observed.get().throughputCalibrations.get("join").referenceRegime.previousWindow);
 
             var oldRequest = Wire.encode(Wire.decode(EXAMPLE, EvaluationRequest.class));
             var legacyReply = HttpClient.newHttpClient().send(
@@ -134,6 +140,8 @@ class DecisionServerTest {
                     HttpResponse.BodyHandlers.ofByteArray());
             assertEquals(200, legacyReply.statusCode());
             assertNull(observed.get().throughputCalibrations);
+            assertFalse(observed.get().policy.singleRescaleEnabled);
+            assertFalse(new String(oldRequest, StandardCharsets.UTF_8).contains("singleRescaleEnabled"));
         }
     }
 
@@ -155,6 +163,10 @@ class DecisionServerTest {
         server.createContext("/v1/evaluate", exchange -> {
             try {
                 byte[] bytes = exchange.getRequestBody().readAllBytes();
+                if (!"/v1/evaluate".equals(exchange.getRequestURI().getPath())) {
+                    exchange.sendResponseHeaders(404, -1);
+                    return;
+                }
                 // Emulate the legacy V1 decoder's strict handling of this unrecognized property.
                 if (new String(bytes, StandardCharsets.UTF_8).contains("\"previousWindow\"")) {
                     exchange.sendResponseHeaders(400, -1);
@@ -181,8 +193,13 @@ class DecisionServerTest {
             assertEquals(2, regime.windowCount);
             assertEquals(60.0, regime.latestRecordsPerSecond);
 
-            status.set(400);
             legacyRequest.set(null);
+            var unsupported = assertThrows(IOException.class,
+                    () -> client.evaluate(endpoint, Duration.ofSeconds(2), orderedCapacityRequest(true)));
+            assertTrue(unsupported.getMessage().contains("does not support the single-rescale policy"));
+            assertNull(legacyRequest.get());
+
+            status.set(400);
             var rejection = assertThrows(IOException.class,
                     () -> client.evaluate(endpoint, Duration.ofSeconds(2), request));
             assertTrue(rejection.getMessage().contains("HTTP 400"));
@@ -194,6 +211,10 @@ class DecisionServerTest {
     }
 
     private static EvaluationRequest orderedCapacityRequest() throws IOException {
+        return orderedCapacityRequest(false);
+    }
+
+    private static EvaluationRequest orderedCapacityRequest(boolean singleRescale) throws IOException {
         var old = Wire.decode(EXAMPLE, EvaluationRequest.class);
         var allocation = old.snapshot.operators.stream()
                 .filter(operator -> operator.operatorId.equals("join")).findFirst().orElseThrow().current;
@@ -205,7 +226,7 @@ class DecisionServerTest {
                 new ThroughputCalibration.ReferenceRegime(400, 60, 2, 15_000,
                         new ThroughputCalibration.CapacityWindow(0, 400, 50)));
         var policy = new PolicyConfiguration(PolicyConfiguration.Mode.CACHE, 4, 2e-5, 7e-5,
-                0, null, new CacheMemoryConversion(new BigDecimal("2.5"), 3));
+                0, null, new CacheMemoryConversion(new BigDecimal("2.5"), 3), singleRescale);
         return new EvaluationRequest(old.schemaVersion, old.snapshot, old.constraints, policy,
                 old.previousState, old.evaluatedAtMillis, null, null, Map.of("join", calibration));
     }

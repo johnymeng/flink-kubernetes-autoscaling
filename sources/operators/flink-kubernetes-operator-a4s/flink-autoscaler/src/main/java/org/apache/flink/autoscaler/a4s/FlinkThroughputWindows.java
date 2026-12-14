@@ -55,7 +55,7 @@ public final class FlinkThroughputWindows {
 
     /** Counters and identities come from the same vertex-details response. */
     public static Map<JobVertexID, Map<Integer, TaskCounter>> counters(
-            Map<JobVertexID, JobVertexDetailsInfo> vertices) {
+            Map<JobVertexID, JobVertexDetailsInfo> vertices, boolean nativeCounters) {
         var result = new HashMap<JobVertexID, Map<Integer, TaskCounter>>();
         for (var entry : vertices.entrySet()) {
             var tasks = new HashMap<Integer, TaskCounter>();
@@ -74,7 +74,7 @@ public final class FlinkThroughputWindows {
                 }
                 try {
                     TaskCounter counter;
-                    if (metrics.getTaskCounterSample() != null) {
+                    if (nativeCounters && metrics.getTaskCounterSample() != null) {
                         counter =
                                 new TaskCounter(
                                         attemptIdentity(task),
@@ -108,15 +108,21 @@ public final class FlinkThroughputWindows {
             Map<JobVertexID, Map<Integer, TaskCounter>> counters,
             Map<JobVertexID, ResourceProfile> profiles,
             Map<JobVertexID, Long> backlogs,
-            Duration window) {
-        if (!profiles.keySet().containsAll(counters.keySet())) {
+            Duration window,
+            boolean singleRescale) {
+        if (counters.isEmpty() || !profiles.keySet().containsAll(counters.keySet())) {
             samples.clear();
             return;
         }
-        var next = new Sample(jobId, observedAtMillis, counters, profiles, backlogs);
+        var next = new Sample(jobId, observedAtMillis, counters, profiles, backlogs, singleRescale);
         var last = samples.peekLast();
         long width = window.toMillis();
-        if (last != null && (!next.sameLayout(last) || next.time <= last.time)) {
+        if (last != null
+                && (!next.sameLayout(last)
+                        || next.time <= last.time
+                        || !singleRescale
+                                && (next.time - last.time > width
+                                        || !next.continuesLegacy(last)))) {
             samples.clear();
         }
         while (!samples.isEmpty()
@@ -144,6 +150,8 @@ public final class FlinkThroughputWindows {
         if (last != null
                 && last.jobId.equals(snapshot.jobId)
                 && last.profiles.equals(profiles)
+                && last.singleRescale == request.policy.singleRescaleEnabled
+                && (last.singleRescale || last.attempts.equals(liveAttempts))
                 && last.time <= snapshot.measuredAtMillis
                 && request.evaluatedAtMillis - last.time <= width) {
             var byId =
@@ -664,24 +672,29 @@ public final class FlinkThroughputWindows {
         private final Map<JobVertexID, ResourceProfile> profiles;
         private final Map<JobVertexID, Long> backlogs;
         private final Map<JobVertexID, Timing> timings;
+        private final boolean singleRescale;
 
         private Sample(
                 String jobId,
                 long time,
                 Map<JobVertexID, Map<Integer, TaskCounter>> counters,
                 Map<JobVertexID, ResourceProfile> profiles,
-                Map<JobVertexID, Long> backlogs) {
+                Map<JobVertexID, Long> backlogs,
+                boolean singleRescale) {
+            this.singleRescale = singleRescale;
             this.jobId = jobId;
             this.time = time;
             this.counters = counters;
             this.profiles = Map.copyOf(profiles);
             this.backlogs = Map.copyOf(backlogs);
             this.timings =
-                    counters.entrySet().stream()
-                            .collect(
-                                    Collectors.toMap(
-                                            Map.Entry::getKey,
-                                            entry -> timing(entry.getValue(), time)));
+                    !singleRescale
+                            ? Map.of()
+                            : counters.entrySet().stream()
+                                    .collect(
+                                            Collectors.toMap(
+                                                    Map.Entry::getKey,
+                                                    entry -> timing(entry.getValue(), time)));
             this.attempts =
                     counters.entrySet().stream()
                             .collect(
@@ -698,7 +711,15 @@ public final class FlinkThroughputWindows {
         }
 
         private boolean sameLayout(Sample previous) {
-            return jobId.equals(previous.jobId) && profiles.equals(previous.profiles);
+            return jobId.equals(previous.jobId)
+                    && profiles.equals(previous.profiles)
+                    && singleRescale == previous.singleRescale;
+        }
+
+        private boolean continuesLegacy(Sample previous) {
+            return attempts.equals(previous.attempts)
+                    && counters.keySet().stream()
+                            .allMatch(vertex -> continues(previous, vertex, Timing.LEGACY));
         }
 
         private static Timing timing(Map<Integer, TaskCounter> tasks, long receiptTime) {
@@ -721,6 +742,9 @@ public final class FlinkThroughputWindows {
         }
 
         private Timing timing(JobVertexID vertex) {
+            if (!singleRescale) {
+                return counters.containsKey(vertex) ? Timing.LEGACY : Timing.UNAVAILABLE;
+            }
             return timings.getOrDefault(vertex, Timing.UNAVAILABLE);
         }
 

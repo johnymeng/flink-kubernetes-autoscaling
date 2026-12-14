@@ -143,9 +143,12 @@ public final class Wire {
     private abstract static class PolicyConfigurationFields {
         @JsonInclude(JsonInclude.Include.NON_NULL)
         public CacheMemoryConversion cacheMemoryConversion;
+        @JsonInclude(JsonInclude.Include.NON_DEFAULT)
+        public boolean singleRescaleEnabled;
     }
 
     public static final String ORDERED_CAPACITY_PATH = "/v1/evaluate/ordered-capacity";
+    public static final String SINGLE_RESCALE_PATH = "/v1/evaluate/single-rescale";
 
     private Wire() {}
 

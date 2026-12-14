@@ -157,16 +157,18 @@ class FlinkThroughputWindowsTest {
     @Test
     void missingJoinCountersHoldEvenIfTheSourceHasAFreshWindow() {
         var source = Map.of(SOURCE, vertices(1_000, 0, 0, 0).get(SOURCE));
-        var onlySource = FlinkThroughputWindows.counters(source);
-        windows.observe("job", 1_000, onlySource, profiles(MEMORY), Map.of(SOURCE, 20L), WINDOW);
+        var onlySource = FlinkThroughputWindows.counters(source, true);
+        windows.observe(
+                "job", 1_000, onlySource, profiles(MEMORY), Map.of(SOURCE, 20L), WINDOW, true);
         var later = Map.of(SOURCE, vertices(21_000, 0, 0, 0).get(SOURCE));
         windows.observe(
                 "job",
                 21_000,
-                FlinkThroughputWindows.counters(later),
+                FlinkThroughputWindows.counters(later, true),
                 profiles(MEMORY),
                 Map.of(SOURCE, 20L),
-                WINDOW);
+                WINDOW,
+                true);
         var request =
                 windows.attach(
                         request(21_000, MEMORY),
@@ -236,10 +238,12 @@ class FlinkThroughputWindowsTest {
                 70_000,
                 FlinkThroughputWindows.counters(
                         measuredVertices(
-                                61_000, 1_150_000, 1_150_000, 2_300_000, 9_000, 58_800, 900, 300)),
+                                61_000, 1_150_000, 1_150_000, 2_300_000, 9_000, 58_800, 900, 300),
+                        true),
                 profiles(MEMORY),
                 backlog,
-                WINDOW);
+                WINDOW,
+                true);
         assertTrue(attach(77_000, 0, MEMORY).throughputCalibrations.isEmpty());
         // A replacement attempt must build its own windows.
         sample(78_000, 1, 1, 1, MEMORY, 200);
@@ -275,6 +279,48 @@ class FlinkThroughputWindowsTest {
         assertEquals(Kind.REALIZED_FLOW, calibration.kind);
         assertEquals(20_000.0, calibration.observedRecordsPerSecond());
         assertNull(calibration.referenceRegime);
+    }
+
+    @Test
+    void legacyModeIgnoresPackedCountersAndUsesRestTime() {
+        var first = vertices(1_000, 0, 0, 0);
+        var last = vertices(21_000, 0, 200_000, 200_000);
+        var profiles = profiles(MEMORY);
+        var backlog = Map.of(SOURCE, 20L);
+        windows.observe(
+                "job",
+                2_000,
+                FlinkThroughputWindows.counters(first, false),
+                profiles,
+                backlog,
+                WINDOW,
+                false);
+        windows.observe(
+                "job",
+                23_000,
+                FlinkThroughputWindows.counters(last, false),
+                profiles,
+                backlog,
+                Duration.ofSeconds(21),
+                false);
+
+        var old =
+                windows.attach(
+                                request(23_000, MEMORY, false),
+                                profiles,
+                                attempts(last),
+                                Duration.ofSeconds(21),
+                                .75)
+                        .throughputCalibrations
+                        .get(JOIN.toHexString());
+        assertEquals(Kind.REALIZED_FLOW, old.kind);
+        assertNull(old.observedTiming);
+        assertEquals(400_000.0 / 21, old.observedRecordsPerSecond());
+
+        assertTrue(
+                windows.attach(request(23_000, MEMORY), profiles, attempts(last), WINDOW, .75)
+                        .throughputCalibrations
+                        .isEmpty());
     }
 
     @Test
@@ -322,10 +368,11 @@ class FlinkThroughputWindowsTest {
             windows.observe(
                     "job",
                     time,
-                    FlinkThroughputWindows.counters(vertices),
+                    FlinkThroughputWindows.counters(vertices, true),
                     profiles,
                     Map.of(SOURCE, 200L),
-                    WINDOW);
+                    WINDOW,
+                    true);
         }
         var original = request(41_000, MEMORY);
         var source = original.snapshot.operators.get(0);
@@ -560,10 +607,11 @@ class FlinkThroughputWindowsTest {
         windows.observe(
                 "job",
                 received,
-                FlinkThroughputWindows.counters(vertices),
+                FlinkThroughputWindows.counters(vertices, true),
                 profiles(MEMORY),
                 Map.of(SOURCE, 20L),
-                WINDOW);
+                WINDOW,
+                true);
     }
 
     private static Map<JobVertexID, JobVertexDetailsInfo> skewed(
@@ -678,10 +726,12 @@ class FlinkThroughputWindowsTest {
                                 upstreamBackpressure,
                                 busy,
                                 idle,
-                                backpressured)),
+                                backpressured),
+                        true),
                 profiles(MEMORY),
                 backlog,
-                WINDOW);
+                WINDOW,
+                true);
     }
 
     private static Map<JobVertexID, JobVertexDetailsInfo> measuredVertices(
@@ -718,10 +768,11 @@ class FlinkThroughputWindowsTest {
         windows.observe(
                 "job",
                 now,
-                FlinkThroughputWindows.counters(vertices(now, attempt, first, second)),
+                FlinkThroughputWindows.counters(vertices(now, attempt, first, second), true),
                 profiles(memory),
                 backlog < 0 ? Map.of() : Map.of(SOURCE, backlog),
-                WINDOW);
+                WINDOW,
+                true);
     }
 
     private EvaluationRequest attach(long now, int attempt, long memory) {
@@ -750,6 +801,10 @@ class FlinkThroughputWindowsTest {
     }
 
     private static EvaluationRequest request(long now, long memory) {
+        return request(now, memory, true);
+    }
+
+    private static EvaluationRequest request(long now, long memory, boolean singleRescale) {
         var current =
                 new OperatorConfiguration(2, ROCKSDB.cacheBytesForManaged(memory), memory, 1.0);
         var source =
@@ -803,7 +858,14 @@ class FlinkThroughputWindowsTest {
                         new PlatformCapabilities(Map.of()));
         var policy =
                 new PolicyConfiguration(
-                        PolicyConfiguration.Mode.CACHE, 4, 2e-5, 7e-5, 0, null, ROCKSDB);
+                        PolicyConfiguration.Mode.CACHE,
+                        4,
+                        2e-5,
+                        7e-5,
+                        0,
+                        null,
+                        ROCKSDB,
+                        singleRescale);
         var constraints =
                 new ScalingConstraints(
                         0, Long.MAX_VALUE, null, null, 12.0, 0, 60_000, null, null, null, false);

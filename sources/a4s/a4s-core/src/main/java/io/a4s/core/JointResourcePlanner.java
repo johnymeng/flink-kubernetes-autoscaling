@@ -74,10 +74,12 @@ final class JointResourcePlanner {
             boolean capacity = calibration.supportsCapacityProjection();
             // A flow trial already qualified a particular growing upstream backlog.
             // The broad source-backlog flag remains part of the stricter capacity path.
-            if (capacity && (!calibration.backlogged
-                            || !A4sPolicy.hasCapacityShortfall(calibration, operator.targetRecordsPerSecond))
-                    || !capacity && (calibration.observedRecordsPerSecond() >= operator.targetRecordsPerSecond
-                            || fallback == null || fallback.parallelism <= current.parallelism)) {
+            boolean shortfall = capacity && request.policy.singleRescaleEnabled
+                    ? A4sPolicy.hasCapacityShortfall(calibration, operator.targetRecordsPerSecond)
+                    : calibration.observedRecordsPerSecond() < operator.targetRecordsPerSecond;
+            if (!shortfall
+                    || (capacity ? !calibration.backlogged
+                            : fallback == null || fallback.parallelism <= current.parallelism)) {
                 continue;
             }
             double ratePerTask = referenceRate * demand.targetUtilization / current.parallelism;
@@ -188,6 +190,12 @@ final class JointResourcePlanner {
             if (readMemory == null) {
                 return Stream.empty();
             }
+            if (!request.policy.singleRescaleEnabled
+                    && multiplier * demand.targetUtilization
+                            * balancedShare(parallelism, request.snapshot.workers.size())
+                            / maxTasksPerWorker > limit) {
+                managed = readMemory;
+            }
         } else {
             Long outstanding = demand.sustainedPendingCompactionBytes;
             if (outstanding != null && outstanding / current.parallelism > original) {
@@ -201,7 +209,7 @@ final class JointResourcePlanner {
             return Stream.empty();
         }
         // Try both reservations through the same placement and policy budget checks.
-        var sizes = readMemory == null || readMemory == managed
+        var sizes = !request.policy.singleRescaleEnabled || readMemory == null || readMemory == managed
                 ? LongStream.of(managed) : LongStream.of(managed, readMemory);
         return sizes.filter(bytes -> (!probe || bytes > original)
                         && fitsSpread(request, operatorIndex, parallelism, bytes, maxTasksPerWorker))

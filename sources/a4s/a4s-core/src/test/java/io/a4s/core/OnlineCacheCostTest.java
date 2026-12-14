@@ -101,7 +101,7 @@ class OnlineCacheCostTest {
         var constraints = new ScalingConstraints(0, Long.MAX_VALUE, null, 2 * CAPACITY, 8.0,
                 0, 60_000, null, null, null, false, true);
         var policy = new PolicyConfiguration(PolicyConfiguration.Mode.CACHE, 4, 20e-6, 70e-6,
-                0, null, conversion);
+                0, null, conversion, true);
         var capacity = new ThroughputCalibration.CapacityEvidence(.96, .02, .02, 1.0, .50);
         var calibration = new ThroughputCalibration("job", "generation", allocation, NOW - 20_000, NOW,
                 600_000, true, .75, new ThroughputCalibration.ObservedRateRange(30_000, 30_000),

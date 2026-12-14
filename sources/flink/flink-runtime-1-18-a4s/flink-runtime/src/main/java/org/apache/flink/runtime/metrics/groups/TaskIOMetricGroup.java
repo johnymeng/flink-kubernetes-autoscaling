@@ -142,7 +142,6 @@ public class TaskIOMetricGroup extends ProxyMetricGroup<TaskMetricGroup> {
         this.accumulatedIdleTime =
                 gauge(MetricNames.ACC_TASK_IDLE_TIME, idleTimePerSecond::getAccumulatedCount);
         gauge(MetricNames.A4S_TASK_TIME_TOTALS, this::snapshotTaskTimes);
-        gauge(MetricNames.A4S_TASK_COUNTER_SAMPLE, this::snapshotTaskCounters);
 
         this.numMailsProcessed = new SimpleCounter();
         this.mailboxThroughput =
@@ -265,6 +264,11 @@ public class TaskIOMetricGroup extends ProxyMetricGroup<TaskMetricGroup> {
         } else {
             return taskStartTime - taskInitializeTime;
         }
+    }
+
+    /** Register the native counter bundle for jobs using the single-rescale policy. */
+    public void enableA4sTaskCounterSample() {
+        gauge(MetricNames.A4S_TASK_COUNTER_SAMPLE, this::snapshotTaskCounters);
     }
 
     public void setEnableBusyTime(boolean enabled) {

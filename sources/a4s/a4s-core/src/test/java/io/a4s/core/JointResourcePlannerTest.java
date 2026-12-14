@@ -173,6 +173,35 @@ class JointResourcePlannerTest {
     }
 
     @Test
+    void defaultPolicyRetainsPrePrProbeAndShortfallBehavior() {
+        var brief = request(TWO_WORKERS, true, NOW - 1_000, 192 * MIB,
+                14_400_000, null, 49_000, 1, 49_000);
+        var policy = new A4sPolicy();
+        var legacy = legacyPolicy(brief);
+        assertEquals(ScalingPlan.Action.RESCALE, policy.evaluate(legacy).action);
+        assertTrue(policy.evaluate(brief).action != ScalingPlan.Action.RESCALE);
+
+        var measured = withMeasuredCachePressure(
+                request(TWO_WORKERS, true, NOW - 1_000, 192 * MIB, 4_500_000, null, 6_000), false);
+        var oldProbe = plan(legacyPolicy(measured), null);
+        assertEquals(JointResourcePlanner.PROBE, oldProbe.limitingResource);
+        assertEquals(128 * MIB, oldProbe.target.managedMemoryPerTaskBytes);
+        assertEquals(192 * MIB, plan(measured, null).target.managedMemoryPerTaskBytes);
+    }
+
+    private static EvaluationRequest legacyPolicy(EvaluationRequest request) {
+        var current = request.policy;
+        var legacy = new PolicyConfiguration(current.mode, current.maxAttempts,
+                current.hitSeconds, current.missSeconds, current.managedMemoryBaseBytes,
+                current.managedMemoryOverrideBytes, current.cacheMemoryConversion);
+        return new EvaluationRequest(request.schemaVersion, request.snapshot, request.constraints,
+                legacy, request.previousState, request.evaluatedAtMillis,
+                request.serviceTimeObservations, request.analyticalCostProfiles,
+                request.throughputCalibrations, request.analyticalEvidence,
+                request.compactionBacklogs, request.jointWriteDemands, request.cacheTimingWindows);
+    }
+
+    @Test
     void triesSmallerProbeThroughTheFullBudgetCheck() {
         var policy = new A4sPolicy();
         var fixture = withMeasuredCachePressure(
@@ -411,7 +440,7 @@ class JointResourcePlannerTest {
         var constraints = new ScalingConstraints(0, Long.MAX_VALUE, null, 192 * MIB, 9.0,
                 0, 60_000, null, null, null, false, true);
         var policy = new PolicyConfiguration(PolicyConfiguration.Mode.CACHE, 4, .00001, .00005,
-                0, null, CONVERSION);
+                0, null, CONVERSION, true);
         var timing = new ThroughputCalibration.ObservedTiming(observedRate, 99_000, 20_000_000_000L,
                 20_000_000_000L, 0);
         var regime = new ThroughputCalibration.ReferenceRegime(windows == 1 ? 79_000 : 89_000, observedRate, windows, 15_000);

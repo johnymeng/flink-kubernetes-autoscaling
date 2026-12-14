@@ -238,7 +238,8 @@ public final class Flink118A4sAdapter {
                         conf.get(AutoScalerOptions.A4S_MISS_LATENCY_SEC),
                         conversion == null ? 0 : mibToBytesRoundedUp(baseMiB),
                         conversion == null ? null : override,
-                        conversion);
+                        conversion,
+                        conf.get(AutoScalerOptions.A4S_SINGLE_RESCALE_ENABLED));
         return new EvaluationRequest(
                 EvaluationRequest.SCHEMA_VERSION,
                 snapshot,

@@ -29,6 +29,7 @@ public final class PolicyConfiguration {
     public final long managedMemoryBaseBytes;
     public final Long managedMemoryOverrideBytes;
     public final CacheMemoryConversion cacheMemoryConversion;
+    public final boolean singleRescaleEnabled;
 
     public PolicyConfiguration(
             Mode mode,
@@ -47,15 +48,6 @@ public final class PolicyConfiguration {
                 null);
     }
 
-    @ConstructorProperties({
-        "mode",
-        "maxAttempts",
-        "hitSeconds",
-        "missSeconds",
-        "managedMemoryBaseBytes",
-        "managedMemoryOverrideBytes",
-        "cacheMemoryConversion"
-    })
     public PolicyConfiguration(
             Mode mode,
             int maxAttempts,
@@ -64,6 +56,29 @@ public final class PolicyConfiguration {
             long managedMemoryBaseBytes,
             Long managedMemoryOverrideBytes,
             CacheMemoryConversion cacheMemoryConversion) {
+        this(mode, maxAttempts, hitSeconds, missSeconds, managedMemoryBaseBytes,
+                managedMemoryOverrideBytes, cacheMemoryConversion, false);
+    }
+
+    @ConstructorProperties({
+        "mode",
+        "maxAttempts",
+        "hitSeconds",
+        "missSeconds",
+        "managedMemoryBaseBytes",
+        "managedMemoryOverrideBytes",
+        "cacheMemoryConversion",
+        "singleRescaleEnabled"
+    })
+    public PolicyConfiguration(
+            Mode mode,
+            int maxAttempts,
+            double hitSeconds,
+            double missSeconds,
+            long managedMemoryBaseBytes,
+            Long managedMemoryOverrideBytes,
+            CacheMemoryConversion cacheMemoryConversion,
+            Boolean singleRescaleEnabled) {
         Objects.requireNonNull(mode, "mode");
         Checks.require(maxAttempts > 0 && maxAttempts <= 10_000, "Invalid maxAttempts");
         Checks.require(
@@ -91,6 +106,7 @@ public final class PolicyConfiguration {
         this.managedMemoryBaseBytes = managedMemoryBaseBytes;
         this.managedMemoryOverrideBytes = managedMemoryOverrideBytes;
         this.cacheMemoryConversion = cacheMemoryConversion;
+        this.singleRescaleEnabled = Boolean.TRUE.equals(singleRescaleEnabled);
     }
 
     public enum Mode {

@@ -431,6 +431,13 @@ public class Task
 
         // finally, create the executing thread, but do not start it
         executingThread = new Thread(TASK_THREADS_GROUP, this, taskNameWithSubtask);
+
+        var singleRescale = TaskManagerOptions.A4S_SINGLE_RESCALE_ENABLED;
+        if (jobConfiguration
+                .getOptional(singleRescale)
+                .orElseGet(() -> tmConfig.get(singleRescale))) {
+            metrics.getIOMetricGroup().enableA4sTaskCounterSample();
+        }
     }
 
     // ------------------------------------------------------------------------
