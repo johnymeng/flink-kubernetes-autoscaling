@@ -388,6 +388,9 @@ public final class Flink118A4sAdapter {
 
     public void record(Configuration conf, EvaluationRequest request, ScalingPlan recommendation)
             throws IOException {
+        if (!conf.get(AutoScalerOptions.A4S_DEBUG_ENABLED)) {
+            return;
+        }
         String filename = conf.get(AutoScalerOptions.A4S_SNAPSHOT_RECORD_FILE);
         if (filename == null) {
             return;
@@ -416,7 +419,8 @@ public final class Flink118A4sAdapter {
         }
         var endpoint = URI.create(remote);
         var timeout = conf.get(AutoScalerOptions.A4S_RUNNER_TIMEOUT);
-        if (conf.get(AutoScalerOptions.A4S_SNAPSHOT_RECORD_FILE) == null) {
+        if (!conf.get(AutoScalerOptions.A4S_DEBUG_ENABLED)
+                || conf.get(AutoScalerOptions.A4S_SNAPSHOT_RECORD_FILE) == null) {
             return Remote.CLIENT.evaluate(endpoint, timeout, request);
         }
         return Remote.CLIENT.evaluate(

@@ -356,7 +356,7 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
                 }
                 writePressureObserver.observe(context, request, plan);
                 if (plan.action != ScalingPlan.Action.RESCALE) {
-                    LOG.info(
+                    LOG.debug(
                             "A4S held job {} with outcome {} ({})",
                             request.snapshot.jobId,
                             plan.action,

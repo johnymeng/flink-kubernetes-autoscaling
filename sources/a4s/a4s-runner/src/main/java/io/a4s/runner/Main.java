@@ -46,7 +46,8 @@ public final class Main {
             // Bound time spent on the JDK server reading or sending a stalled request.
             System.setProperty("sun.net.httpserver.maxReqTime", "10");
             System.setProperty("sun.net.httpserver.maxRspTime", "10");
-            var server = new DecisionServer(new InetSocketAddress(bind, port), new A4sPolicy());
+            boolean debug = Boolean.parseBoolean(System.getenv("A4S_DEBUG"));
+            var server = new DecisionServer(new InetSocketAddress(bind, port), new A4sPolicy(), debug);
             Runtime.getRuntime().addShutdownHook(new Thread(server::close, "a4s-shutdown"));
             server.start();
         } else {

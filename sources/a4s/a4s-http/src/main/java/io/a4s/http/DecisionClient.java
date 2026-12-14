@@ -65,22 +65,23 @@ public final class DecisionClient {
         }
         long started = System.nanoTime();
         boolean ordered = Wire.hasOrderedCapacity(request);
-        long encodingStarted = started;
         byte[] requestBody = Wire.encode(request);
-        long encodeNanos = System.nanoTime() - encodingStarted;
+        long encodeNanos = observer == null ? 0 : System.nanoTime() - started;
         String path = ordered ? Wire.ORDERED_CAPACITY_PATH : "/v1/evaluate";
         var response = exchange(base.resolve(path), remaining(timeout, started), requestBody);
         if (ordered && response.statusCode() == 404) {
             // V1 runners without the extension reject its route without evaluating the request.
-            encodingStarted = System.nanoTime();
+            long encodingStarted = observer == null ? 0 : System.nanoTime();
             requestBody = Wire.encodeLegacyEvaluation(request);
-            encodeNanos += System.nanoTime() - encodingStarted;
+            if (observer != null) {
+                encodeNanos += System.nanoTime() - encodingStarted;
+            }
             response = exchange(base.resolve("/v1/evaluate"), remaining(timeout, started), requestBody);
         }
         if (response.statusCode() != 200) {
             throw new IOException("A4S runner returned HTTP " + response.statusCode());
         }
-        long received = System.nanoTime();
+        long received = observer == null ? 0 : System.nanoTime();
         byte[] responseBody = response.body();
         var plan = Wire.decode(responseBody, ScalingPlan.class);
         if (observer != null) {
