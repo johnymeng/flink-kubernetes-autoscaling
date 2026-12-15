@@ -170,7 +170,7 @@ A Flink job contains vertices and parallel subtasks. Keyed state is partitioned 
 
 RocksDB writes enter memtables/write buffers, flush into SST files, and undergo compaction. Reads can hit the block cache or reach the storage stack. A cache miss can be served by the OS page cache; it does not necessarily imply a physical disk read. Compaction, checkpoint I/O and neighboring jobs can change service cost independently of cache hit ratio.
 
-Flink can share a physical managed RocksDB cache among backends within a slot. A vertex, subtask, backend, physical cache, slot and TaskManager are different identities. The current SHARDS integration assumes **one stateful backend per slot** for attribution. Shared-pool optimization requires additional ownership/accounting work.
+Flink can share a physical managed RocksDB cache among backends within a slot. A vertex, subtask, backend, physical cache, slot and TaskManager are different identities. QuickMRC and SHARDS require **one monitored backend per physical cache** for per-vertex attribution. Shared-pool optimization requires additional ownership/accounting work.
 
 ### 4.2 Native MRC estimation and JNI
 
@@ -193,7 +193,7 @@ For the online SHARDS byte-LRU convention, a sampled reuse's minimum hitting cap
 
 Native SHARDS snapshots carry sampling/seed/bin/cap settings, total and sampled references, cap evictions, tracked entries/bytes and estimator time, followed by sampled-count bins. Preserve cumulative counters versus instantaneous gauges. Older QuickMRC builds print `quick_mrc_sampled_charge` to stderr on every sampled hit while holding the cache shard mutex. Record the native revision when comparing estimator overhead across builds.
 
-`LRUCache.java` and its JNI implementation expose configuration/snapshots. `RocksDBSharedResourcesFactory`, `RocksDBMemoryControllerUtils` and `RocksDBSharedResources` create/manage the shared cache; `RocksDBNativeMetricMonitor` publishes the histogram. Once a second monitor has used the same Java `LRUCache`, the SHARDS ownership guard keeps its gauge unavailable because cache-lifetime history is mixed.
+`LRUCache.java` and its JNI implementation expose configuration/snapshots. `RocksDBSharedResourcesFactory`, `RocksDBMemoryControllerUtils` and `RocksDBSharedResources` create/manage the shared cache; `RocksDBNativeMetricMonitor` publishes the histogram. Once a second monitor has used the same Java `LRUCache`, both monitors withhold QuickMRC and SHARDS histograms for the rest of that cache’s lifetime. A usable QuickMRC histogram from an exclusive cache can still lack the optional cumulative reference count.
 
 Monitor update/close share a lock, and backend disposal closes the monitor before releasing native resources. Preserve both mechanisms so queued polling cannot dereference a closed cache. Java handle assertions alone do not provide this coordination.
 

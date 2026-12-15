@@ -85,7 +85,7 @@ public class RocksDBNativeMetricMonitor implements Closeable {
     private final boolean shardsEnabled;
 
     // Values indicate whether more than one monitor has used a cache. Once shared,
-    // its cumulative histogram cannot be attributed to a single backend.
+    // its histogram cannot be attributed to a single backend.
     @GuardedBy("CACHE_OWNERSHIP")
     private static final Map<LRUCache, Boolean> CACHE_OWNERSHIP = new WeakHashMap<>();
 
@@ -409,7 +409,7 @@ public class RocksDBNativeMetricMonitor implements Closeable {
         public void update() {
             synchronized (lock) {
                 // A queued update can outlive the monitor and its native cache handle.
-                if (rocksDB == null || isClosed() || (shardsEnabled && isSharedHistogramCache())) {
+                if (rocksDB == null || isClosed() || isSharedHistogramCache()) {
                     return;
                 }
                 if (viewLruCache == null) {
@@ -466,11 +466,7 @@ public class RocksDBNativeMetricMonitor implements Closeable {
                                     1,
                                     bucketSizeScaling,
                                     cacheItemSizeBytes);
-                    long references =
-                            isSharedHistogramCache()
-                                    ? -1
-                                    : viewLruCache.getQuickMRCReferenceCount();
-                    publishHistogram(histogram, references);
+                    publishHistogram(histogram, viewLruCache.getQuickMRCReferenceCount());
                     LOG.debug(
                             "A4S [{}]: histogramFingerprint={} numBuckets={} numPartitions={} totalFrequency={}",
                             A4SMetricsFlowStep.ROCKSDB_HISTOGRAM_UPDATED.name(),
@@ -512,17 +508,16 @@ public class RocksDBNativeMetricMonitor implements Closeable {
         public String getValue() {
             StackDistanceHistogram histogram;
             synchronized (lock) {
-                if (shardsEnabled
-                        && (rocksDB == null
-                                || isClosed()
-                                || isSharedHistogramCache()
-                                || latestHistogram == null)) {
+                // A second monitor may have claimed the cache since the last gauge update.
+                if (isSharedHistogramCache()
+                        || (shardsEnabled
+                                && (rocksDB == null || isClosed() || latestHistogram == null))) {
                     return "";
                 }
                 histogram = latestHistogram;
                 if (histogram != null
                         && histogram.getReferenceEpoch() != null
-                        && (rocksDB == null || isClosed() || isSharedHistogramCache())) {
+                        && (rocksDB == null || isClosed())) {
                     histogram = histogram.withReferenceCounter(null, null);
                 }
             }
