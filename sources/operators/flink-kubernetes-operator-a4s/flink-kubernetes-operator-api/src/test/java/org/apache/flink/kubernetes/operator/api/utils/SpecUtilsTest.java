@@ -19,6 +19,7 @@
 package org.apache.flink.kubernetes.operator.api.utils;
 
 import org.apache.flink.kubernetes.operator.api.FlinkDeployment;
+import org.apache.flink.kubernetes.operator.api.reconciler.ReconciliationMetadata;
 import org.apache.flink.kubernetes.operator.api.spec.FlinkDeploymentSpec;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -28,6 +29,7 @@ import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Test for {@link SpecUtils}. */
 public class SpecUtilsTest {
@@ -75,5 +77,36 @@ public class SpecUtilsTest {
                 "{\"apiVersion\":\"flink.apache.org/v1beta1\",\"metadata\":{\"generation\":5},\"firstDeployment\":false}";
         var migrated = SpecUtils.deserializeSpecWithMeta(oldSerialized, FlinkDeploymentSpec.class);
         assertNull(migrated.getMeta());
+    }
+
+    @Test
+    void singleRescaleMetadataRoundTripsAndKeepsThePriorDecoderCompatible()
+            throws JsonProcessingException {
+        var spec = BaseTestUtils.buildApplicationCluster().getSpec();
+        var metadata = new ReconciliationMetadata("flink.apache.org/v1beta1", true);
+        metadata.setA4sSingleRescaleEnabled(false);
+        metadata.setPendingA4sSingleRescaleEnabled(true);
+        metadata.setPendingSavepointRedeploy(true);
+        metadata.setPendingSavepointCancellation(true);
+        var serialized = SpecUtils.writeSpecWithMeta(spec, metadata);
+
+        var decoded = SpecUtils.deserializeSpecWithMeta(serialized, FlinkDeploymentSpec.class);
+        assertEquals(Boolean.FALSE, decoded.getMeta().getA4sSingleRescaleEnabled());
+        assertEquals(Boolean.TRUE, decoded.getMeta().getPendingA4sSingleRescaleEnabled());
+        assertTrue(decoded.getMeta().isPendingSavepointRedeploy());
+        assertTrue(decoded.getMeta().isPendingSavepointCancellation());
+
+        var mapper = new ObjectMapper();
+        var legacy =
+                (ObjectNode) mapper.readTree(serialized).get(SpecUtils.INTERNAL_METADATA_JSON_KEY);
+        legacy.remove("metadata");
+        var old = mapper.treeToValue(legacy, LegacyMetadata.class);
+        assertEquals(metadata.getApiVersion(), old.apiVersion);
+        assertEquals(metadata.isFirstDeployment(), old.firstDeployment);
+    }
+
+    public static class LegacyMetadata {
+        public String apiVersion;
+        public boolean firstDeployment;
     }
 }

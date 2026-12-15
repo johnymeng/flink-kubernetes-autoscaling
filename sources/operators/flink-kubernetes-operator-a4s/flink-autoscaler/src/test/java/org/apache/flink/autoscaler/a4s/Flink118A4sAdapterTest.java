@@ -18,7 +18,9 @@
 package org.apache.flink.autoscaler.a4s;
 
 import org.apache.flink.a4s.core.MissRateCurve;
+import org.apache.flink.autoscaler.JobAutoScalerContext;
 import org.apache.flink.autoscaler.ScalingSummary;
+import org.apache.flink.autoscaler.config.AutoScalerOptions;
 import org.apache.flink.autoscaler.metrics.EvaluatedMetrics;
 import org.apache.flink.autoscaler.metrics.EvaluatedScalingMetric;
 import org.apache.flink.autoscaler.metrics.ScalingMetric;
@@ -33,13 +35,17 @@ import io.a4s.api.ScalingPlan;
 import io.a4s.core.A4sPolicy;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class Flink118A4sAdapterTest {
@@ -83,6 +89,57 @@ class Flink118A4sAdapterTest {
             assertEquals(48 * MIB, target.managedMemoryPerTaskBytes);
             assertNull(target.cachePerTaskBytes);
         }
+    }
+
+    @Test
+    void explicitlyOptsIntoSingleRescalePolicy() {
+        var config = new Configuration();
+        assertFalse(request(config, 40 * MIB).policy.singleRescaleEnabled);
+
+        config.set(AutoScalerOptions.A4S_SINGLE_RESCALE_ENABLED, true);
+        assertTrue(request(config, 40 * MIB).policy.singleRescaleEnabled);
+    }
+
+    @Test
+    void productionSkipsRecordingEvenWhenAFileIsConfigured() {
+        var config = new Configuration();
+        config.set(AutoScalerOptions.A4S_SNAPSHOT_RECORD_FILE, "invalid/path.jsonl");
+        var request = request(config, 40 * MIB);
+        var plan = new A4sPolicy().evaluate(request);
+
+        assertDoesNotThrow(() -> adapter.record(config, request, plan));
+
+        config.set(AutoScalerOptions.A4S_DEBUG_ENABLED, true);
+        assertThrows(IOException.class, () -> adapter.record(config, request, plan));
+    }
+
+    @Test
+    void shadowForecastStartsRestCollectionOnlyInDebugMode() {
+        var config = new Configuration();
+        config.setString("job.autoscaler.a4s.write-pressure.shadow-metric", "rocksdb.test-metric");
+        var clientRequests = new AtomicInteger();
+        var context =
+                new JobAutoScalerContext<>(
+                        "test",
+                        null,
+                        null,
+                        config,
+                        null,
+                        () -> {
+                            clientRequests.incrementAndGet();
+                            throw new IOException(
+                                    "Test stops before opening a Flink REST connection");
+                        });
+        var request = request(config, 40 * MIB);
+        var plan = new A4sPolicy().evaluate(request);
+        var observer = new FlinkWritePressureObserver();
+
+        observer.observe(context, request, plan);
+        assertEquals(0, clientRequests.get());
+
+        config.set(AutoScalerOptions.A4S_DEBUG_ENABLED, true);
+        observer.observe(context, request, plan);
+        assertEquals(1, clientRequests.get());
     }
 
     private io.a4s.api.EvaluationRequest request(Configuration conf, long observedCapacity) {

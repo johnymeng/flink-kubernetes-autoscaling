@@ -20,6 +20,7 @@ package org.apache.flink.kubernetes.operator.reconciler.deployment;
 import org.apache.flink.annotation.VisibleForTesting;
 import org.apache.flink.api.common.JobID;
 import org.apache.flink.autoscaler.JobAutoScaler;
+import org.apache.flink.autoscaler.config.AutoScalerOptions;
 import org.apache.flink.configuration.CheckpointingOptions;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.kubernetes.operator.api.AbstractFlinkResource;
@@ -121,9 +122,22 @@ public abstract class AbstractJobReconciler<
         JobState currentJobState = lastReconciledSpec.getJob().getState();
         JobState desiredJobState = currentDeploySpec.getJob().getState();
 
-        if (diffType == DiffType.SAVEPOINT_REDEPLOY) {
+        boolean pendingSavepointRedeploy =
+                ReconciliationUtils.hasPendingSavepointRedeploy(resource);
+        if (resource instanceof FlinkSessionJob
+                && (pendingSavepointRedeploy
+                        || (diffType == DiffType.SAVEPOINT_REDEPLOY
+                                && desiredJobState == JobState.RUNNING))) {
+            reconcileSessionSavepointRedeploy(ctx, currentDeploySpec, pendingSavepointRedeploy);
+            return true;
+        }
+        if (diffType == DiffType.SAVEPOINT_REDEPLOY || pendingSavepointRedeploy) {
             redeployWithSavepoint(
-                    ctx, deployConfig, resource, status, currentDeploySpec, desiredJobState);
+                    ctx,
+                    deployConfig,
+                    currentDeploySpec,
+                    currentJobState,
+                    diffType == DiffType.SAVEPOINT_REDEPLOY);
             return true;
         }
 
@@ -203,7 +217,7 @@ public abstract class AbstractJobReconciler<
                     // We decide to enforce HA based on how job was previously suspended
                     lastReconciledSpec.getJob().getUpgradeMode() == UpgradeMode.LAST_STATE);
 
-            ReconciliationUtils.updateStatusForDeployedSpec(resource, deployConfig, clock);
+            ReconciliationUtils.updateStatusForSubmittedSpec(resource, deployConfig, clock);
         }
         return true;
     }
@@ -555,35 +569,101 @@ public abstract class AbstractJobReconciler<
                 && lastSavepointKnown) {
             specToRecover.getJob().setUpgradeMode(UpgradeMode.SAVEPOINT);
         }
-        restoreJob(ctx, specToRecover, ctx.getObserveConfig(), requireHaMetadata);
+        var recoveryConfig = ctx.getObserveConfig();
+        // Keep the active policy with a session job ID persisted during submission.
+        ReconciliationUtils.recordRecoveredA4sPolicy(ctx.getResource(), recoveryConfig);
+        restoreJob(ctx, specToRecover, recoveryConfig, requireHaMetadata);
+    }
+
+    private void reconcileSessionSavepointRedeploy(
+            FlinkResourceContext<CR> ctx, SPEC desiredSpec, boolean pending) throws Exception {
+        var resource = ctx.getResource();
+        var status = resource.getStatus();
+        if (!pending) {
+            desiredSpec.getJob().setUpgradeMode(UpgradeMode.SAVEPOINT);
+            status.getJobStatus()
+                    .setUpgradeSavepointPath(desiredSpec.getJob().getInitialSavepointPath());
+            ReconciliationUtils.recordSessionSavepointRedeployIntent(
+                    resource, ctx.getDeployConfig(desiredSpec), clock);
+            statusRecorder.patchAndCacheStatus(resource, ctx.getKubernetesClient());
+        }
+
+        var intent = status.getReconciliationStatus().deserializeLastReconciledSpecWithMeta();
+        if (intent.getMeta().isPendingSavepointCancellation()) {
+            if (ReconciliationUtils.isJobCancelling(status)
+                    || (hasJobToCancelBeforeSavepointRedeploy(resource, JobState.RUNNING)
+                            && cancelJob(ctx, SuspendMode.STATELESS))) {
+                return;
+            }
+            status.getJobStatus().setJobId(null);
+            status.getJobStatus().setState(org.apache.flink.api.common.JobStatus.RECONCILING);
+            ReconciliationUtils.updateLastReconciledSpec(
+                    resource, (spec, meta) -> meta.setPendingSavepointCancellation(false));
+            statusRecorder.patchAndCacheStatus(resource, ctx.getKubernetesClient());
+        }
+
+        var submittedSpec = intent.getSpec();
+        submittedSpec.getJob().setState(JobState.RUNNING);
+        var savepointPath = submittedSpec.getJob().getInitialSavepointPath();
+        status.getJobStatus().setUpgradeSavepointPath(savepointPath);
+        var submissionConfig = ctx.getDeployConfig(submittedSpec);
+        submissionConfig.set(
+                AutoScalerOptions.A4S_SINGLE_RESCALE_ENABLED,
+                intent.getMeta().getPendingA4sSingleRescaleEnabled());
+        deploy(ctx, submittedSpec, submissionConfig, Optional.ofNullable(savepointPath), false);
+        ReconciliationUtils.updateStatusForAlreadyUpgraded(resource);
+        ctx.invalidateObserveConfig();
     }
 
     private void redeployWithSavepoint(
             FlinkResourceContext<CR> ctx,
             Configuration deployConfig,
-            CR resource,
-            STATUS status,
             SPEC currentDeploySpec,
-            JobState desiredJobState)
+            JobState currentJobState,
+            boolean newRedeployRequest)
             throws Exception {
-        LOG.info("Redeploying from savepoint");
-        cancelJob(ctx, SuspendMode.STATELESS);
-        currentDeploySpec.getJob().setUpgradeMode(UpgradeMode.SAVEPOINT);
-
-        Optional<String> savepointPath =
-                Optional.ofNullable(currentDeploySpec.getJob().getInitialSavepointPath());
-        status.getJobStatus().setUpgradeSavepointPath(savepointPath.orElse(null));
-
-        if (desiredJobState == JobState.RUNNING) {
-            deploy(
-                    ctx,
-                    currentDeploySpec,
-                    ctx.getDeployConfig(currentDeploySpec),
-                    savepointPath,
-                    false);
+        var resource = ctx.getResource();
+        var status = resource.getStatus();
+        if (ReconciliationUtils.isJobCancelling(status)
+                || (hasJobToCancelBeforeSavepointRedeploy(resource, currentJobState)
+                        && cancelJob(ctx, SuspendMode.STATELESS))) {
+            return;
         }
-        ReconciliationUtils.updateStatusForDeployedSpec(resource, deployConfig, clock);
+
+        LOG.info("Redeploying from savepoint");
+        currentDeploySpec.getJob().setUpgradeMode(UpgradeMode.SAVEPOINT);
+        if (newRedeployRequest) {
+            status.getJobStatus()
+                    .setUpgradeSavepointPath(currentDeploySpec.getJob().getInitialSavepointPath());
+        }
+        var savepointPath = Optional.ofNullable(status.getJobStatus().getUpgradeSavepointPath());
+
+        if (currentDeploySpec.getJob().getState() == JobState.RUNNING) {
+            var submissionConfig = ctx.getDeployConfig(currentDeploySpec);
+            ReconciliationUtils.updateStatusBeforeDeploymentAttempt(
+                    resource, submissionConfig, clock);
+            ReconciliationUtils.updateLastReconciledSpec(
+                    resource, (spec, meta) -> meta.setPendingSavepointRedeploy(true));
+            statusRecorder.patchAndCacheStatus(resource, ctx.getKubernetesClient());
+            deploy(ctx, currentDeploySpec, submissionConfig, savepointPath, false);
+            ReconciliationUtils.updateStatusForSubmittedSpec(resource, submissionConfig, clock);
+        } else {
+            ReconciliationUtils.updateStatusForDeployedSpec(resource, deployConfig, clock);
+        }
         status.getReconciliationStatus().markReconciledSpecAsStable();
+    }
+
+    private boolean hasJobToCancelBeforeSavepointRedeploy(CR resource, JobState currentJobState) {
+        if (!(resource instanceof FlinkSessionJob)) {
+            // The application deployment must be removed even when its job has terminated.
+            return currentJobState == JobState.RUNNING;
+        }
+
+        var status = resource.getStatus();
+        // The job overview can omit a live job. Cancel by the retained ID when its status is
+        // unknown, even if observation has marked the reconciled spec suspended.
+        return status.getJobStatus().getJobId() != null
+                && !ReconciliationUtils.isJobInTerminalState(status);
     }
 
     /**

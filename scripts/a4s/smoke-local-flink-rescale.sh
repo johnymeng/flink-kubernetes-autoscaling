@@ -97,7 +97,7 @@ fi
 
 "$javac" --release 11 -cp "$classpath" -d "$trial" "${sources[@]}"
 
-A4S_BIND=127.0.0.1 A4S_PORT=0 "$java" -jar "$runner" > "$trial/runner.log" 2>&1 &
+A4S_BIND=127.0.0.1 A4S_PORT=0 A4S_DEBUG=true "$java" -jar "$runner" > "$trial/runner.log" 2>&1 &
 runner_pid=$!
 owned_pids+=("$runner_pid")
 

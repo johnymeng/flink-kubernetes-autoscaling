@@ -183,6 +183,13 @@ public final class ThroughputCalibration {
                             && referenceRegime.latestRecordsPerSecond >= localRateRange.minimumRecordsPerSecond
                             && referenceRegime.latestRecordsPerSecond <= localRateRange.maximumRecordsPerSecond,
                     "Incompatible throughput reference regime");
+            var previous = referenceRegime.previousWindow;
+            Checks.require(previous == null
+                            || this.kind == Kind.CAPACITY && observedTiming != null
+                                    && previous.startMillis >= windowStartMillis
+                                    && previous.recordsPerSecond >= localRateRange.minimumRecordsPerSecond
+                                    && previous.recordsPerSecond <= localRateRange.maximumRecordsPerSecond,
+                    "Incompatible previous capacity window");
         }
     }
 
@@ -244,19 +251,47 @@ public final class ThroughputCalibration {
         public final int windowCount;
         /** Validity horizon of the steady rate estimate from the end of observation. */
         public final long forecastHorizonMillis;
+        /** The qualified capacity window immediately preceding the latest one, when recorded. */
+        public final CapacityWindow previousWindow;
 
-        @ConstructorProperties({
-            "latestWindowStartMillis", "latestRecordsPerSecond", "windowCount", "forecastHorizonMillis"
-        })
         public ReferenceRegime(long latestWindowStartMillis, double latestRecordsPerSecond,
                 int windowCount, long forecastHorizonMillis) {
+            this(latestWindowStartMillis, latestRecordsPerSecond, windowCount, forecastHorizonMillis, null);
+        }
+
+        @ConstructorProperties({
+            "latestWindowStartMillis", "latestRecordsPerSecond", "windowCount", "forecastHorizonMillis",
+            "previousWindow"
+        })
+        public ReferenceRegime(long latestWindowStartMillis, double latestRecordsPerSecond,
+                int windowCount, long forecastHorizonMillis, CapacityWindow previousWindow) {
             Checks.nonnegative(latestRecordsPerSecond, "latestRecordsPerSecond");
             Checks.require(latestWindowStartMillis >= 0 && windowCount > 0 && forecastHorizonMillis > 0,
                     "Invalid throughput reference regime");
             this.latestWindowStartMillis = latestWindowStartMillis;
             this.latestRecordsPerSecond = latestRecordsPerSecond;
+            Checks.require(previousWindow == null
+                            || windowCount >= 2 && previousWindow.endMillis == latestWindowStartMillis,
+                    "Capacity windows must be consecutive and non-overlapping");
             this.windowCount = windowCount;
             this.forecastHorizonMillis = forecastHorizonMillis;
+            this.previousWindow = previousWindow;
+        }
+    }
+
+    /** One qualified interval from the same attempt and allocation as its containing calibration. */
+    public static final class CapacityWindow {
+        public final long startMillis;
+        public final long endMillis;
+        public final double recordsPerSecond;
+
+        @ConstructorProperties({"startMillis", "endMillis", "recordsPerSecond"})
+        public CapacityWindow(long startMillis, long endMillis, double recordsPerSecond) {
+            Checks.require(startMillis >= 0 && endMillis > startMillis, "Invalid capacity window interval");
+            Checks.nonnegative(recordsPerSecond, "recordsPerSecond");
+            this.startMillis = startMillis;
+            this.endMillis = endMillis;
+            this.recordsPerSecond = recordsPerSecond;
         }
     }
 

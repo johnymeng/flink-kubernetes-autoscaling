@@ -52,6 +52,14 @@ public class TaskManagerOptions {
     //  General TaskManager Options
     // ------------------------------------------------------------------------
 
+    public static final ConfigOption<Boolean> A4S_SINGLE_RESCALE_ENABLED =
+            key("job.autoscaler.a4s.single-rescale.enabled")
+                    .booleanType()
+                    .defaultValue(false)
+                    .withDescription(
+                            "Enable the experimental A4S single-rescale policy and its native"
+                                    + " throughput counter samples.");
+
     /**
      * JVM heap size for the TaskManagers with memory size.
      *

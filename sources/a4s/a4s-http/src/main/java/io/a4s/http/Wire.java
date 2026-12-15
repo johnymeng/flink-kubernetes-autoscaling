@@ -20,6 +20,7 @@ package io.a4s.http;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.MapperFeature;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
@@ -61,6 +62,7 @@ public final class Wire {
                     .addMixIn(PolicyConfiguration.class, PolicyConfigurationFields.class)
                     .addMixIn(EvaluationRequest.class, EvaluationRequestFields.class)
                     .addMixIn(ThroughputCalibration.class, ThroughputCalibrationFields.class)
+                    .addMixIn(ThroughputCalibration.ReferenceRegime.class, ReferenceRegimeFields.class)
                     .addMixIn(OperatorDecision.class, OperatorDecisionFields.class)
                     .addMixIn(AnalyticalCostProfile.class, AnalyticalCostProfileFields.class)
                     .addMixIn(AnalyticalCostProfile.WorkerDemand.class, WorkerDemandFields.class)
@@ -88,6 +90,11 @@ public final class Wire {
         public Double predictedRealizedRecordsPerSecond;
         @JsonInclude(JsonInclude.Include.NON_NULL)
         public Long forecastHorizonMillis;
+    }
+
+    private abstract static class ReferenceRegimeFields {
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        public ThroughputCalibration.CapacityWindow previousWindow;
     }
 
     private abstract static class ThroughputCalibrationFields {
@@ -136,9 +143,32 @@ public final class Wire {
     private abstract static class PolicyConfigurationFields {
         @JsonInclude(JsonInclude.Include.NON_NULL)
         public CacheMemoryConversion cacheMemoryConversion;
+        @JsonInclude(JsonInclude.Include.NON_DEFAULT)
+        public boolean singleRescaleEnabled;
     }
 
+    public static final String ORDERED_CAPACITY_PATH = "/v1/evaluate/ordered-capacity";
+    public static final String SINGLE_RESCALE_PATH = "/v1/evaluate/single-rescale";
+
     private Wire() {}
+
+    static boolean hasOrderedCapacity(EvaluationRequest request) {
+        return request.throughputCalibrations != null
+                && request.throughputCalibrations.values().stream()
+                        .anyMatch(calibration -> calibration.referenceRegime != null
+                                && calibration.referenceRegime.previousWindow != null);
+    }
+
+    static byte[] encodeLegacyEvaluation(EvaluationRequest request) throws IOException {
+        ObjectNode payload = JSON.valueToTree(request);
+        for (var calibration : payload.path("throughputCalibrations")) {
+            var regime = calibration.path("referenceRegime");
+            if (regime instanceof ObjectNode) {
+                ((ObjectNode) regime).remove("previousWindow");
+            }
+        }
+        return encode(payload);
+    }
 
     public static byte[] encode(Object value) throws IOException {
         return encodeBounded(value, MAX_BODY_BYTES);

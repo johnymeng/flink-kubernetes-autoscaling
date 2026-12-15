@@ -109,15 +109,15 @@ public class A4S {
         int maxAttempts = conf.get(AutoScalerOptions.A4S_MAX_ATTEMPTS);
 
         for (int attempt = 0; attempt < maxAttempts; attempt++) {
-            LOG.info("A4S: Attempt {} - Making decisions", attempt);
+            LOG.debug("A4S: Attempt {} - Making decisions", attempt);
             Optional<Map<JobVertexID, Decision>> decisions =
                     place(parallelismForVertex, mpcs, maxCacheMiB);
             if (decisions.isPresent()) {
-                LOG.info("A4S: Decisions: {}", decisions.get());
+                LOG.debug("A4S: Decisions: {}", decisions.get());
                 return decisions.get();
             }
 
-            LOG.info("A4S: No decision can be made, increasing parallelism");
+            LOG.debug("A4S: No decision can be made, increasing parallelism");
             Optional<JobVertexID> operator = increaseParallelism(parallelismForVertex, mpcs);
             if (operator.isPresent()) {
                 int newParallelism =
@@ -126,7 +126,7 @@ public class A4S {
                                         mpcs.get(operator.get()).getMinParallelism())
                                 + 1;
                 parallelismForVertex.put(operator.get(), newParallelism);
-                LOG.info(
+                LOG.debug(
                         "A4S: Increasing parallelism for operator {} to {}",
                         operator.get(),
                         newParallelism);
@@ -169,7 +169,7 @@ public class A4S {
                 return Optional.empty();
             }
 
-            LOG.info(
+            LOG.debug(
                     "A4S: Operator {} placed with parallelism {} and memory {}MB",
                     operator,
                     parallelism,

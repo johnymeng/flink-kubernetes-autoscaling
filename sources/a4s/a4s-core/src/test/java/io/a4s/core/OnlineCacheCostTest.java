@@ -101,7 +101,7 @@ class OnlineCacheCostTest {
         var constraints = new ScalingConstraints(0, Long.MAX_VALUE, null, 2 * CAPACITY, 8.0,
                 0, 60_000, null, null, null, false, true);
         var policy = new PolicyConfiguration(PolicyConfiguration.Mode.CACHE, 4, 20e-6, 70e-6,
-                0, null, conversion);
+                0, null, conversion, true);
         var capacity = new ThroughputCalibration.CapacityEvidence(.96, .02, .02, 1.0, .50);
         var calibration = new ThroughputCalibration("job", "generation", allocation, NOW - 20_000, NOW,
                 600_000, true, .75, new ThroughputCalibration.ObservedRateRange(30_000, 30_000),
@@ -126,9 +126,48 @@ class OnlineCacheCostTest {
         assertTrue(engine.isApplicable(learned, plan, NOW));
         assertFalse(engine.isApplicable(learned, plan, NOW + 11_001));
 
+        var brief = withCapacityWindows(learned, allocation, capacity, 36_700, 36_700, 1);
+        assertEquals(ScalingPlan.Action.INSUFFICIENT_METRICS, engine.evaluate(brief).action);
+        assertFalse(engine.isApplicable(brief, plan, NOW));
+
+        var sustained = withCapacityWindows(learned, allocation, capacity, 36_700, 37_100, 2);
+        var sustainedPlan = engine.evaluate(sustained);
+        assertEquals(ScalingPlan.Action.RESCALE, sustainedPlan.action, sustainedPlan.rationale);
+        assertEquals("ONLINE_CACHE_MEMORY_TRIAL", sustainedPlan.operators.get("test").limitingResource);
+        assertTrue(engine.isApplicable(sustained, sustainedPlan, NOW));
+
+        var newerShortfall = withCapacityWindows(learned, allocation, capacity,
+                36_700, 41_000, 3, new ThroughputCalibration.CapacityWindow(NOW - 40_000, NOW - 20_000, 36_900));
+        assertEquals("ONLINE_CACHE_MEMORY_TRIAL",
+                engine.evaluate(newerShortfall).operators.get("test").limitingResource);
+
+        var nearTarget = withCapacityWindows(learned, allocation, capacity, 36_700, 41_000, 2);
+        assertEquals(ScalingPlan.Action.INSUFFICIENT_METRICS, engine.evaluate(nearTarget).action);
+
         var wrongExecution = new CacheTimingWindow("job", "old", allocation, before, after);
         assertEquals(ScalingPlan.Action.INFEASIBLE_CONFIGURATION,
                 engine.evaluate(cold.withCacheTimingWindows(Map.of("test", wrongExecution))).action);
+    }
+
+    private static EvaluationRequest withCapacityWindows(EvaluationRequest request,
+            OperatorConfiguration allocation, ThroughputCalibration.CapacityEvidence evidence,
+            long rate, long maximumRate, int windows) {
+        return withCapacityWindows(request, allocation, evidence, rate, maximumRate, windows, null);
+    }
+
+    private static EvaluationRequest withCapacityWindows(EvaluationRequest request,
+            OperatorConfiguration allocation, ThroughputCalibration.CapacityEvidence evidence,
+            long rate, long maximumRate, int windows, ThroughputCalibration.CapacityWindow previous) {
+        long duration = windows * 20_000L;
+        var timing = new ThroughputCalibration.ObservedTiming(rate, NOW,
+                duration * 1_000_000L, duration * 1_000_000L, 0);
+        var regime = new ThroughputCalibration.ReferenceRegime(NOW - 20_000, rate, windows, 15_000, previous);
+        var calibration = new ThroughputCalibration("job", "generation", allocation, NOW - duration, NOW,
+                duration * rate / 1000, true, .75, new ThroughputCalibration.ObservedRateRange(rate, maximumRate),
+                ThroughputCalibration.Kind.CAPACITY, evidence, timing, regime);
+        return new EvaluationRequest(request.schemaVersion, request.snapshot, request.constraints,
+                request.policy, request.previousState, NOW, null, null, Map.of("test", calibration))
+                .withCacheTimingWindows(request.cacheTimingWindows);
     }
 
     private static void checkFit(int parallelism, int lookupsPerRecord, int baselineMicros,

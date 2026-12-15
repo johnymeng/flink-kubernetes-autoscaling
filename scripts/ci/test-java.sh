@@ -48,11 +48,12 @@ if [[ "$mode" == nightly ]]; then
   rm -f "$out/a4s-java.exec"
   export JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:-} -javaagent:$jacoco/org.jacoco.agent/0.8.13/org.jacoco.agent-0.8.13-runtime.jar=destfile=$out/a4s-java.exec,includes=org.apache.flink.a4s.*:org.apache.flink.autoscaler.a4s.*"
 fi
-"${maven[@]}" -f "$runtime/pom.xml" -pl "flink-a4s,flink-runtime,$backend" \
+"${maven[@]}" -f "$runtime/pom.xml" -pl "flink-a4s,flink-clients,flink-runtime,$backend" \
   test "${runtime_args[@]}" "${style[@]}"
 python3 scripts/ci/verify-reports.py runtime "$runtime"
 
 autoscaler_tests="$(python3 scripts/ci/verify-reports.py operator "$operator" --selectors --module flink-autoscaler)"
+operator_api_tests="$(python3 scripts/ci/verify-reports.py operator "$operator" --selectors --module flink-kubernetes-operator-api)"
 operator_tests="$(python3 scripts/ci/verify-reports.py operator "$operator" --selectors --module flink-kubernetes-operator)"
 # The operator links the standalone A4S modules from this revision.
 "${maven[@]}" -f sources/a4s/pom.xml -pl a4s-core,a4s-http -am install -DskipTests
@@ -61,6 +62,7 @@ operator_maven=("${maven[@]}" "${style[@]}" -Dfabric8.httpclient.impl=okhttp)
   cd "$operator"
   "${operator_maven[@]}" -pl "$operator_modules" -am clean install -DskipTests
   "${operator_maven[@]}" -pl flink-autoscaler -Dtest="$autoscaler_tests" test
+  "${operator_maven[@]}" -pl flink-kubernetes-operator-api -Dtest="$operator_api_tests" test
   "${operator_maven[@]}" -pl flink-kubernetes-operator -Dtest="$operator_tests" test
 )
 python3 scripts/ci/verify-reports.py operator "$operator"

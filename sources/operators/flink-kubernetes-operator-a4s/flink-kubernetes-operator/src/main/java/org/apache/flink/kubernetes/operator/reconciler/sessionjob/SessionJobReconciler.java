@@ -18,6 +18,7 @@
 package org.apache.flink.kubernetes.operator.reconciler.sessionjob;
 
 import org.apache.flink.api.common.JobID;
+import org.apache.flink.api.common.JobStatus;
 import org.apache.flink.autoscaler.JobAutoScaler;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.kubernetes.operator.api.FlinkDeployment;
@@ -80,10 +81,18 @@ public class SessionJobReconciler
                 MSG_SUBMIT,
                 ctx.getKubernetesClient());
 
-        // Generate job id and record in status for durability
-        var jobId = JobID.generate();
-        ctx.getResource().getStatus().getJobStatus().setJobId(jobId.toHexString());
-        statusRecorder.patchAndCacheStatus(ctx.getResource(), ctx.getKubernetesClient());
+        var jobStatus = ctx.getResource().getStatus().getJobStatus();
+        JobID jobId;
+        if (ReconciliationUtils.hasPendingSavepointRedeploy(ctx.getResource())
+                && jobStatus.getJobId() != null) {
+            // A timed-out REST request may register this ID after a status lookup returns 404.
+            jobId = JobID.fromHexString(jobStatus.getJobId());
+        } else {
+            jobId = JobID.generate();
+            jobStatus.setJobId(jobId.toHexString());
+            jobStatus.setState(JobStatus.RECONCILING);
+            statusRecorder.patchAndCacheStatus(ctx.getResource(), ctx.getKubernetesClient());
+        }
 
         ctx.getFlinkService()
                 .submitJobToSessionCluster(
@@ -92,9 +101,6 @@ public class SessionJobReconciler
                         jobId,
                         deployConfig,
                         savepoint.orElse(null));
-
-        var status = ctx.getResource().getStatus();
-        status.getJobStatus().setState(org.apache.flink.api.common.JobStatus.RECONCILING);
     }
 
     @Override
@@ -116,14 +122,19 @@ public class SessionJobReconciler
     public DeleteControl cleanupInternal(FlinkResourceContext<FlinkSessionJob> ctx) {
         var status = ctx.getResource().getStatus();
         long delay = ctx.getOperatorConfig().getProgressCheckInterval().toMillis();
+        boolean pendingRedeployWithJob =
+                status.getJobStatus().getJobId() != null
+                        && ReconciliationUtils.hasPendingSavepointRedeploy(ctx.getResource());
         if (status.getReconciliationStatus().isBeforeFirstDeployment()
                 || ReconciliationUtils.isJobInTerminalState(status)
-                || status.getReconciliationStatus()
-                                .deserializeLastReconciledSpec()
-                                .getJob()
-                                .getState()
-                        == JobState.SUSPENDED
-                || JobStatusObserver.JOB_NOT_FOUND_ERR.equals(status.getError())) {
+                || (!pendingRedeployWithJob
+                        && (status.getReconciliationStatus()
+                                                .deserializeLastReconciledSpec()
+                                                .getJob()
+                                                .getState()
+                                        == JobState.SUSPENDED
+                                || JobStatusObserver.JOB_NOT_FOUND_ERR.equals(
+                                        status.getError())))) {
             // Job is not running, nothing to do...
             return DeleteControl.defaultDelete();
         }
@@ -146,6 +157,20 @@ public class SessionJobReconciler
                                             KubernetesOperatorConfigOptions.SAVEPOINT_ON_DELETION)
                                     ? SuspendMode.SAVEPOINT
                                     : SuspendMode.STATELESS;
+                    if (pendingRedeployWithJob && suspendMode == SuspendMode.SAVEPOINT) {
+                        var currentState =
+                                ctx.getFlinkService()
+                                        .getJobStatusById(observeConfig, JobID.fromHexString(jobID))
+                                        .map(job -> job.getJobState());
+                        if (currentState.isEmpty()
+                                || currentState.get().isGloballyTerminalState()) {
+                            return DeleteControl.defaultDelete();
+                        }
+                        if (currentState.get() != JobStatus.RUNNING) {
+                            return DeleteControl.noFinalizerRemoval().rescheduleAfter(delay);
+                        }
+                        status.getJobStatus().setState(JobStatus.RUNNING);
+                    }
                     if (cancelJob(ctx, suspendMode)) {
                         LOG.info("Waiting for pending cancellation");
                         return DeleteControl.noFinalizerRemoval().rescheduleAfter(delay);

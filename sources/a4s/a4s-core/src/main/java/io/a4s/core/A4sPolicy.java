@@ -63,6 +63,7 @@ public final class A4sPolicy implements ScalingPolicy {
     private static final long COMPACTION_EVIDENCE_TTL_MILLIS = 12_000;
     private static final long MIN_COMPACTION_WINDOW_MILLIS = 20_000;
 
+    private static final double SEVERE_CAPACITY_SHORTFALL_RATIO = .90;
     private static final int MAX_BACKLOG_TRIAL_ADDITIONAL_TASKS = 2;
     private static final String ONLINE_CACHE_MEMORY_TRIAL = "ONLINE_CACHE_MEMORY_TRIAL";
     private static final String UNMEASURED_PLACEMENT = "UNMEASURED_PLACEMENT";
@@ -119,6 +120,10 @@ public final class A4sPolicy implements ScalingPolicy {
             }
             var first = frontier.atOrAbove(operator.startingParallelism);
             if (first == null) {
+                if (request.policy.singleRescaleEnabled && awaitingCapacityConfirmation(request, operator)) {
+                    return hold(request, Action.INSUFFICIENT_METRICS,
+                            "Awaiting a second consecutive below-target capacity window for " + operator.operatorId, 0);
+                }
                 return hold(
                         request,
                         Action.INFEASIBLE_CONFIGURATION,
@@ -664,6 +669,43 @@ public final class A4sPolicy implements ScalingPolicy {
                 || (JointResourcePlanner.TRIAL.equals(limitingResource) && predictedCapacity == null);
     }
 
+    /**
+     * A large drop can justify acting on one saturated window. A small deficit needs
+     * corroboration from separate windows in the same attempt and throughput regime.
+     */
+    static boolean hasCapacityShortfall(ThroughputCalibration calibration, double targetRate) {
+        if (calibration == null || !calibration.supportsCapacityProjection()) {
+            return false;
+        }
+        var regime = calibration.referenceRegime;
+        var range = calibration.localRateRange;
+        double highestRate = range == null ? calibration.observedRecordsPerSecond() : range.maximumRecordsPerSecond;
+        double latestRate = regime == null ? highestRate : regime.latestRecordsPerSecond;
+        if (latestRate < SEVERE_CAPACITY_SHORTFALL_RATIO * targetRate) {
+            return true;
+        }
+        if (latestRate >= targetRate || regime == null || regime.windowCount < 2) {
+            return false;
+        }
+        // Older recordings lack per-window ordering. Their aggregate maximum can
+        // still establish that the last two windows were both below target.
+        return (regime.previousWindow == null ? highestRate : regime.previousWindow.recordsPerSecond)
+                < targetRate;
+    }
+
+    private static boolean awaitingCapacityConfirmation(EvaluationRequest request, OperatorMetrics operator) {
+        if (!operator.cacheSensitive || !request.constraints.allowUnmeasuredScaleUp
+                || request.policy.mode != Mode.CACHE || !observedPlacement(operator)
+                || request.throughputCalibrations == null) {
+            return false;
+        }
+        var calibration = request.throughputCalibrations.get(operator.operatorId);
+        return calibration != null && calibration.supportsCapacityProjection()
+                && calibration.referenceRegime != null
+                && calibration.referenceRegime.latestRecordsPerSecond < operator.targetRecordsPerSecond
+                && !hasCapacityShortfall(calibration, operator.targetRecordsPerSecond);
+    }
+
     private static List<OperatorDecision> boundedTrial(EvaluationRequest request) {
         var parallelismTrial = backlogTrial(request);
         var joint = JointResourcePlanner.scaleUp(request, parallelismTrial,
@@ -1123,7 +1165,11 @@ public final class A4sPolicy implements ScalingPolicy {
             if (curve != null && observedPlacement(operator) && !sameAllocation(current, target)) {
                 // A memory change may replace tasks even at the same parallelism. Use the curve
                 // to size a bounded trial, without publishing a capacity claim for that placement.
+                var calibrations = request.throughputCalibrations;
+                var calibration = calibrations == null ? null : calibrations.get(operator.operatorId);
                 if (!request.constraints.allowUnmeasuredScaleUp || parallelism != current.parallelism
+                        || (request.policy.singleRescaleEnabled
+                                && !hasCapacityShortfall(calibration, operator.targetRecordsPerSecond))
                         || current.managedMemoryPerTaskBytes == null || managed == null
                         || managed <= current.managedMemoryPerTaskBytes
                         || managed - current.managedMemoryPerTaskBytes > current.managedMemoryPerTaskBytes
@@ -1172,8 +1218,11 @@ public final class A4sPolicy implements ScalingPolicy {
                     || calibration.observedTiming == null
                     || calibration.referenceRegime == null
                     || !calibration.supportsCapacityProjection()
-                    || calibration.observedRecordsPerSecond() >= operator.targetRecordsPerSecond
-                    || calibration.referenceRegime.latestRecordsPerSecond >= operator.targetRecordsPerSecond) {
+                    || (request.policy.singleRescaleEnabled
+                            ? !hasCapacityShortfall(calibration, operator.targetRecordsPerSecond)
+                            : calibration.observedRecordsPerSecond() >= operator.targetRecordsPerSecond
+                                    || calibration.referenceRegime.latestRecordsPerSecond
+                                            >= operator.targetRecordsPerSecond)) {
                 return null;
             }
             var target = new OperatorConfiguration(parallelism, current.cachePerTaskBytes,

@@ -25,6 +25,7 @@ import org.apache.flink.kubernetes.operator.controller.FlinkResourceContext;
 import org.apache.flink.kubernetes.operator.observer.AbstractFlinkResourceObserver;
 import org.apache.flink.kubernetes.operator.observer.JobStatusObserver;
 import org.apache.flink.kubernetes.operator.observer.SnapshotObserver;
+import org.apache.flink.kubernetes.operator.reconciler.ReconciliationUtils;
 import org.apache.flink.kubernetes.operator.utils.EventRecorder;
 
 import org.slf4j.Logger;
@@ -62,20 +63,27 @@ public class FlinkSessionJobObserver extends AbstractFlinkResourceObserver<Flink
     protected boolean checkIfAlreadyUpgraded(FlinkResourceContext<FlinkSessionJob> ctx) {
         var flinkSessionJob = ctx.getResource();
         try {
+            if (ReconciliationUtils.hasPendingSavepointCancellation(flinkSessionJob)) {
+                return false;
+            }
             var jobStatus = flinkSessionJob.getStatus().getJobStatus();
             if (jobStatus.getJobId() == null) {
                 // No job was submitted
                 return false;
             }
             var jobId = JobID.fromHexString(jobStatus.getJobId());
+            boolean explicitReplacement =
+                    ReconciliationUtils.hasPendingSavepointRedeploy(flinkSessionJob);
             var deployed =
                     ctx.getFlinkService()
-                            .getJobStatus(ctx.getObserveConfig(), jobId)
+                            .getJobStatusById(ctx.getObserveConfig(), jobId)
                             .map(
                                     jsm ->
-                                            !JobStatus.CANCELLING.equals(jsm.getJobState())
-                                                    && !JobStatus.CANCELED.equals(
-                                                            jsm.getJobState()))
+                                            explicitReplacement
+                                                    || (!JobStatus.CANCELLING.equals(
+                                                                    jsm.getJobState())
+                                                            && !JobStatus.CANCELED.equals(
+                                                                    jsm.getJobState())))
                             .orElse(false);
             if (deployed) {
                 LOG.info("Job with id {} is already deployed.", jobId);

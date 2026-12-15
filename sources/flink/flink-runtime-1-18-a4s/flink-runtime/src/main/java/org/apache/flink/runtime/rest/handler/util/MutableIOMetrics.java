@@ -22,6 +22,7 @@ import org.apache.flink.runtime.executiongraph.AccessExecution;
 import org.apache.flink.runtime.executiongraph.ExecutionGraph;
 import org.apache.flink.runtime.executiongraph.IOMetrics;
 import org.apache.flink.runtime.metrics.MetricNames;
+import org.apache.flink.runtime.metrics.TaskCounterSample;
 import org.apache.flink.runtime.rest.handler.job.JobVertexDetailsHandler;
 import org.apache.flink.runtime.rest.handler.legacy.metrics.MetricFetcher;
 import org.apache.flink.runtime.rest.handler.legacy.metrics.MetricStore;
@@ -45,9 +46,15 @@ public class MutableIOMetrics extends IOMetrics {
     private boolean numBytesOutComplete = true;
     private boolean numRecordsInComplete = true;
     private boolean numRecordsOutComplete = true;
+    @Nullable private String taskCounterSample;
 
     public MutableIOMetrics() {
         super(0, 0, 0, 0, 0, 0, 0);
+    }
+
+    @Nullable
+    public String getTaskCounterSample() {
+        return taskCounterSample;
     }
 
     public boolean isNumBytesInComplete() {
@@ -78,6 +85,16 @@ public class MutableIOMetrics extends IOMetrics {
      */
     public void addIOMetrics(
             AccessExecution attempt, @Nullable MetricFetcher fetcher, String jobID, String taskID) {
+        addIOMetrics(attempt, fetcher, jobID, taskID, false);
+    }
+
+    public void addIOMetrics(
+            AccessExecution attempt,
+            @Nullable MetricFetcher fetcher,
+            String jobID,
+            String taskID,
+            boolean includeCounterSample) {
+        taskCounterSample = null;
         if (attempt.getState().isTerminal()) {
             IOMetrics ioMetrics = attempt.getIOMetrics();
             if (ioMetrics != null) { // execAttempt is already finished, use final metrics stored in
@@ -105,6 +122,21 @@ public class MutableIOMetrics extends IOMetrics {
                                         attempt.getParallelSubtaskIndex(),
                                         attempt.getAttemptNumber());
                 if (metrics != null) {
+                    String packedCounters =
+                            includeCounterSample
+                                    ? metrics.getMetric(MetricNames.A4S_TASK_COUNTER_SAMPLE)
+                                    : null;
+                    if (packedCounters != null && attempt.getAttemptId() != null) {
+                        try {
+                            var sampled = TaskCounterSample.decode(packedCounters);
+                            if (sampled.attemptId.equals(attempt.getAttemptId().toString())) {
+                                taskCounterSample = packedCounters;
+                            }
+                        } catch (IllegalArgumentException ignored) {
+                            // Malformed or unsupported producer samples leave this field
+                            // unavailable.
+                        }
+                    }
                     /**
                      * We want to keep track of missing metrics to be able to make a difference
                      * between 0 as a value and a missing value. In case a metric is missing for a

@@ -37,6 +37,7 @@ import io.a4s.api.Worker;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -44,6 +45,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class JointResourcePlannerTest {
     private static final long MIB = 1L << 20;
@@ -137,13 +139,191 @@ class JointResourcePlannerTest {
     }
 
     @Test
-    void usesMeasuredReadCacheGrowthWhenAWriteProjectionExceedsTheCap() {
+    void budgetsWritesInTheFirstProbeWhenMeasuredCachePressureJustifiesGrowth() {
         var request = request(TWO_WORKERS, true, NOW - 1_000, 192 * MIB, 4_500_000, null, 6_000);
         var decision = plan(withMeasuredCachePressure(request, false), null);
         assertEquals(JointResourcePlanner.PROBE, decision.limitingResource);
         assertEquals(4, decision.target.parallelism);
+        assertEquals(192 * MIB, decision.target.managedMemoryPerTaskBytes);
+        assertNull(decision.predictedRecordsPerSecond);
+    }
+
+    @Test
+    void fallsBackToMeasuredCacheSizeWhenTheFullWriteReservationDoesNotFit() {
+        var workers = List.of(new Worker("one", 580 * MIB, 3.0), new Worker("two", 580 * MIB, 3.0));
+        var request = request(workers, true, NOW - 1_000, 192 * MIB, 4_500_000, null, 6_000);
+        var decision = plan(withMeasuredCachePressure(request, false), null);
+        assertEquals(4, decision.target.parallelism);
         assertEquals(128 * MIB, decision.target.managedMemoryPerTaskBytes);
         assertNull(decision.predictedRecordsPerSecond);
+    }
+
+    @Test
+    void aSmallShortfallNeedsTwoIndependentBelowTargetCapacityWindows() {
+        var policy = new A4sPolicy();
+        var brief = request(TWO_WORKERS, true, NOW - 1_000, 192 * MIB, 14_400_000, null, 49_000, 1, 49_000);
+        assertNull(plan(brief, null));
+        assertTrue(policy.evaluate(brief).action != ScalingPlan.Action.RESCALE);
+        var alternating = request(TWO_WORKERS, true, NOW - 1_000, 192 * MIB, 14_400_000, null, 49_000, 2, 50_200);
+        assertNull(plan(alternating, null));
+        var persistent = request(TWO_WORKERS, true, NOW - 1_000, 192 * MIB, 14_400_000, null, 49_000, 2, 49_500);
+        assertEquals(JointResourcePlanner.TRIAL, plan(persistent, null).limitingResource);
+        var severe = request(TWO_WORKERS, true, NOW - 1_000, 192 * MIB, 14_400_000, null, 24_000, 1, 24_000);
+        assertEquals(JointResourcePlanner.TRIAL, plan(severe, null).limitingResource);
+    }
+
+    @Test
+    void defaultPolicyRetainsPrePrProbeAndShortfallBehavior() {
+        var brief = request(TWO_WORKERS, true, NOW - 1_000, 192 * MIB,
+                14_400_000, null, 49_000, 1, 49_000);
+        var policy = new A4sPolicy();
+        var legacy = legacyPolicy(brief);
+        assertEquals(ScalingPlan.Action.RESCALE, policy.evaluate(legacy).action);
+        assertTrue(policy.evaluate(brief).action != ScalingPlan.Action.RESCALE);
+
+        var measured = withMeasuredCachePressure(
+                request(TWO_WORKERS, true, NOW - 1_000, 192 * MIB, 4_500_000, null, 6_000), false);
+        var oldProbe = plan(legacyPolicy(measured), null);
+        assertEquals(JointResourcePlanner.PROBE, oldProbe.limitingResource);
+        assertEquals(128 * MIB, oldProbe.target.managedMemoryPerTaskBytes);
+        assertEquals(192 * MIB, plan(measured, null).target.managedMemoryPerTaskBytes);
+    }
+
+    private static EvaluationRequest legacyPolicy(EvaluationRequest request) {
+        var current = request.policy;
+        var legacy = new PolicyConfiguration(current.mode, current.maxAttempts,
+                current.hitSeconds, current.missSeconds, current.managedMemoryBaseBytes,
+                current.managedMemoryOverrideBytes, current.cacheMemoryConversion);
+        return new EvaluationRequest(request.schemaVersion, request.snapshot, request.constraints,
+                legacy, request.previousState, request.evaluatedAtMillis,
+                request.serviceTimeObservations, request.analyticalCostProfiles,
+                request.throughputCalibrations, request.analyticalEvidence,
+                request.compactionBacklogs, request.jointWriteDemands, request.cacheTimingWindows);
+    }
+
+    @Test
+    void triesSmallerProbeThroughTheFullBudgetCheck() {
+        var policy = new A4sPolicy();
+        var fixture = withMeasuredCachePressure(
+                request(TWO_WORKERS, true, NOW - 1_000, 192 * MIB, 4_500_000, null, 6_000), false);
+
+        var unrestricted = policy.evaluate(fixture).operators.get("stateful");
+        assertEquals(JointResourcePlanner.PROBE, unrestricted.limitingResource);
+        assertEquals(4, unrestricted.target.parallelism);
+        assertEquals(192 * MIB, unrestricted.target.managedMemoryPerTaskBytes);
+
+        for (var limited : List.of(withCacheBudget(fixture, 500 * MIB, Long.MAX_VALUE),
+                withCacheBudget(fixture, null, 120 * MIB))) {
+            var plan = policy.evaluate(limited);
+            var decision = plan.operators.get("stateful");
+            assertEquals(ScalingPlan.Action.RESCALE, plan.action);
+            assertEquals(JointResourcePlanner.PROBE, decision.limitingResource);
+            assertEquals(4, decision.target.parallelism);
+            assertEquals(128 * MIB, decision.target.managedMemoryPerTaskBytes);
+            assertTrue(policy.isApplicable(limited, plan, NOW));
+        }
+
+        var neither = withCacheBudget(fixture, 400 * MIB, 100 * MIB);
+        var placement = policy.evaluate(neither);
+        assertEquals(ScalingPlan.Action.RESCALE, placement.action);
+        assertEquals("UNMEASURED_PLACEMENT", placement.operators.get("stateful").limitingResource);
+        assertTrue(policy.isApplicable(neither, placement, NOW));
+    }
+
+    @Test
+    void recentIndependentCapacityWindowsCanOutweighAnOlderPeak() {
+        var policy = new A4sPolicy();
+        // Each cycle confirms the deficit on the second low window. A recovery in
+        // the latest or immediately preceding window interrupts confirmation.
+        var afterTwoLows = orderedCapacity(41_000, 37_000, 37_000);
+        var plan = policy.evaluate(afterTwoLows);
+        assertEquals(ScalingPlan.Action.RESCALE, plan.action, plan.rationale);
+        assertEquals(JointResourcePlanner.TRIAL, plan.operators.get("stateful").limitingResource);
+        assertTrue(policy.isApplicable(afterTwoLows, plan, NOW));
+
+        var firstLow = policy.evaluate(orderedCapacity(37_000, 41_000, 37_000));
+        assertEquals(ScalingPlan.Action.INSUFFICIENT_METRICS, firstLow.action);
+        assertTrue(firstLow.rationale.contains("Awaiting a second consecutive"));
+        assertTrue(policy.evaluate(orderedCapacity(37_000, 37_000, 41_000)).action
+                != ScalingPlan.Action.RESCALE);
+        // The older high window can put the pooled estimate above target as well.
+        assertEquals(ScalingPlan.Action.RESCALE, policy.evaluate(orderedCapacity(45_000, 39_000, 39_000)).action);
+    }
+
+    @Test
+    void placementProbeRequiresTheSameOrderedConfirmation() {
+        var policy = new A4sPolicy();
+        var confirmed = withoutJointDemand(orderedCapacity(41_000, 37_000, 37_000));
+        var plan = policy.evaluate(confirmed);
+        assertEquals(ScalingPlan.Action.RESCALE, plan.action);
+        assertEquals("UNMEASURED_PLACEMENT", plan.operators.get("stateful").limitingResource);
+        assertTrue(policy.isApplicable(confirmed, plan, NOW));
+        var waiting = withoutJointDemand(orderedCapacity(37_000, 41_000, 37_000));
+        assertEquals(ScalingPlan.Action.INSUFFICIENT_METRICS, policy.evaluate(waiting).action);
+    }
+
+    private static EvaluationRequest withoutJointDemand(EvaluationRequest fixture) {
+        return new EvaluationRequest(fixture.schemaVersion, fixture.snapshot, fixture.constraints, fixture.policy,
+                fixture.previousState, NOW, null, null, fixture.throughputCalibrations);
+    }
+
+    @Test
+    void severeExceptionUsesTheNewestQualifiedCapacityWindow() {
+        var policy = new A4sPolicy();
+        assertEquals(ScalingPlan.Action.RESCALE, policy.evaluate(orderedCapacity(35_999)).action);
+        assertEquals(ScalingPlan.Action.INSUFFICIENT_METRICS, policy.evaluate(orderedCapacity(36_000)).action);
+        assertEquals(ScalingPlan.Action.INSUFFICIENT_METRICS, policy.evaluate(orderedCapacity(36_001)).action);
+        assertEquals(ScalingPlan.Action.RESCALE, policy.evaluate(orderedCapacity(41_000, 36_001, 35_999)).action);
+    }
+
+    @Test
+    void previousCapacityWindowCannotOverlapOrDuplicateTheLatest() {
+        var overlapping = new ThroughputCalibration.CapacityWindow(40_000, 80_000, 37_000);
+        var duplicate = new ThroughputCalibration.CapacityWindow(79_000, 99_000, 37_000);
+        assertThrows(IllegalArgumentException.class,
+                () -> new ThroughputCalibration.ReferenceRegime(79_000, 37_000, 2, 15_000, overlapping));
+        assertThrows(IllegalArgumentException.class,
+                () -> new ThroughputCalibration.ReferenceRegime(79_000, 37_000, 2, 15_000, duplicate));
+    }
+
+    private static EvaluationRequest withCacheBudget(EvaluationRequest fixture, Long total, long perTask) {
+        var old = fixture.constraints;
+        var constraints = new ScalingConstraints(old.minCachePerTaskBytes, perTask, total,
+                old.maxManagedMemoryPerTaskBytes, old.cpuBudgetCores, old.cooldownMillis,
+                old.maxSnapshotAgeMillis, old.maxDowntimeMillis, old.latencyObjectiveMillis,
+                old.backlogRecoveryMillis, old.requiresPlacement, old.allowUnmeasuredScaleUp);
+        return new EvaluationRequest(fixture.schemaVersion, fixture.snapshot, constraints, fixture.policy,
+                fixture.previousState, NOW, null, null, fixture.throughputCalibrations,
+                null, null, fixture.jointWriteDemands);
+    }
+
+    private static EvaluationRequest orderedCapacity(long... rates) {
+        var fixture = request(TWO_WORKERS, true, NOW - 1_000, 192 * MIB);
+        var original = fixture.snapshot.operators.get(0);
+        var operator = new OperatorMetrics(original.operatorId, original.operatorType, original.stateful,
+                original.current, original.minParallelism, original.maxParallelism, original.permittedParallelisms,
+                original.startingParallelism, original.cacheSensitive, 40_000.0, original.upstreamOperators,
+                original.capacityAxis, original.missRateCurve, original.histogram, original.telemetry);
+        long end = NOW - 1_000;
+        long size = 20_000;
+        long start = end - size * rates.length;
+        var snapshot = new ClusterSnapshot("job", "snapshot", "generation", NOW, start, NOW, true,
+                List.of(operator), fixture.snapshot.workers, null, null, false, fixture.snapshot.capabilities);
+        var ratesSummary = Arrays.stream(rates).summaryStatistics();
+        var previous = rates.length < 2 ? null
+                : new ThroughputCalibration.CapacityWindow(end - 2 * size, end - size, rates[rates.length - 2]);
+        var regime = new ThroughputCalibration.ReferenceRegime(
+                end - size, rates[rates.length - 1], rates.length, 15_000, previous);
+        var timing = new ThroughputCalibration.ObservedTiming(ratesSummary.getAverage(), end,
+                (end - start) * 1_000_000, (end - start) * 1_000_000, 0);
+        var calibration = new ThroughputCalibration("job", "generation", operator.current, start, end,
+                ratesSummary.getSum() * 20, true, .75,
+                new ThroughputCalibration.ObservedRateRange(ratesSummary.getMin(), ratesSummary.getMax()),
+                ThroughputCalibration.Kind.CAPACITY, fixture.throughputCalibrations.get("stateful").capacityEvidence,
+                timing, regime);
+        return new EvaluationRequest(fixture.schemaVersion, snapshot, fixture.constraints, fixture.policy,
+                fixture.previousState, NOW, null, null, Map.of("stateful", calibration),
+                null, null, fixture.jointWriteDemands);
     }
 
     @Test
@@ -235,6 +415,11 @@ class JointResourcePlannerTest {
 
     private static EvaluationRequest request(List<Worker> workers, boolean capacity, long writeEnd, long cap,
             double peakWrites, Long pressureDebt, long observedRate) {
+        return request(workers, capacity, writeEnd, cap, peakWrites, pressureDebt, observedRate, 2, observedRate);
+    }
+
+    private static EvaluationRequest request(List<Worker> workers, boolean capacity, long writeEnd, long cap,
+            double peakWrites, Long pressureDebt, long observedRate, int windows, long highestRate) {
         var allocation = allocation(1, 64 * MIB);
         var telemetry = new OperatorTelemetry(
                 null, null, null, null, null, null, null, 180 * MIB, 180 * MIB,
@@ -255,12 +440,12 @@ class JointResourcePlannerTest {
         var constraints = new ScalingConstraints(0, Long.MAX_VALUE, null, 192 * MIB, 9.0,
                 0, 60_000, null, null, null, false, true);
         var policy = new PolicyConfiguration(PolicyConfiguration.Mode.CACHE, 4, .00001, .00005,
-                0, null, CONVERSION);
+                0, null, CONVERSION, true);
         var timing = new ThroughputCalibration.ObservedTiming(observedRate, 99_000, 20_000_000_000L,
                 20_000_000_000L, 0);
-        var regime = new ThroughputCalibration.ReferenceRegime(89_000, observedRate, 2, 15_000);
+        var regime = new ThroughputCalibration.ReferenceRegime(windows == 1 ? 79_000 : 89_000, observedRate, windows, 15_000);
         var calibrated = new ThroughputCalibration("job", "generation", allocation, 79_000, 99_000,
-                observedRate * 20, capacity, .75, new ThroughputCalibration.ObservedRateRange(observedRate, observedRate),
+                observedRate * 20, capacity, .75, new ThroughputCalibration.ObservedRateRange(observedRate, highestRate),
                 capacity ? ThroughputCalibration.Kind.CAPACITY : ThroughputCalibration.Kind.REALIZED_FLOW,
                 capacity ? new ThroughputCalibration.CapacityEvidence(.98, .02, .01, .95, .2) : null,
                 timing, regime);

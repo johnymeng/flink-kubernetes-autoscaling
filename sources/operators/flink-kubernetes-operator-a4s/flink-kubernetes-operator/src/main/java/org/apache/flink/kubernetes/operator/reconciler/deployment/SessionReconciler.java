@@ -75,7 +75,7 @@ public class SessionReconciler
         statusRecorder.patchAndCacheStatus(deployment, ctx.getKubernetesClient());
 
         deploy(ctx, deployment.getSpec(), deployConfig, Optional.empty(), false);
-        ReconciliationUtils.updateStatusForDeployedSpec(deployment, deployConfig, clock);
+        ReconciliationUtils.updateStatusForSubmittedSpec(deployment, deployConfig, clock);
         return true;
     }
 
@@ -114,7 +114,9 @@ public class SessionReconciler
     }
 
     private void recoverSession(FlinkResourceContext<FlinkDeployment> ctx) throws Exception {
-        ctx.getFlinkService().submitSessionCluster(ctx.getObserveConfig());
+        var recoveryConfig = ctx.getObserveConfig();
+        ctx.getFlinkService().submitSessionCluster(recoveryConfig);
+        ReconciliationUtils.recordRecoveredA4sPolicy(ctx.getResource(), recoveryConfig);
         ctx.getResource()
                 .getStatus()
                 .setJobManagerDeploymentStatus(JobManagerDeploymentStatus.DEPLOYING);

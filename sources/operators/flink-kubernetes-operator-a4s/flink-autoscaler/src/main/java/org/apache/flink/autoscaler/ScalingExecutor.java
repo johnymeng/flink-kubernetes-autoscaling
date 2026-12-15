@@ -69,6 +69,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -355,7 +356,7 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
                 }
                 writePressureObserver.observe(context, request, plan);
                 if (plan.action != ScalingPlan.Action.RESCALE) {
-                    LOG.info(
+                    LOG.debug(
                             "A4S held job {} with outcome {} ({})",
                             request.snapshot.jobId,
                             plan.action,
@@ -552,16 +553,20 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
 
     Map<JobVertexID, Map<Integer, FlinkThroughputWindows.TaskCounter>> readThroughputCounters(
             Context context, Set<JobVertexID> vertices) throws InterruptedException {
+        boolean nativeCounters =
+                context.getConfiguration().get(AutoScalerOptions.A4S_SINGLE_RESCALE_ENABLED);
         var requests = new HashMap<JobVertexID, CompletableFuture<JobVertexDetailsInfo>>();
         try (var client = context.getRestClusterClient()) {
             for (var vertex : vertices) {
-                requests.put(vertex, queryVertexDetails(client, context.getJobID(), vertex));
+                requests.put(
+                        vertex,
+                        queryVertexDetails(client, context.getJobID(), vertex, nativeCounters));
             }
             CompletableFuture.allOf(requests.values().toArray(new CompletableFuture<?>[0]))
                     .get(context.getConfiguration().get(FLINK_CLIENT_TIMEOUT).toMillis(), TimeUnit.MILLISECONDS);
             var replies = new HashMap<JobVertexID, JobVertexDetailsInfo>();
             requests.forEach((vertex, future) -> replies.put(vertex, future.join()));
-            return FlinkThroughputWindows.counters(replies);
+            return FlinkThroughputWindows.counters(replies, nativeCounters);
         } catch (InterruptedException e) {
             throw e;
         } catch (Exception e) {
@@ -589,8 +594,16 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
             clearThroughputWindows(context.getJobKey());
             return;
         }
-        throughputWindows.computeIfAbsent(context.getJobKey(), id -> new FlinkThroughputWindows())
-                .observe(context.getJobID().toString(), sampledAtMillis, counters, profiles, backlogs, window);
+        throughputWindows
+                .computeIfAbsent(context.getJobKey(), id -> new FlinkThroughputWindows())
+                .observe(
+                        context.getJobID().toString(),
+                        sampledAtMillis,
+                        counters,
+                        profiles,
+                        backlogs,
+                        window,
+                        configuration.get(AutoScalerOptions.A4S_SINGLE_RESCALE_ENABLED));
     }
 
     void clearThroughputWindows(KEY jobKey) {
@@ -598,11 +611,15 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
     }
 
     private static CompletableFuture<JobVertexDetailsInfo> queryVertexDetails(
-            RestClusterClient<?> client, JobID job, JobVertexID vertex) throws IOException {
+            RestClusterClient<?> client, JobID job, JobVertexID vertex, boolean includeCounterSamples)
+            throws IOException {
         var headers = JobVertexDetailsHeaders.getInstance();
         var parameters = headers.getUnresolvedMessageParameters();
         parameters.jobPathParameter.resolve(job);
         parameters.jobVertexIdPathParameter.resolve(vertex);
+        if (includeCounterSamples) {
+            parameters.taskCounterSampleParameter.resolve(List.of(true));
+        }
         return client.sendRequest(headers, parameters, EmptyRequestBody.getInstance());
     }
 
@@ -648,7 +665,7 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
                                 + "/"
                                 + vertex.getStartTime());
                 if (!live.isFinished()) {
-                    pending.put(id, queryVertexDetails(client, context.getJobID(), id));
+                    pending.put(id, queryVertexDetails(client, context.getJobID(), id, false));
                 }
             }
             CompletableFuture.allOf(pending.values().toArray(new CompletableFuture<?>[0]))

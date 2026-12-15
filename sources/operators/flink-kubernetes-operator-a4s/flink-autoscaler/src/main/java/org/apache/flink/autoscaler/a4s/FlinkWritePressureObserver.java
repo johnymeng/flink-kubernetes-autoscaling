@@ -18,6 +18,7 @@
 package org.apache.flink.autoscaler.a4s;
 
 import org.apache.flink.autoscaler.JobAutoScalerContext;
+import org.apache.flink.autoscaler.config.AutoScalerOptions;
 import org.apache.flink.client.program.rest.RestClusterClient;
 import org.apache.flink.runtime.execution.ExecutionState;
 import org.apache.flink.runtime.jobgraph.JobVertexID;
@@ -63,13 +64,24 @@ public final class FlinkWritePressureObserver {
     private final Map<String, ArrayDeque<WindowEnd>> history = new HashMap<>();
     private final A4sPolicy policy = new A4sPolicy();
 
-    public synchronized void observe(
+    public void observe(
             JobAutoScalerContext<?> context, EvaluationRequest request, ScalingPlan selected) {
         var conf = context.getConfiguration();
+        if (!conf.get(AutoScalerOptions.A4S_DEBUG_ENABLED)) {
+            return;
+        }
         String metric = conf.getString(METRIC, "");
         if (metric.isBlank()) {
             return;
         }
+        collect(context, request, selected, metric);
+    }
+
+    private synchronized void collect(
+            JobAutoScalerContext<?> context,
+            EvaluationRequest request,
+            ScalingPlan selected,
+            String metric) {
         history.keySet().removeIf(key -> key.startsWith(request.snapshot.jobId + "/")
                 && !key.startsWith(request.snapshot.jobId + "/" + request.snapshot.executionGeneration + "/"));
         try (var client = context.getRestClusterClient()) {

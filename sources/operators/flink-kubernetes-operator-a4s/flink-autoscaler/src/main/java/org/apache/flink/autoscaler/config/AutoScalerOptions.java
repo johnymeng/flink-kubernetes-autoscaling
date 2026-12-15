@@ -23,6 +23,7 @@ import org.apache.flink.configuration.ConfigOption;
 import org.apache.flink.configuration.ConfigOptions;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.configuration.MemorySize;
+import org.apache.flink.configuration.TaskManagerOptions;
 
 import java.time.Duration;
 import java.util.List;
@@ -461,6 +462,9 @@ public class AutoScalerOptions {
                     .withDescription(
                             "Bind A4S requests to the execution token of the patched Flink runtime.");
 
+    public static final ConfigOption<Boolean> A4S_SINGLE_RESCALE_ENABLED =
+            TaskManagerOptions.A4S_SINGLE_RESCALE_ENABLED;
+
     public static final ConfigOption<Boolean> A4S_THROUGHPUT_CALIBRATION_ENABLED =
             autoScalerConfig("a4s.throughput-calibration.enabled")
                     .booleanType()
@@ -499,13 +503,23 @@ public class AutoScalerOptions {
                     .withDescription(
                             "Maximum age of the metrics when applying an A4S recommendation.");
 
+    public static final ConfigOption<Boolean> A4S_DEBUG_ENABLED =
+            autoScalerConfig("a4s.debug.enabled")
+                    .booleanType()
+                    .defaultValue(false)
+                    .withDescription(
+                            "Enable A4S benchmark diagnostics, including configured snapshot"
+                                + " recording, runner timings, and write-pressure shadow"
+                                + " forecasts.");
+
     public static final ConfigOption<String> A4S_SNAPSHOT_RECORD_FILE =
             autoScalerConfig("a4s.snapshot.record-file")
                     .stringType()
                     .noDefaultValue()
                     .withFallbackKeys(oldOperatorConfigKey("a4s.snapshot.record-file"))
                     .withDescription(
-                            "Optional JSONL basename in the operator's A4S_SNAPSHOT_DIR for recording requests.");
+                            "Optional JSONL basename in the operator's A4S_SNAPSHOT_DIR for"
+                                + " recording requests when A4S debug mode is enabled.");
 
     public static final ConfigOption<Integer> A4S_MAX_ATTEMPTS =
             autoScalerConfig("a4s.max-attempts")

@@ -21,6 +21,7 @@ RUNNER_URL = "http://a4s-runner:8080"
 SNAPSHOT_FILE = "a4s-snapshots.jsonl"
 MODE_SETTINGS = {
     "job.autoscaler.a4s.engine",
+    "job.autoscaler.a4s.debug.enabled",
     "job.autoscaler.a4s.runner.url",
     "job.autoscaler.a4s.snapshot.record-file",
 }
@@ -106,6 +107,7 @@ def render_arm(out, run_id, mode, args):
     }
     if mode != "original":
         config["job.autoscaler.a4s.engine"] = "CORE_" + mode.upper()
+        config["job.autoscaler.a4s.debug.enabled"] = "true"
         config["job.autoscaler.a4s.snapshot.record-file"] = SNAPSHOT_FILE
         values["operatorPod"]["env"] = [{"name": "A4S_SNAPSHOT_DIR", "value": "/tmp"}]
     if mode == "remote":
@@ -117,7 +119,9 @@ def render_arm(out, run_id, mode, args):
             if resource["kind"] == "Deployment":
                 pod = resource["spec"]["template"]["spec"]
                 pod["nodeSelector"] = {"kubernetes.io/hostname": args.jobmanager_node}
-                pod["containers"][0]["image"] = args.runner_image
+                container = pod["containers"][0]
+                container["image"] = args.runner_image
+                container.setdefault("env", []).append({"name": "A4S_DEBUG", "value": "true"})
         write_yaml(directory / "runner.yaml", *runner)
     write_yaml(directory / "job.yaml", job)
     write_yaml(directory / "operator-values.yaml", values)

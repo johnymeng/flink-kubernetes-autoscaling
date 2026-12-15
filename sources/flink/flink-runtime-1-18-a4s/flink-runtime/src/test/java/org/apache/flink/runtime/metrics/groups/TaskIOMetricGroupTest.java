@@ -20,21 +20,155 @@ package org.apache.flink.runtime.metrics.groups;
 
 import org.apache.flink.metrics.Counter;
 import org.apache.flink.metrics.SimpleCounter;
+import org.apache.flink.runtime.execution.ExecutionState;
+import org.apache.flink.runtime.executiongraph.ArchivedExecution;
 import org.apache.flink.runtime.executiongraph.IOMetrics;
 import org.apache.flink.runtime.executiongraph.ResultPartitionBytes;
 import org.apache.flink.runtime.io.network.metrics.ResultPartitionBytesCounter;
 import org.apache.flink.runtime.jobgraph.IntermediateResultPartitionID;
+import org.apache.flink.runtime.metrics.MetricNames;
+import org.apache.flink.runtime.metrics.TaskCounterSample;
+import org.apache.flink.runtime.metrics.dump.MetricDump;
+import org.apache.flink.runtime.metrics.dump.QueryScopeInfo;
+import org.apache.flink.runtime.rest.handler.HandlerRequest;
+import org.apache.flink.runtime.rest.handler.legacy.metrics.MetricFetcher;
+import org.apache.flink.runtime.rest.handler.legacy.metrics.MetricStore;
+import org.apache.flink.runtime.rest.messages.EmptyRequestBody;
+import org.apache.flink.runtime.rest.messages.JobVertexDetailsHeaders;
+import org.apache.flink.runtime.rest.messages.JobVertexMessageParameters;
+import org.apache.flink.runtime.rest.messages.JobVertexMessageParameters.TaskCounterSampleParameter;
+import org.apache.flink.runtime.rest.messages.job.SubtaskExecutionAttemptDetailsInfo;
+import org.apache.flink.runtime.rest.messages.job.metrics.IOMetricsInfo;
+import org.apache.flink.runtime.rest.util.RestMapperUtils;
 import org.apache.flink.util.clock.ManualClock;
 
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /** Tests for the {@link TaskIOMetricGroup}. */
 class TaskIOMetricGroupTest {
+    @Test
+    void producerTimestampAndSequenceSurviveRepeatedRestSerialization() throws Exception {
+        var task = UnregisteredMetricGroups.createUnregisteredTaskMetricGroup();
+        var clock = new ManualClock(1_000_000_000L);
+        var metrics = new TaskIOMetricGroup(task, clock);
+        metrics.markTaskStart();
+        metrics.setEnableBusyTime(true);
+        metrics.getNumRecordsInCounter().inc(10);
+        var packed = metrics.snapshotTaskCounters();
+        var first = TaskCounterSample.decode(packed);
+        assertThat(first.attemptId).isEqualTo(task.executionId().toString());
+        assertThat(first.read).isEqualTo(10);
+        assertThat(first.sampledAtMillis).isEqualTo(1_000L);
+
+        var attempt = task.executionId();
+        var job = task.parent().jobId();
+        var vertex = attempt.getJobVertexId();
+        var store = new MetricStore();
+        store.add(
+                new MetricDump.GaugeDump(
+                        new QueryScopeInfo.TaskQueryScopeInfo(
+                                job.toString(),
+                                vertex.toString(),
+                                attempt.getSubtaskIndex(),
+                                attempt.getAttemptNumber(),
+                                ""),
+                        MetricNames.A4S_TASK_COUNTER_SAMPLE,
+                        packed));
+        var fetcher =
+                new MetricFetcher() {
+                    @Override
+                    public void update() {}
+
+                    @Override
+                    public MetricStore getMetricStore() {
+                        return store;
+                    }
+
+                    @Override
+                    public long getLastUpdateTime() {
+                        return 0;
+                    }
+                };
+        var timestamps = new long[ExecutionState.values().length];
+        var execution =
+                new ArchivedExecution(
+                        null,
+                        null,
+                        attempt,
+                        ExecutionState.RUNNING,
+                        null,
+                        null,
+                        null,
+                        timestamps,
+                        timestamps);
+        var mapper = RestMapperUtils.getStrictObjectMapper();
+        var defaultReply =
+                SubtaskExecutionAttemptDetailsInfo.create(
+                        execution, fetcher, job, vertex, List.of());
+        assertThat(
+                        mapper.valueToTree(defaultReply.getIoMetricsInfo())
+                                .has(IOMetricsInfo.FIELD_NAME_TASK_COUNTER_SAMPLE))
+                .isFalse();
+        var reply =
+                SubtaskExecutionAttemptDetailsInfo.create(
+                        execution, fetcher, job, vertex, List.of(), true);
+        clock.advanceTime(Duration.ofSeconds(20));
+        var repeatedReply =
+                SubtaskExecutionAttemptDetailsInfo.create(
+                        execution, fetcher, job, vertex, List.of(), true);
+        var cached =
+                mapper.readValue(
+                        mapper.writeValueAsBytes(repeatedReply.getIoMetricsInfo()),
+                        IOMetricsInfo.class);
+        assertThat(reply.getIoMetricsInfo().getTaskCounterSample()).isEqualTo(packed);
+        assertThat(cached.getTaskCounterSample()).isEqualTo(packed);
+
+        var next = TaskCounterSample.decode(metrics.snapshotTaskCounters());
+        assertThat(next.sequence).isGreaterThan(first.sequence);
+        assertThat(next.read).isEqualTo(first.read);
+        assertThat(next.relativeNanos - first.relativeNanos).isEqualTo(20_000_000_000L);
+        assertThat(next.sampledAtMillis).isEqualTo(21_000L);
+    }
+
+    @Test
+    void legacyVertexRequestsAndHandlersTreatCounterOptInAsOptional() throws Exception {
+        var headers = JobVertexDetailsHeaders.getInstance();
+        var target = Map.of(TaskCounterSampleParameter.KEY, List.of("true"));
+        var legacyHandler =
+                HandlerRequest.resolveParametersAndCreate(
+                        EmptyRequestBody.getInstance(),
+                        new JobVertexMessageParameters(),
+                        Map.of(),
+                        target,
+                        List.of());
+        assertThat(legacyHandler.getQueryParameter(TaskCounterSampleParameter.class)).isEmpty();
+
+        var oldClient =
+                HandlerRequest.resolveParametersAndCreate(
+                        EmptyRequestBody.getInstance(),
+                        headers.getUnresolvedMessageParameters(),
+                        Map.of(),
+                        Map.of(),
+                        List.of());
+        assertThat(oldClient.getQueryParameter(TaskCounterSampleParameter.class)).isEmpty();
+
+        var newClient =
+                HandlerRequest.resolveParametersAndCreate(
+                        EmptyRequestBody.getInstance(),
+                        headers.getUnresolvedMessageParameters(),
+                        Map.of(),
+                        target,
+                        List.of());
+        assertThat(newClient.getQueryParameter(TaskCounterSampleParameter.class))
+                .containsExactly(true);
+    }
+
     @Test
     void testTaskIOMetricGroup() throws InterruptedException {
         TaskMetricGroup task = UnregisteredMetricGroups.createUnregisteredTaskMetricGroup();

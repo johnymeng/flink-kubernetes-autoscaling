@@ -58,11 +58,13 @@ public class JobStatusObserver<R extends AbstractFlinkResource<?, ?>> {
     public boolean observe(FlinkResourceContext<R> ctx) {
         var resource = ctx.getResource();
         if (resource.getStatus()
-                        .getReconciliationStatus()
-                        .deserializeLastReconciledSpec()
-                        .getJob()
-                        .getState()
-                == JobState.SUSPENDED) {
+                                .getReconciliationStatus()
+                                .deserializeLastReconciledSpec()
+                                .getJob()
+                                .getState()
+                        == JobState.SUSPENDED
+                && !(resource instanceof FlinkSessionJob
+                        && ReconciliationUtils.isJobCancelling(resource.getStatus()))) {
             return false;
         }
         var jobStatus = resource.getStatus().getJobStatus();
@@ -70,15 +72,19 @@ public class JobStatusObserver<R extends AbstractFlinkResource<?, ?>> {
         var previousJobStatus = jobStatus.getState();
 
         try {
+            var id = JobID.fromHexString(jobStatus.getJobId());
+            var config = ctx.getObserveConfig();
+            var service = ctx.getFlinkService();
             var newJobStatusOpt =
-                    ctx.getFlinkService()
-                            .getJobStatus(
-                                    ctx.getObserveConfig(),
-                                    JobID.fromHexString(jobStatus.getJobId()));
+                    resource instanceof FlinkSessionJob
+                            ? service.getJobStatusById(config, id)
+                            : service.getJobStatus(config, id);
 
             if (newJobStatusOpt.isPresent()) {
                 updateJobStatus(ctx, newJobStatusOpt.get());
-                ReconciliationUtils.checkAndUpdateStableSpec(resource.getStatus());
+                if (!ReconciliationUtils.hasPendingSavepointRedeploy(resource)) {
+                    ReconciliationUtils.checkAndUpdateStableSpec(resource.getStatus());
+                }
                 return true;
             } else {
                 onTargetJobNotFound(ctx);
@@ -102,6 +108,11 @@ public class JobStatusObserver<R extends AbstractFlinkResource<?, ?>> {
     protected void onTargetJobNotFound(FlinkResourceContext<R> ctx) {
         var resource = ctx.getResource();
         var jobStatus = resource.getStatus().getJobStatus();
+        if (ReconciliationUtils.hasPendingSavepointCancellation(resource)) {
+            // The ID-specific lookup confirmed that the original job is gone.
+            jobStatus.setState(JobStatus.CANCELED);
+            return;
+        }
 
         eventRecorder.triggerEvent(
                 resource,

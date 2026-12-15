@@ -18,6 +18,7 @@
 package org.apache.flink.kubernetes.operator;
 
 import org.apache.flink.annotation.VisibleForTesting;
+import org.apache.flink.a4s.core.MissRateCurve;
 import org.apache.flink.api.common.JobID;
 import org.apache.flink.api.common.JobStatus;
 import org.apache.flink.api.java.tuple.Tuple2;
@@ -51,7 +52,6 @@ import org.apache.flink.kubernetes.operator.service.AbstractFlinkService;
 import org.apache.flink.kubernetes.operator.service.CheckpointHistoryWrapper;
 import org.apache.flink.kubernetes.operator.service.SuspendMode;
 import org.apache.flink.kubernetes.operator.standalone.StandaloneKubernetesConfigOptionsInternal;
-import org.apache.flink.a4s.core.MissRateCurve;
 import org.apache.flink.runtime.client.JobStatusMessage;
 import org.apache.flink.runtime.execution.ExecutionState;
 import org.apache.flink.runtime.instance.SlotSharingGroupId;
@@ -303,6 +303,12 @@ public class TestingFlinkService extends AbstractFlinkService {
             throw new TimeoutException("JM port is unavailable");
         }
         return super.getJobStatus(conf, jobID);
+    }
+
+    @Override
+    public Optional<JobStatusMessage> getJobStatusById(Configuration conf, JobID jobID)
+            throws Exception {
+        return getJobStatus(conf, jobID);
     }
 
     public List<Tuple3<String, JobStatusMessage, Configuration>> listJobs() {

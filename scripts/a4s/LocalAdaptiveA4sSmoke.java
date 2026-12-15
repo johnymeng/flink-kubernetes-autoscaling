@@ -281,6 +281,7 @@ public final class LocalAdaptiveA4sSmoke {
                         Math.toIntExact(
                                 statefulProfile.getManagedMemory().getBytes() / (1024L * 1024L)));
                 plannerConfig.set(AutoScalerOptions.A4S_RUNNER_URL, runnerUrl);
+                plannerConfig.set(AutoScalerOptions.A4S_DEBUG_ENABLED, true);
                 plannerConfig.set(
                         AutoScalerOptions.A4S_SNAPSHOT_RECORD_FILE, "local-adaptive.jsonl");
                 var ctx =

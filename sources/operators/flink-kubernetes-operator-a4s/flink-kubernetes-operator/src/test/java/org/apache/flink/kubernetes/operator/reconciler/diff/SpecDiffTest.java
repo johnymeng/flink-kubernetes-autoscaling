@@ -55,6 +55,37 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 public class SpecDiffTest {
 
     @Test
+    void changingSingleRescaleFlagRequiresAnExplicitRedeploy() {
+        var flag = AutoScalerOptions.A4S_SINGLE_RESCALE_ENABLED.key();
+        var legacy = BaseTestUtils.buildApplicationCluster().getSpec();
+        var enabled = SpecUtils.clone(legacy);
+        enabled.getFlinkConfiguration().put(flag, "true");
+        var disabled = SpecUtils.clone(enabled);
+        disabled.getFlinkConfiguration().put(flag, "false");
+        assertEquals(
+                DiffType.IGNORE,
+                new ReflectiveDiffBuilder<>(KubernetesDeploymentMode.NATIVE, legacy, enabled)
+                        .build()
+                        .getType());
+        assertEquals(
+                DiffType.IGNORE,
+                new ReflectiveDiffBuilder<>(KubernetesDeploymentMode.NATIVE, enabled, disabled)
+                        .build()
+                        .getType());
+        assertEquals(
+                DiffType.IGNORE,
+                new ReflectiveDiffBuilder<>(KubernetesDeploymentMode.NATIVE, enabled, legacy)
+                        .build()
+                        .getType());
+        disabled.setRestartNonce(1L);
+        assertEquals(
+                DiffType.UPGRADE,
+                new ReflectiveDiffBuilder<>(KubernetesDeploymentMode.NATIVE, enabled, disabled)
+                        .build()
+                        .getType());
+    }
+
+    @Test
     public void testFlinkDeploymentSpecChanges() {
         var left = new FlinkDeploymentSpec();
         var right = SpecUtils.clone(left);

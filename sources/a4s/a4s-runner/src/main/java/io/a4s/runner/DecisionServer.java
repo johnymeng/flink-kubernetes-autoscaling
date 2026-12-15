@@ -43,14 +43,26 @@ final class DecisionServer implements AutoCloseable {
     private final ThreadPoolExecutor evaluations = pool(4, 8);
     private final AtomicBoolean closed = new AtomicBoolean();
     private final long evaluationTimeoutMillis;
+    private final boolean debug;
 
     DecisionServer(InetSocketAddress address, ScalingPolicy policy) throws IOException {
-        this(address, policy, 2_000);
+        this(address, policy, false);
+    }
+
+    DecisionServer(InetSocketAddress address, ScalingPolicy policy, boolean debug) throws IOException {
+        this(address, policy, 2_000, debug);
     }
 
     DecisionServer(InetSocketAddress address, ScalingPolicy policy, long evaluationTimeoutMillis)
             throws IOException {
+        this(address, policy, evaluationTimeoutMillis, false);
+    }
+
+    private DecisionServer(
+            InetSocketAddress address, ScalingPolicy policy, long evaluationTimeoutMillis, boolean debug)
+            throws IOException {
         this.policy = policy;
+        this.debug = debug;
         this.evaluationTimeoutMillis = evaluationTimeoutMillis;
         server = HttpServer.create(address, 32);
         server.setExecutor(http);
@@ -72,7 +84,7 @@ final class DecisionServer implements AutoCloseable {
     }
 
     private void dispatch(HttpExchange exchange) throws IOException {
-        long start = System.nanoTime();
+        long start = debug ? System.nanoTime() : 0;
         String route = "unknown";
         try {
             String path = exchange.getRequestURI().getRawPath();
@@ -108,6 +120,8 @@ final class DecisionServer implements AutoCloseable {
                                                 A4sPolicy.ROCKSDB_PRESSURE_MODEL_VERSION)));
                     }
                     break;
+                case Wire.SINGLE_RESCALE_PATH:
+                case Wire.ORDERED_CAPACITY_PATH:
                 case "/v1/evaluate":
                     route = path;
                     if (requireMethod(exchange, method, "POST")) {
@@ -119,9 +133,15 @@ final class DecisionServer implements AutoCloseable {
             }
         } finally {
             exchange.close();
-            System.out.printf(
-                    "{\"event\":\"request\",\"route\":\"%s\",\"status\":%d,\"durationMicros\":%d}%n",
-                    route, exchange.getResponseCode(), (System.nanoTime() - start) / 1_000);
+            int status = exchange.getResponseCode();
+            if (debug) {
+                System.out.printf(
+                        "{\"event\":\"request\",\"route\":\"%s\",\"status\":%d,\"durationMicros\":%d}%n",
+                        route, status, (System.nanoTime() - start) / 1_000);
+            } else if (status < 0 || status >= 400) {
+                System.out.printf(
+                        "{\"event\":\"request\",\"route\":\"%s\",\"status\":%d}%n", route, status);
+            }
         }
     }
 

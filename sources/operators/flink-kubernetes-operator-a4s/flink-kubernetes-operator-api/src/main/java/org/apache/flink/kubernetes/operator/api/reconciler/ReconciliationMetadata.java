@@ -20,15 +20,14 @@ package org.apache.flink.kubernetes.operator.api.reconciler;
 import org.apache.flink.kubernetes.operator.api.AbstractFlinkResource;
 import org.apache.flink.kubernetes.operator.api.status.ReconciliationState;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
-import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
 /** Extra metadata to be attached to the reconciled spec. */
 @Data
 @NoArgsConstructor
-@AllArgsConstructor
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public class ReconciliationMetadata {
 
@@ -36,18 +35,53 @@ public class ReconciliationMetadata {
 
     private boolean firstDeployment;
 
+    /** The effective A4S policy flag submitted to Flink. Null for older status records. */
+    @JsonIgnore private Boolean a4sSingleRescaleEnabled;
+
+    /** The flag configured for the deployment attempt recorded before submission. */
+    @JsonIgnore private Boolean pendingA4sSingleRescaleEnabled;
+
+    /** A savepoint nonce has been recorded but its explicit restore is not yet confirmed. */
+    @JsonIgnore private boolean pendingSavepointRedeploy;
+
+    /** The recorded session redeploy is still stopping the previous job. */
+    @JsonIgnore private boolean pendingSavepointCancellation;
+
+    public ReconciliationMetadata(String apiVersion, boolean firstDeployment) {
+        this.apiVersion = apiVersion;
+        this.firstDeployment = firstDeployment;
+    }
+
     public static ReconciliationMetadata from(AbstractFlinkResource<?, ?> resource) {
 
         var firstDeploy =
                 resource.getStatus().getReconciliationStatus().isBeforeFirstDeployment()
                         || isFirstDeployment(resource);
 
-        return new ReconciliationMetadata(resource.getApiVersion(), firstDeploy);
+        var metadata = new ReconciliationMetadata(resource.getApiVersion(), firstDeploy);
+        var previous =
+                resource.getStatus()
+                        .getReconciliationStatus()
+                        .deserializeLastReconciledSpecWithMeta();
+        if (previous != null && previous.getMeta() != null) {
+            metadata.setA4sSingleRescaleEnabled(previous.getMeta().getA4sSingleRescaleEnabled());
+            metadata.setPendingA4sSingleRescaleEnabled(
+                    previous.getMeta().getPendingA4sSingleRescaleEnabled());
+            metadata.setPendingSavepointRedeploy(previous.getMeta().isPendingSavepointRedeploy());
+            metadata.setPendingSavepointCancellation(
+                    previous.getMeta().isPendingSavepointCancellation());
+        }
+        return metadata;
     }
 
     private static boolean isFirstDeployment(AbstractFlinkResource<?, ?> resource) {
         var reconStatus = resource.getStatus().getReconciliationStatus();
-        return reconStatus.getState() == ReconciliationState.DEPLOYED
-                && reconStatus.deserializeLastReconciledSpecWithMeta().getMeta().firstDeployment;
+        if (reconStatus.getState() != ReconciliationState.DEPLOYED) {
+            return false;
+        }
+        var reconciled = reconStatus.deserializeLastReconciledSpecWithMeta();
+        return reconciled != null
+                && reconciled.getMeta() != null
+                && reconciled.getMeta().firstDeployment;
     }
 }
