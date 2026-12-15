@@ -29,6 +29,7 @@ import org.apache.flink.util.CollectionUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import javax.annotation.Nullable;
 import javax.annotation.concurrent.ThreadSafe;
 
 import java.util.Arrays;
@@ -164,10 +165,12 @@ public class MetricStore {
      * Add metric dumps to the store.
      *
      * @param metricDumps to add.
+     * @param batchStartMillis JobManager fetch start, in epoch milliseconds.
      */
-    synchronized void addAll(List<MetricDump> metricDumps) {
+    synchronized void addAll(List<MetricDump> metricDumps, long batchStartMillis) {
+        Long batch = batchStartMillis;
         for (MetricDump metric : metricDumps) {
-            add(metric);
+            add(metric, batch);
         }
     }
 
@@ -276,7 +279,11 @@ public class MetricStore {
     }
 
     @VisibleForTesting
-    public void add(MetricDump metric) {
+    public synchronized void add(MetricDump metric) {
+        add(metric, null);
+    }
+
+    private void add(MetricDump metric, @Nullable Long batchStartMillis) {
         try {
             QueryScopeInfo info = metric.scopeInfo;
             TaskManagerMetricStore tm;
@@ -337,6 +344,12 @@ public class MetricStore {
                             subtask.attempts.computeIfAbsent(
                                     taskInfo.attemptNumber, k -> new ComponentMetricStore());
                     addMetric(attempt.metrics, name, metric);
+                    if (MetricNames.IO_NUM_RECORDS_IN.equals(name)) {
+                        attempt.recordsInSampleTime =
+                                metric.getCategory() == METRIC_CATEGORY_COUNTER
+                                        ? batchStartMillis
+                                        : null;
+                    }
                     // If the attempt is representative one, its metrics can be updated to the
                     // subtask and task metric store.
                     if (isRepresentativeAttempt) {
@@ -471,6 +484,14 @@ public class MetricStore {
     public static class ComponentMetricStore {
         public final Map<String, String> metrics;
 
+        @Nullable private Long recordsInSampleTime;
+
+        /** Fetch time for this attempt's input counter, unaffected by unrelated metric updates. */
+        @Nullable
+        public Long getRecordsInSampleTime() {
+            return recordsInSampleTime;
+        }
+
         private ComponentMetricStore() {
             this(new ConcurrentHashMap<>());
         }
@@ -492,7 +513,9 @@ public class MetricStore {
             if (source == null) {
                 return null;
             }
-            return new ComponentMetricStore(unmodifiableMap(source.metrics));
+            ComponentMetricStore view = new ComponentMetricStore(unmodifiableMap(source.metrics));
+            view.recordsInSampleTime = source.recordsInSampleTime;
+            return view;
         }
     }
 

@@ -1,3 +1,4 @@
+import copy
 import csv
 import json
 import tempfile
@@ -10,6 +11,7 @@ from q8_model_forecast import (
     FORECAST_SAMPLES,
     JOIN_RATE,
     PREDICTION,
+    forecasts,
     pair,
     utc,
 )
@@ -62,7 +64,11 @@ class ForecastTest(unittest.TestCase):
             "start-time": 1,
             "taskmanager-id": worker,
             "status": "RUNNING",
-            "metrics": {"read-records": count, "read-records-complete": complete},
+            "metrics": {
+                "read-records": count,
+                "read-records-complete": complete,
+                "read-records-sample-time": round(epoch * 1000),
+            },
         }
         return {
             "epoch": tick,
@@ -103,6 +109,19 @@ class ForecastTest(unittest.TestCase):
         log.write_text("".join(issues))
         pair(self.run, log, horizon)
         return self.read("model-forecast-pairs.csv")
+
+    def test_kubernetes_timestamp_precision(self):
+        log = self.run / "operator.log"
+        log.write_text(
+            "".join(
+                self.issue(102).replace(utc(102), f"1970-01-01T00:01:42.{fraction}Z")
+                for fraction in ("1", "123", "123456", "123456789")
+            )
+        )
+        self.assertEqual(
+            [entry["issue_epoch"] for entry in forecasts(log, 100, 120)],
+            [102.1, 102.123, 102.123456, 102.123456],
+        )
 
     def test_integrates_actual_counter_times_and_rejects_other_vertices(self):
         samples = [
@@ -167,6 +186,75 @@ class ForecastTest(unittest.TestCase):
                 self.assertEqual(result["coverage"], "partial-or-changed-attempt")
                 self.assertEqual(result["covered_seconds"], "4.0")
                 self.assertEqual(result["realized_join_records_s"], "")
+
+    def test_same_cached_batch_is_not_a_measured_idle_window(self):
+        for stamps, label in [
+            ([100000, 100000, 100000], "stale-counter"),
+            ([99000, 98000, 97000], "stale-counter"),
+            ([90000, 95000, 100000], "stale-counter"),
+            ([None, None, None], "unverified-counter-freshness"),
+            ([100000, 110000, 115000], "unverified-counter-freshness"),
+        ]:
+            with self.subTest(stamps=stamps):
+                samples = [self.sample(t, t, 77) for t in (100, 105, 110)]
+                for sample, stamp in zip(samples, stamps):
+                    metrics = sample["vertices"][JOIN]["detail"]["subtasks"][0][
+                        "metrics"
+                    ]
+                    if stamp is None:
+                        del metrics["read-records-sample-time"]
+                    else:
+                        metrics["read-records-sample-time"] = stamp
+                [result] = self.run_pair(samples, [self.issue(100)], 10)
+                self.assertEqual(result["covered_seconds"], "0.0")
+                self.assertEqual(result["realized_join_records_s"], "")
+                self.assertEqual(result["coverage"], label)
+                derived = self.read(FORECAST_SAMPLES)
+                self.assertEqual(derived[1][JOIN_RATE], "")
+                self.assertEqual(derived[1]["join_counter_coverage"], label)
+
+    def test_fetch_times_determine_rate_and_window_end(self):
+        samples = [self.sample(t, t, n) for t, n in [(100, 10), (105, 50), (110, 110)]]
+        for sample, stamp in zip(samples, [99000, 103000, 109000]):
+            sample["vertices"][JOIN]["detail"]["subtasks"][0]["metrics"][
+                "read-records-sample-time"
+            ] = stamp
+        [result] = self.run_pair(samples, [self.issue(100)], 10)
+        self.assertEqual(result["covered_seconds"], "9.0")
+        self.assertEqual(result["realized_join_records_s"], "")
+        self.assertEqual(
+            [r[JOIN_RATE] for r in self.read(FORECAST_SAMPLES)][1:3], ["10.0", "10.0"]
+        )
+
+    def test_windows_before_first_or_after_last_verified_counter(self):
+        samples = [self.sample(t, t, 77) for t in (100, 105, 110)]
+        samples[0]["vertices"][JOIN]["detail"]["subtasks"][0]["metrics"][
+            "read-records-sample-time"
+        ] = None
+        pairs = self.run_pair(samples, [self.issue(t) for t in (100, 105, 110)], 5)
+        self.assertEqual(
+            [(p["covered_seconds"], p["realized_join_records_s"]) for p in pairs],
+            [("0.0", ""), ("5.0", "0.0"), ("0.0", "")],
+        )
+
+    def test_all_subtasks_must_supply_the_same_batch(self):
+        samples = [self.sample(t, t, 77) for t in (100, 105, 110)]
+        attempts = self.attempts() + f",cache/execution_{JOIN}_1_0"
+        for sample in samples:
+            detail = sample["vertices"][JOIN]["detail"]
+            second = copy.deepcopy(detail["subtasks"][0])
+            second["subtask"] = 1
+            second["metrics"]["read-records-sample-time"] = 100000
+            detail["subtasks"].append(second)
+            detail["parallelism"] = 2
+            sample["cacheAccessSample"]["attempts"] = attempts
+        issue = self.issue(100, attempts=attempts).replace(
+            "parallelism=1", "parallelism=2"
+        )
+        [result] = self.run_pair(samples, [issue], 10)
+        self.assertEqual(result["covered_seconds"], "0.0")
+        self.assertEqual(result["realized_join_records_s"], "")
+        self.assertEqual(result["coverage"], "stale-counter")
 
     def test_skips_stale_counters_and_does_not_substitute_a_later_match(self):
         samples = [self.sample(100, 100, 0), self.sample(110, 110, 100)]

@@ -124,6 +124,23 @@ public class ScalingMetricEvaluatorTest {
                         .getCurrent(),
                 0.0005);
 
+        var fixedSlot = new Configuration(conf);
+        fixedSlot.setString("state.backend.rocksdb.memory.fixed-per-slot", "128 mb");
+        var unmanaged = new Configuration(conf);
+        unmanaged.setBoolean("state.backend.rocksdb.memory.managed", false);
+        for (var fixedCache : List.of(fixedSlot, unmanaged)) {
+            var observed = evaluator.evaluate(fixedCache, collected, Duration.ZERO);
+            assertTrue(observed.getMemoryParallelismCurves().isEmpty());
+            assertEquals(legacy.getMissRateCurves(), observed.getMissRateCurves());
+            assertEquals(
+                    legacy.getVertexMetrics()
+                            .get(downstream)
+                            .get(ScalingMetric.A4S_PREDICTED_CAPACITY),
+                    observed.getVertexMetrics()
+                            .get(downstream)
+                            .get(ScalingMetric.A4S_PREDICTED_CAPACITY));
+        }
+
         conf.set(AutoScalerOptions.A4S_MISS_LATENCY_SEC, 0.001);
         assertTrue(
                 evaluator
