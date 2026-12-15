@@ -576,8 +576,7 @@ public abstract class AbstractJobReconciler<
         var resource = ctx.getResource();
         var status = resource.getStatus();
         if (ReconciliationUtils.isJobCancelling(status)
-                || (currentJobState == JobState.RUNNING
-                        && hasJobToCancelBeforeSavepointRedeploy(ctx)
+                || (hasJobToCancelBeforeSavepointRedeploy(resource, currentJobState)
                         && cancelJob(ctx, SuspendMode.STATELESS))) {
             return;
         }
@@ -605,24 +604,17 @@ public abstract class AbstractJobReconciler<
         status.getReconciliationStatus().markReconciledSpecAsStable();
     }
 
-    private boolean hasJobToCancelBeforeSavepointRedeploy(FlinkResourceContext<CR> ctx)
-            throws Exception {
-        var resource = ctx.getResource();
+    private boolean hasJobToCancelBeforeSavepointRedeploy(CR resource, JobState currentJobState) {
         if (!(resource instanceof FlinkSessionJob)) {
             // The application deployment must be removed even when its job has terminated.
-            return true;
+            return currentJobState == JobState.RUNNING;
         }
 
         var status = resource.getStatus();
-        var jobId = status.getJobStatus().getJobId();
-        if (jobId == null || ReconciliationUtils.isJobInTerminalState(status)) {
-            return false;
-        }
-        // An absent job cannot complete an asynchronous cancellation.
-        return ctx.getFlinkService()
-                .getJobStatus(ctx.getObserveConfig(), JobID.fromHexString(jobId))
-                .map(job -> !job.getJobState().isGloballyTerminalState())
-                .orElse(false);
+        // The job overview can omit a live job. Cancel by the retained ID when its status is
+        // unknown, even if observation has marked the reconciled spec suspended.
+        return status.getJobStatus().getJobId() != null
+                && !ReconciliationUtils.isJobInTerminalState(status);
     }
 
     /**

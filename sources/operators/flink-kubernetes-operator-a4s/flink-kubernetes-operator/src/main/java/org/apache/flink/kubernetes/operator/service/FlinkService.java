@@ -72,6 +72,9 @@ public interface FlinkService {
 
     Optional<JobStatusMessage> getJobStatus(Configuration conf, JobID jobId) throws Exception;
 
+    /** Returns an empty state only if the job-specific endpoint confirms that the ID is absent. */
+    Optional<JobStatusMessage> getJobStatusById(Configuration conf, JobID jobId) throws Exception;
+
     JobResult requestJobResult(Configuration conf, JobID jobID) throws Exception;
 
     CancelResult cancelJob(FlinkDeployment deployment, SuspendMode suspendMode, Configuration conf)

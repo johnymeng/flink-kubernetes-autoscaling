@@ -70,7 +70,7 @@ public class FlinkSessionJobObserver extends AbstractFlinkResourceObserver<Flink
             var jobId = JobID.fromHexString(jobStatus.getJobId());
             var deployed =
                     ctx.getFlinkService()
-                            .getJobStatus(ctx.getObserveConfig(), jobId)
+                            .getJobStatusById(ctx.getObserveConfig(), jobId)
                             .map(
                                     jsm ->
                                             !JobStatus.CANCELLING.equals(jsm.getJobState())

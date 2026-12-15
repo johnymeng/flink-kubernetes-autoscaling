@@ -146,6 +146,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -308,6 +309,32 @@ public abstract class AbstractFlinkService implements FlinkService {
     }
 
     @Override
+    public Optional<JobStatusMessage> getJobStatusById(Configuration conf, JobID jobId)
+            throws Exception {
+        try (var clusterClient = getClusterClient(conf)) {
+            try {
+                var details =
+                        clusterClient
+                                .getJobDetails(jobId)
+                                .get(
+                                        operatorConfig.getFlinkClientTimeout().toMillis(),
+                                        TimeUnit.MILLISECONDS);
+                return Optional.of(
+                        new JobStatusMessage(
+                                jobId,
+                                details.getName(),
+                                details.getJobStatus(),
+                                details.getStartTime()));
+            } catch (ExecutionException e) {
+                if (isJobMissing(e)) {
+                    return Optional.empty();
+                }
+                throw e;
+            }
+        }
+    }
+
+    @Override
     public JobResult requestJobResult(Configuration conf, JobID jobID) throws Exception {
         try (var clusterClient = getClusterClient(conf)) {
             return clusterClient
@@ -364,9 +391,12 @@ public abstract class AbstractFlinkService implements FlinkService {
             switch (suspendMode) {
                 case STATELESS:
                 case CANCEL:
-                    cancelJobOrError(clusterClient, status, suspendMode == SuspendMode.STATELESS);
-                    // This is async we need to return and re-observe
-                    return CancelResult.pending();
+                    if (cancelJobOrError(
+                            clusterClient, status, suspendMode == SuspendMode.STATELESS)) {
+                        // This is async we need to return and re-observe.
+                        return CancelResult.pending();
+                    }
+                    break;
                 case SAVEPOINT:
                     savepointPath = savepointJobOrError(clusterClient, status, conf);
                     break;
@@ -377,16 +407,18 @@ public abstract class AbstractFlinkService implements FlinkService {
         return CancelResult.completed(savepointPath);
     }
 
-    public void cancelJobOrError(
+    /** Returns whether cancellation of the requested job still needs to be observed. */
+    public boolean cancelJobOrError(
             RestClusterClient<String> clusterClient,
             CommonStatus<?> status,
             boolean ignoreMissing) {
         var jobID = JobID.fromHexString(status.getJobStatus().getJobId());
         if (ReconciliationUtils.isJobCancelling(status)) {
             LOG.info("Job already cancelling");
-            return;
+            return true;
         }
         LOG.info("Cancelling job");
+        boolean pending = true;
         try {
             clusterClient
                     .cancel(jobID)
@@ -396,6 +428,7 @@ public abstract class AbstractFlinkService implements FlinkService {
             if (isJobMissing(e)) {
                 if (ignoreMissing) {
                     LOG.info("Job already missing");
+                    pending = false;
                 } else {
                     throw new UpgradeFailureException(
                             "Cannot find job when trying to cancel",
@@ -404,6 +437,7 @@ public abstract class AbstractFlinkService implements FlinkService {
                 }
             } else if (isJobTerminated(e)) {
                 LOG.info("Job already terminated");
+                pending = false;
             } else {
                 LOG.warn("Error while cancelling job", e);
                 throw new UpgradeFailureException(
@@ -411,6 +445,7 @@ public abstract class AbstractFlinkService implements FlinkService {
             }
         }
         status.getJobStatus().setState(JobStatus.CANCELLING);
+        return pending;
     }
 
     public String savepointJobOrError(

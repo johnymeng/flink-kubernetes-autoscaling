@@ -21,10 +21,13 @@ import org.apache.flink.api.common.JobID;
 import org.apache.flink.api.common.JobStatus;
 import org.apache.flink.autoscaler.NoopJobAutoscaler;
 import org.apache.flink.autoscaler.config.AutoScalerOptions;
+import org.apache.flink.client.program.rest.RestClusterClient;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.kubernetes.operator.TestUtils;
+import org.apache.flink.kubernetes.operator.TestingFlinkService;
 import org.apache.flink.kubernetes.operator.api.FlinkSessionJob;
 import org.apache.flink.kubernetes.operator.api.diff.DiffType;
+import org.apache.flink.kubernetes.operator.api.spec.JobState;
 import org.apache.flink.kubernetes.operator.api.spec.UpgradeMode;
 import org.apache.flink.kubernetes.operator.api.status.FlinkSessionJobStatus;
 import org.apache.flink.kubernetes.operator.api.status.ReconciliationState;
@@ -36,10 +39,16 @@ import org.apache.flink.kubernetes.operator.service.FlinkService;
 import org.apache.flink.kubernetes.operator.utils.EventRecorder;
 import org.apache.flink.kubernetes.operator.utils.StatusRecorder;
 import org.apache.flink.runtime.client.JobStatusMessage;
+import org.apache.flink.runtime.messages.Acknowledge;
+import org.apache.flink.runtime.messages.FlinkJobNotFoundException;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeoutException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -168,20 +177,25 @@ class SessionJobSubmissionTest {
 
         var newJobId = new JobID();
         jobStatus.setJobId(newJobId.toHexString());
-        when(service.getJobStatus(oldConfig, newJobId))
+        when(service.getJobStatusById(oldConfig, newJobId))
+                .thenThrow(new TimeoutException("Job details RPC unavailable"))
                 .thenReturn(
                         Optional.of(
                                 new JobStatusMessage(
                                         newJobId, "replacement", JobStatus.FINISHED, 0)));
+        assertThrows(RuntimeException.class, () -> observer.confirm(context));
+        assertEquals(ReconciliationState.UPGRADING, reconciliation.getState());
+        assertEquals(Optional.of(false), ReconciliationUtils.getDeployedA4sSingleRescale(job));
         assertTrue(observer.confirm(context));
-        verify(service).getJobStatus(oldConfig, newJobId);
         assertEquals(ReconciliationState.DEPLOYED, reconciliation.getState());
         assertEquals(Optional.of(true), ReconciliationUtils.getDeployedA4sSingleRescale(job));
     }
 
-    @Test
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
     @SuppressWarnings("unchecked")
-    void interruptedExplicitSavepointRedeployRetriesWithTheRecordedPath() throws Exception {
+    void interruptedExplicitSavepointRedeployRetriesWithTheRecordedPath(boolean loseSubmissionReply)
+            throws Exception {
         var job = TestUtils.buildSessionJob();
         var reconciliation = job.getStatus().getReconciliationStatus();
         var jobStatus = job.getStatus().getJobStatus();
@@ -210,10 +224,6 @@ class SessionJobSubmissionTest {
                             assertEquals(UpgradeMode.SAVEPOINT, jobSpec.getUpgradeMode());
                             return newConfig;
                         });
-        var oldId = JobID.fromHexString(oldJobId);
-        when(service.getJobStatus(oldConfig, oldId))
-                .thenReturn(
-                        Optional.of(new JobStatusMessage(oldId, "original", JobStatus.RUNNING, 0)));
         when(service.cancelSessionJob(any(), any(), any()))
                 .thenAnswer(
                         invocation -> {
@@ -249,16 +259,45 @@ class SessionJobSubmissionTest {
         // Reload the desired mode as the operator would after a restart.
         jobSpec.setUpgradeMode(UpgradeMode.STATELESS);
         jobSpec.setInitialSavepointPath("file:///savepoints/another-path-with-the-same-nonce");
-        assertTrue(reconciler.reconcileChange(DiffType.IGNORE));
+        if (loseSubmissionReply) {
+            doThrow(new TimeoutException("Submission may have reached Flink"))
+                    .when(service)
+                    .submitJobToSessionCluster(any(), any(), any(), eq(newConfig), eq(savepoint));
+            assertThrows(TimeoutException.class, () -> reconciler.reconcileChange(DiffType.IGNORE));
+            var submittedId = JobID.fromHexString(jobStatus.getJobId());
+            var observer =
+                    new FlinkSessionJobObserver(mock(EventRecorder.class)) {
+                        boolean confirm(FlinkResourceContext<FlinkSessionJob> ctx) {
+                            return isResourceReadyToBeObserved(ctx);
+                        }
+                    };
+            when(service.getJobStatusById(oldConfig, submittedId))
+                    .thenThrow(new TimeoutException("Submission status temporarily unavailable"))
+                    .thenReturn(
+                            Optional.of(
+                                    new JobStatusMessage(
+                                            submittedId, "replacement", JobStatus.RECONCILING, 0)));
+            assertThrows(RuntimeException.class, () -> observer.confirm(context));
+            assertTrue(ReconciliationUtils.hasPendingSavepointRedeploy(job));
+            assertTrue(observer.confirm(context));
+            assertTrue(
+                    new JobStatusObserver<FlinkSessionJob>(mock(EventRecorder.class))
+                            .observe(context));
+            assertEquals(submittedId.toHexString(), jobStatus.getJobId());
+        } else {
+            assertTrue(reconciler.reconcileChange(DiffType.IGNORE));
+        }
         verify(service)
                 .submitJobToSessionCluster(any(), any(), any(), eq(newConfig), eq(savepoint));
         assertFalse(ReconciliationUtils.hasPendingSavepointRedeploy(job));
         assertTrue(reconciliation.isLastReconciledSpecStable());
     }
 
-    @Test
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
     @SuppressWarnings("unchecked")
-    void explicitSavepointRedeployProceedsWhenThePreviousSessionJobIsMissing() throws Exception {
+    void explicitSavepointRedeployWaitsForTheTargetedCancellation(boolean jobExists)
+            throws Exception {
         var job = TestUtils.buildSessionJob();
         var revision = job.getStatus().getReconciliationStatus();
         var config = new Configuration();
@@ -270,21 +309,51 @@ class SessionJobSubmissionTest {
         var savepoint = "file:///savepoints/replacement";
         job.getSpec().getJob().setInitialSavepointPath(savepoint);
         job.getSpec().getJob().setSavepointRedeployNonce(1L);
-        job.getSpec().getJob().setUpgradeMode(UpgradeMode.SAVEPOINT);
+        // A partial job overview marks the stateless job spec SUSPENDED. The old ID is retained.
+        job.getSpec()
+                .getJob()
+                .setUpgradeMode(jobExists ? UpgradeMode.STATELESS : UpgradeMode.SAVEPOINT);
 
         var context = (FlinkResourceContext<FlinkSessionJob>) mock(FlinkResourceContext.class);
         var recorder =
                 (StatusRecorder<FlinkSessionJob, FlinkSessionJobStatus>) mock(StatusRecorder.class);
         var events = mock(EventRecorder.class);
         var service = mock(FlinkService.class);
+        var client = (RestClusterClient<String>) mock(RestClusterClient.class);
+        var cancellation =
+                new TestingFlinkService() {
+                    @Override
+                    public RestClusterClient<String> getClusterClient(Configuration ignored) {
+                        return client;
+                    }
+                };
         when(context.getResource()).thenReturn(job);
         when(context.getObserveConfig()).thenReturn(config);
         when(context.getDeployConfig(job.getSpec())).thenReturn(config);
         when(context.getFlinkService()).thenReturn(service);
-        when(service.getJobStatus(config, oldJobId)).thenReturn(Optional.empty());
+        when(service.getJobStatusById(config, oldJobId)).thenReturn(Optional.empty());
+        when(client.cancel(oldJobId))
+                .thenReturn(
+                        jobExists
+                                ? CompletableFuture.completedFuture(Acknowledge.get())
+                                : CompletableFuture.failedFuture(
+                                        new FlinkJobNotFoundException(oldJobId)));
+        when(service.cancelSessionJob(any(), any(), any()))
+                .thenAnswer(
+                        invocation ->
+                                cancellation.cancelSessionJob(
+                                        job, invocation.getArgument(1), config));
 
-        new FlinkSessionJobObserver(events).observe(context);
-        assertEquals(JobStatusObserver.JOB_NOT_FOUND_ERR, job.getStatus().getError());
+        var observer = new JobStatusObserver<FlinkSessionJob>(events);
+        if (jobExists) {
+            // A previous operator may have persisted a suspended spec from an incomplete overview.
+            ReconciliationUtils.updateLastReconciledSpec(
+                    job, (spec, meta) -> spec.getJob().setState(JobState.SUSPENDED));
+            job.getStatus().getJobStatus().setState(JobStatus.RECONCILING);
+        } else {
+            observer.observe(context);
+            assertEquals(JobStatusObserver.JOB_NOT_FOUND_ERR, job.getStatus().getError());
+        }
         assertEquals(JobStatus.RECONCILING, job.getStatus().getJobStatus().getState());
 
         var reconciler =
@@ -298,7 +367,23 @@ class SessionJobSubmissionTest {
                     }
                 };
         assertTrue(reconciler.redeploy());
-        verify(service, never()).cancelSessionJob(any(), any(), any());
+        verify(client).cancel(oldJobId);
+
+        if (jobExists) {
+            verify(service, never()).submitJobToSessionCluster(any(), any(), any(), any(), any());
+            assertEquals(oldJobId.toHexString(), job.getStatus().getJobStatus().getJobId());
+            assertEquals(JobStatus.CANCELLING, job.getStatus().getJobStatus().getState());
+
+            when(service.getJobStatusById(config, oldJobId))
+                    .thenReturn(
+                            Optional.of(
+                                    new JobStatusMessage(
+                                            oldJobId, "original", JobStatus.CANCELED, 0)));
+            observer.observe(context);
+            assertEquals(JobStatus.CANCELED, job.getStatus().getJobStatus().getState());
+            assertTrue(reconciler.redeploy());
+        }
+
         verify(service).submitJobToSessionCluster(any(), any(), any(), eq(config), eq(savepoint));
         assertTrue(revision.isLastReconciledSpecStable());
     }
