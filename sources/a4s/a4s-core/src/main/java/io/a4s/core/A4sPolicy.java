@@ -106,7 +106,7 @@ public final class A4sPolicy implements ScalingPolicy {
             if (withinBudgets(request, selected)) {
                 return recommend(request, selected, attempt);
             }
-            if (attempt == request.policy.maxAttempts || !advance(frontiers, selected)) {
+            if (attempt == request.policy.maxAttempts || !advance(request, frontiers, selected)) {
                 return hold(
                         request,
                         Action.INFEASIBLE_CONFIGURATION,
@@ -251,15 +251,10 @@ public final class A4sPolicy implements ScalingPolicy {
         boolean limitCache = request.constraints.totalCacheBudgetBytes != null;
         var cpuBudget = request.constraints.cpuBudgetCores;
         BigDecimal remainingCpu = cpuBudget == null ? null : BigDecimal.valueOf(cpuBudget);
-        for (var decision : selected) {
+        for (int i = 0; i < selected.size(); i++) {
+            var decision = selected.get(i);
             var target = decision.target;
-            if (!withinManagedBudget(request, decision)) {
-                return false;
-            }
-            if (target.cachePerTaskBytes != null
-                    && (target.cachePerTaskBytes < request.constraints.minCachePerTaskBytes
-                            || target.cachePerTaskBytes
-                                    > request.constraints.maxCachePerTaskBytes)) {
+            if (!withinTaskBudgets(request, request.snapshot.operators.get(i), decision)) {
                 return false;
             }
             if (limitCache) {
@@ -285,8 +280,14 @@ public final class A4sPolicy implements ScalingPolicy {
         return withinWorkerCapacity(request, selected);
     }
 
-    private static boolean withinManagedBudget(
-            EvaluationRequest request, OperatorDecision decision) {
+    private static boolean withinTaskBudgets(
+            EvaluationRequest request, OperatorMetrics operator, OperatorDecision decision) {
+        var cache = decision.target.cachePerTaskBytes;
+        if (cache != null
+                && (cache < request.constraints.minCachePerTaskBytes
+                        || cache > request.constraints.maxCachePerTaskBytes)) {
+            return false;
+        }
         var max = request.constraints.maxManagedMemoryPerTaskBytes;
         if (max == null) {
             return true;
@@ -299,7 +300,9 @@ public final class A4sPolicy implements ScalingPolicy {
         var managed = decision.target.managedMemoryPerTaskBytes;
         return managed != null
                 && managed <= max
-                && (!legacy || minimum <= max - request.policy.managedMemoryBaseBytes);
+                && (!legacy
+                        || legacyCachePerTask(operator, minimum)
+                                <= max - request.policy.managedMemoryBaseBytes);
     }
 
     private static boolean withinWorkerCapacity(
@@ -406,7 +409,25 @@ public final class A4sPolicy implements ScalingPolicy {
         return target == null ? 0 : Math.max(0, target - (current == null ? 0 : current));
     }
 
-    private static boolean advance(List<Frontier> frontiers, List<OperatorDecision> selected) {
+    private static boolean advance(
+            EvaluationRequest request, List<Frontier> frontiers, List<OperatorDecision> selected) {
+        // A different operator cannot repair a per-task violation. Spend scarce cores
+        // on those operators first, then optimize the shared budgets.
+        for (int i = 0; i < selected.size(); i++) {
+            var current = selected.get(i);
+            var frontier = frontiers.get(i);
+            if (!withinTaskBudgets(request, frontier.operator, current)) {
+                if (frontier.curve == null) {
+                    return false;
+                }
+                var next = frontier.atOrAbove(current.target.parallelism + 1);
+                if (next == null) {
+                    return false;
+                }
+                selected.set(i, next);
+                return true;
+            }
+        }
         int bestIndex = -1;
         OperatorDecision best = null;
         long bestDelta = Long.MAX_VALUE;
@@ -452,37 +473,23 @@ public final class A4sPolicy implements ScalingPolicy {
                 || plan.policyState.version != request.previousState.version
                 || !Objects.equals(
                         plan.policyState.pendingDecisionId, request.previousState.pendingDecisionId)
-                || snapshotHold(request) != null
                 || plan.operators.size() != snapshot.operators.size()) {
             return false;
         }
 
-        var selected = new ArrayList<OperatorDecision>(snapshot.operators.size());
-        var model = performanceModels.apply(request.policy);
+        // A feasible target can still be the wrong decision for this request. Replay
+        // the bounded search, including its retry order, before accepting a remote plan.
+        var checked = evaluate(request);
+        if (checked.action != Action.RESCALE || checked.attempts != plan.attempts) {
+            return false;
+        }
         for (var operator : snapshot.operators) {
             var decision = plan.operators.get(operator.operatorId);
             var current = plan.currentConfiguration.get(operator.operatorId);
+            var expected = checked.operators.get(operator.operatorId);
             if (decision == null
                     || current == null
                     || !sameAllocation(operator.current, current)
-                    || operatorMetricsIssue(request, operator) != null) {
-                return false;
-            }
-            int parallelism = decision.target.parallelism;
-            if (parallelism < Math.max(operator.startingParallelism, operator.minParallelism)
-                    || parallelism > operator.maxParallelism
-                    || !operator.permittedParallelisms.isEmpty()
-                            && java.util.Collections.binarySearch(
-                                            operator.permittedParallelisms, parallelism)
-                                    < 0) {
-                return false;
-            }
-            var frontier = new Frontier(request, operator, model);
-            var expected =
-                    frontier.curve == null
-                            ? frontier.atOrAbove(operator.startingParallelism)
-                            : frontier.candidate(parallelism);
-            if (expected == null
                     || !sameAllocation(expected.target, decision.target)
                     || !Objects.equals(
                             expected.modeledMinimumTotalCacheBytes,
@@ -494,14 +501,8 @@ public final class A4sPolicy implements ScalingPolicy {
                             expected.predictionUncertainty, decision.predictionUncertainty)) {
                 return false;
             }
-            selected.add(expected);
         }
-        if (!withinBudgets(request, selected)) {
-            return false;
-        }
-        var checked = recommend(request, selected, plan.attempts);
-        return checked.action == Action.RESCALE
-                && plan.requiresStatePreservation == checked.requiresStatePreservation
+        return plan.requiresStatePreservation == checked.requiresStatePreservation
                 && Objects.equals(plan.migration, checked.migration);
     }
 
@@ -622,7 +623,7 @@ public final class A4sPolicy implements ScalingPolicy {
                 minimum = required.getAsLong();
                 if (request.policy.mode == Mode.LEGACY_SLOT_RESERVATION) {
                     cache = null;
-                    managed = legacyManagedMemoryBytes(request, minimum);
+                    managed = legacyManagedMemoryBytes(request, legacyCachePerTask(operator, minimum));
                     if (managed == null) {
                         return null;
                     }
@@ -651,6 +652,17 @@ public final class A4sPolicy implements ScalingPolicy {
             return new OperatorDecision(
                     target, target.totalCacheBytes(), minimum, throughput, null);
         }
+    }
+
+    private static long legacyCachePerTask(OperatorMetrics operator, long minimum) {
+        // Flink scales each MRC bucket by the observed task count. A proposed
+        // parallelism changes demand, but does not change the sampled bucket size.
+        if (operator.capacityAxis != OperatorMetrics.CapacityAxis.LEGACY_AGGREGATE_BYTES
+                || operator.missRateCurve.isEmpty()) {
+            return minimum;
+        }
+        int observed = operator.current.parallelism;
+        return minimum / observed + (minimum % observed == 0 ? 0 : 1);
     }
 
     private static Long legacyManagedMemoryBytes(EvaluationRequest request, long requiredBytes) {
