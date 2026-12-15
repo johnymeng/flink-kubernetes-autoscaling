@@ -42,6 +42,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -121,6 +122,312 @@ public class FlinkConfigManagerTest {
         assertEquals(
                 Map.of(FlinkUtils.CR_GENERATION_LABEL, "5"),
                 deployConfig.get(KubernetesConfigOptions.JOB_MANAGER_ANNOTATIONS));
+    }
+
+    @Test
+    void singleRescaleSwitchesOnlyAfterDeployment() {
+        var manager = singleRescaleConfigManager();
+        var deployment = TestUtils.buildApplicationCluster();
+        var flag = AutoScalerOptions.A4S_SINGLE_RESCALE_ENABLED;
+        var settings = deployment.getSpec().getFlinkConfiguration();
+        var initial = manager.getDeployConfig(deployment.getMetadata(), deployment.getSpec());
+        ReconciliationUtils.updateStatusForSubmittedSpec(deployment, initial);
+        assertFalse(manager.getObserveConfig(deployment).get(flag));
+
+        settings.put(flag.key(), "true");
+        var enabled = manager.getDeployConfig(deployment.getMetadata(), deployment.getSpec());
+        assertTrue(enabled.get(flag));
+        ReconciliationUtils.updateReconciliationMetadata(deployment);
+        assertFalse(manager.getObserveConfig(deployment).get(flag));
+        ReconciliationUtils.updateStatusBeforeDeploymentAttempt(deployment, enabled);
+        assertFalse(manager.getObserveConfig(deployment).get(flag));
+        ReconciliationUtils.updateStatusForSubmittedSpec(deployment, enabled);
+        assertTrue(manager.getObserveConfig(deployment).get(flag));
+
+        settings.put(flag.key(), "false");
+        var disabled = manager.getDeployConfig(deployment.getMetadata(), deployment.getSpec());
+        assertFalse(disabled.get(flag));
+        assertTrue(manager.getObserveConfig(deployment).get(flag));
+        ReconciliationUtils.updateStatusForSubmittedSpec(deployment, disabled);
+        assertFalse(manager.getObserveConfig(deployment).get(flag));
+
+        settings.put(flag.key(), "true");
+        ReconciliationUtils.updateStatusForSubmittedSpec(deployment, enabled);
+        settings.remove(flag.key());
+        var deleted = manager.getDeployConfig(deployment.getMetadata(), deployment.getSpec());
+        assertFalse(deleted.get(flag));
+        assertTrue(manager.getObserveConfig(deployment).get(flag));
+        ReconciliationUtils.updateStatusForSubmittedSpec(deployment, deleted);
+        assertFalse(manager.getObserveConfig(deployment).get(flag));
+    }
+
+    @Test
+    void sessionJobOverridesAndDeletionFollowTheSubmittedJob() {
+        var flag = AutoScalerOptions.A4S_SINGLE_RESCALE_ENABLED;
+        for (var clusterDefault : List.of(false, true)) {
+            var manager = singleRescaleConfigManager();
+            var cluster = TestUtils.buildSessionCluster();
+            cluster.getSpec()
+                    .getFlinkConfiguration()
+                    .put(flag.key(), Boolean.toString(clusterDefault));
+            ReconciliationUtils.updateStatusForSubmittedSpec(
+                    cluster, manager.getDeployConfig(cluster.getMetadata(), cluster.getSpec()));
+            var job = TestUtils.buildSessionJob();
+            var name = job.getMetadata().getName();
+            var settings = new HashMap<String, String>();
+            job.getSpec().setFlinkConfiguration(settings);
+            assertEquals(
+                    clusterDefault,
+                    manager.getSessionJobConfig(name, cluster, job.getSpec()).get(flag));
+
+            settings.put(flag.key(), Boolean.toString(!clusterDefault));
+            var override = manager.getSessionJobConfig(name, cluster, job.getSpec());
+            assertEquals(!clusterDefault, override.get(flag));
+            ReconciliationUtils.updateStatusForSubmittedSpec(job, override);
+            assertEquals(
+                    !clusterDefault, manager.getSessionJobObserveConfig(cluster, job).get(flag));
+
+            settings.remove(flag.key());
+            var inherited = manager.getSessionJobConfig(name, cluster, job.getSpec());
+            assertEquals(clusterDefault, inherited.get(flag));
+            assertEquals(
+                    !clusterDefault, manager.getSessionJobObserveConfig(cluster, job).get(flag));
+            ReconciliationUtils.updateStatusForSubmittedSpec(job, inherited);
+            assertEquals(
+                    clusterDefault, manager.getSessionJobObserveConfig(cluster, job).get(flag));
+        }
+    }
+
+    @Test
+    void refreshedOperatorDefaultDoesNotChangeTheRunningPolicy() {
+        var manager = singleRescaleConfigManager();
+        var deployment = TestUtils.buildApplicationCluster();
+        var flag = AutoScalerOptions.A4S_SINGLE_RESCALE_ENABLED;
+        ReconciliationUtils.updateStatusForSubmittedSpec(
+                deployment,
+                manager.getDeployConfig(deployment.getMetadata(), deployment.getSpec()));
+
+        var updated = new Configuration();
+        updated.set(KubernetesOperatorConfigOptions.OPERATOR_DYNAMIC_CONFIG_ENABLED, false);
+        updated.set(flag, true);
+        manager.updateDefaultConfig(updated);
+        ReconciliationUtils.updateReconciliationMetadata(deployment);
+
+        assertTrue(
+                manager.getDeployConfig(deployment.getMetadata(), deployment.getSpec()).get(flag));
+        assertFalse(manager.getObserveConfig(deployment).get(flag));
+    }
+
+    @Test
+    void inPlaceReconciliationKeepsTheSubmittedPolicy() {
+        var manager = singleRescaleConfigManager();
+        var deployment = TestUtils.buildApplicationCluster();
+        var flag = AutoScalerOptions.A4S_SINGLE_RESCALE_ENABLED;
+        ReconciliationUtils.updateStatusForSubmittedSpec(
+                deployment,
+                manager.getDeployConfig(deployment.getMetadata(), deployment.getSpec()));
+
+        deployment.getSpec().getFlinkConfiguration().put(flag.key(), "true");
+        var desired = manager.getDeployConfig(deployment.getMetadata(), deployment.getSpec());
+        var observed = manager.getObserveConfig(deployment);
+        assertTrue(desired.get(flag));
+        assertFalse(observed.get(flag));
+
+        ReconciliationUtils.updateStatusForInPlaceChange(
+                deployment, desired, observed, Clock.systemUTC());
+        assertFalse(manager.getObserveConfig(deployment).get(flag));
+        ReconciliationUtils.updateReconciliationMetadata(deployment);
+        assertFalse(manager.getObserveConfig(deployment).get(flag));
+
+        ReconciliationUtils.updateStatusForSubmittedSpec(deployment, desired);
+        assertTrue(manager.getObserveConfig(deployment).get(flag));
+    }
+
+    @Test
+    void observingAnAlreadySubmittedUpgradePromotesBothFlagValues() {
+        var manager = singleRescaleConfigManager();
+        var deployment = TestUtils.buildApplicationCluster();
+        var flag = AutoScalerOptions.A4S_SINGLE_RESCALE_ENABLED;
+        ReconciliationUtils.updateStatusForSubmittedSpec(
+                deployment,
+                manager.getDeployConfig(deployment.getMetadata(), deployment.getSpec()));
+
+        for (boolean enabled : List.of(true, false)) {
+            deployment.getSpec().getFlinkConfiguration().put(flag.key(), Boolean.toString(enabled));
+            var desired = manager.getDeployConfig(deployment.getMetadata(), deployment.getSpec());
+            ReconciliationUtils.updateStatusBeforeDeploymentAttempt(deployment, desired);
+            assertEquals(!enabled, manager.getObserveConfig(deployment).get(flag));
+            ReconciliationUtils.updateStatusForAlreadyUpgraded(deployment);
+            assertEquals(enabled, manager.getObserveConfig(deployment).get(flag));
+        }
+    }
+
+    @Test
+    void legacyStatusDoesNotActivateAPendingPolicy() {
+        var manager = singleRescaleConfigManager();
+        var deployment = TestUtils.buildApplicationCluster();
+        var flag = AutoScalerOptions.A4S_SINGLE_RESCALE_ENABLED;
+        ReconciliationUtils.updateStatusForDeployedSpec(
+                deployment,
+                manager.getDeployConfig(deployment.getMetadata(), deployment.getSpec()));
+
+        deployment.getSpec().getFlinkConfiguration().put(flag.key(), "true");
+        var desired = manager.getDeployConfig(deployment.getMetadata(), deployment.getSpec());
+        ReconciliationUtils.updateStatusBeforeDeploymentAttempt(deployment, desired);
+        assertFalse(manager.getObserveConfig(deployment).get(flag));
+        ReconciliationUtils.updateStatusForAlreadyUpgraded(deployment);
+        assertTrue(manager.getObserveConfig(deployment).get(flag));
+    }
+
+    @Test
+    void rollbackDoesNotApplyADynamicDefaultToLegacyStableStatus() {
+        var manager = singleRescaleConfigManager();
+        var deployment = TestUtils.buildApplicationCluster();
+        var flag = AutoScalerOptions.A4S_SINGLE_RESCALE_ENABLED;
+        ReconciliationUtils.updateStatusForDeployedSpec(
+                deployment,
+                manager.getDeployConfig(deployment.getMetadata(), deployment.getSpec()));
+        deployment.getStatus().getReconciliationStatus().markReconciledSpecAsStable();
+
+        var changedDefault = new Configuration();
+        changedDefault.set(flag, true);
+        assertFalse(
+                ReconciliationUtils.getRollbackA4sSingleRescale(
+                        deployment, changedDefault.get(flag)));
+
+        deployment.getSpec().getFlinkConfiguration().put(flag.key(), "true");
+        var explicitlyEnabled =
+                manager.getDeployConfig(deployment.getMetadata(), deployment.getSpec());
+        ReconciliationUtils.updateStatusForSubmittedSpec(deployment, explicitlyEnabled);
+        deployment.getStatus().getReconciliationStatus().markReconciledSpecAsStable();
+        assertTrue(ReconciliationUtils.getRollbackA4sSingleRescale(deployment, false));
+    }
+
+    @Test
+    void legacySessionStatusUsesTheClusterPolicyUntilANewJobIsSubmitted() {
+        var flag = AutoScalerOptions.A4S_SINGLE_RESCALE_ENABLED;
+        for (boolean clusterDefault : List.of(false, true)) {
+            var manager = singleRescaleConfigManager();
+            var cluster = TestUtils.buildSessionCluster();
+            cluster.getSpec()
+                    .getFlinkConfiguration()
+                    .put(flag.key(), Boolean.toString(clusterDefault));
+            ReconciliationUtils.updateStatusForSubmittedSpec(
+                    cluster, manager.getDeployConfig(cluster.getMetadata(), cluster.getSpec()));
+
+            var job = TestUtils.buildSessionJob();
+            job.getSpec()
+                    .setFlinkConfiguration(Map.of(flag.key(), Boolean.toString(!clusterDefault)));
+            var configured =
+                    manager.getSessionJobConfig(
+                            job.getMetadata().getName(), cluster, job.getSpec());
+            var status = job.getStatus().getReconciliationStatus();
+            ReconciliationUtils.updateStatusForDeployedSpec(job, configured);
+            status.markReconciledSpecAsStable();
+            assertEquals(
+                    clusterDefault, manager.getSessionJobObserveConfig(cluster, job).get(flag));
+
+            ReconciliationUtils.updateStatusBeforeDeploymentAttempt(job, configured);
+            assertEquals(
+                    clusterDefault, manager.getSessionJobObserveConfig(cluster, job).get(flag));
+            ReconciliationUtils.updateStatusForAlreadyUpgraded(job);
+            assertEquals(
+                    !clusterDefault, manager.getSessionJobObserveConfig(cluster, job).get(flag));
+
+            status.setState(ReconciliationState.ROLLING_BACK);
+            assertEquals(
+                    clusterDefault,
+                    ReconciliationUtils.getRollbackA4sSingleRescale(job, clusterDefault));
+            configured.set(flag, clusterDefault);
+            ReconciliationUtils.updateStatusForSubmittedSpec(job, configured);
+            assertEquals(ReconciliationState.ROLLED_BACK, status.getState());
+            assertEquals(
+                    clusterDefault, manager.getSessionJobObserveConfig(cluster, job).get(flag));
+        }
+    }
+
+    @Test
+    void legacyApplicationKeepsItsExplicitPolicyThroughAPendingDisable() {
+        var manager = singleRescaleConfigManager();
+        var deployment = TestUtils.buildApplicationCluster();
+        var flag = AutoScalerOptions.A4S_SINGLE_RESCALE_ENABLED;
+        var settings = deployment.getSpec().getFlinkConfiguration();
+        settings.put(flag.key(), "true");
+        ReconciliationUtils.updateStatusForDeployedSpec(
+                deployment,
+                manager.getDeployConfig(deployment.getMetadata(), deployment.getSpec()));
+        assertTrue(manager.getObserveConfig(deployment).get(flag));
+
+        settings.put(flag.key(), "false");
+        var desired = manager.getDeployConfig(deployment.getMetadata(), deployment.getSpec());
+        ReconciliationUtils.updateStatusBeforeDeploymentAttempt(deployment, desired);
+        assertTrue(manager.getObserveConfig(deployment).get(flag));
+
+        ReconciliationUtils.updateStatusForAlreadyUpgraded(deployment);
+        assertFalse(manager.getObserveConfig(deployment).get(flag));
+    }
+
+    @Test
+    void upgradeAfterRollbackKeepsTheStablePolicyUntilConfirmed() {
+        var manager = singleRescaleConfigManager();
+        var deployment = TestUtils.buildApplicationCluster();
+        var flag = AutoScalerOptions.A4S_SINGLE_RESCALE_ENABLED;
+        var status = deployment.getStatus().getReconciliationStatus();
+        var stable = manager.getDeployConfig(deployment.getMetadata(), deployment.getSpec());
+        ReconciliationUtils.updateStatusForSubmittedSpec(deployment, stable);
+        status.markReconciledSpecAsStable();
+
+        deployment.getSpec().getFlinkConfiguration().put(flag.key(), "true");
+        var enabled = manager.getDeployConfig(deployment.getMetadata(), deployment.getSpec());
+        ReconciliationUtils.updateStatusForSubmittedSpec(deployment, enabled);
+        assertTrue(manager.getObserveConfig(deployment).get(flag));
+
+        status.setState(ReconciliationState.ROLLING_BACK);
+        ReconciliationUtils.updateStatusForSubmittedSpec(deployment, stable);
+        assertFalse(manager.getObserveConfig(deployment).get(flag));
+
+        ReconciliationUtils.updateStatusBeforeDeploymentAttempt(deployment, enabled);
+        assertFalse(manager.getObserveConfig(deployment).get(flag));
+        ReconciliationUtils.updateStatusForAlreadyUpgraded(deployment);
+        assertTrue(manager.getObserveConfig(deployment).get(flag));
+    }
+
+    @Test
+    void recoveringALegacySessionJobPinsItsSubmittedClusterPolicy() {
+        var flag = AutoScalerOptions.A4S_SINGLE_RESCALE_ENABLED;
+        var manager = singleRescaleConfigManager();
+        var cluster = TestUtils.buildSessionCluster();
+        cluster.getSpec().getFlinkConfiguration().put(flag.key(), "true");
+        ReconciliationUtils.updateStatusForSubmittedSpec(
+                cluster, manager.getDeployConfig(cluster.getMetadata(), cluster.getSpec()));
+
+        var job = TestUtils.buildSessionJob();
+        job.getSpec().setFlinkConfiguration(Map.of());
+        var inherited =
+                manager.getSessionJobConfig(job.getMetadata().getName(), cluster, job.getSpec());
+        ReconciliationUtils.updateStatusForDeployedSpec(job, inherited);
+        job.getStatus().getReconciliationStatus().markReconciledSpecAsStable();
+
+        job.getSpec().setFlinkConfiguration(Map.of(flag.key(), "false"));
+        var recovery = manager.getSessionJobObserveConfig(cluster, job);
+        assertTrue(recovery.get(flag));
+        ReconciliationUtils.recordRecoveredA4sPolicy(job, recovery);
+        assertTrue(job.getStatus().getReconciliationStatus().isLastReconciledSpecStable());
+        assertFalse(
+                ReconciliationUtils.getDeployedSpec(job)
+                        .getFlinkConfiguration()
+                        .containsKey(flag.key()));
+
+        cluster.getSpec().getFlinkConfiguration().put(flag.key(), "false");
+        ReconciliationUtils.updateStatusForSubmittedSpec(
+                cluster, manager.getDeployConfig(cluster.getMetadata(), cluster.getSpec()));
+        assertTrue(manager.getSessionJobObserveConfig(cluster, job).get(flag));
+    }
+
+    private static FlinkConfigManager singleRescaleConfigManager() {
+        var config = new Configuration();
+        config.set(KubernetesOperatorConfigOptions.OPERATOR_DYNAMIC_CONFIG_ENABLED, false);
+        return new FlinkConfigManager(config);
     }
 
     @Test

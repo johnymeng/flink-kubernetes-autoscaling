@@ -24,6 +24,7 @@ import org.apache.flink.configuration.ConfigOption;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.configuration.GlobalConfiguration;
 import org.apache.flink.kubernetes.operator.api.FlinkDeployment;
+import org.apache.flink.kubernetes.operator.api.FlinkSessionJob;
 import org.apache.flink.kubernetes.operator.api.FlinkStateSnapshot;
 import org.apache.flink.kubernetes.operator.api.spec.AbstractFlinkSpec;
 import org.apache.flink.kubernetes.operator.api.spec.FlinkDeploymentSpec;
@@ -348,6 +349,13 @@ public class FlinkConfigManager {
         }
         var conf = getConfig(deployment.getMetadata(), deployedSpec);
         applyConfigsFromCurrentSpec(deployment.getSpec(), conf, SAVEPOINT_DIRECTORY);
+        conf.set(
+                AutoScalerOptions.A4S_SINGLE_RESCALE_ENABLED,
+                ReconciliationUtils.getDeployedA4sSingleRescale(deployment)
+                        .orElseGet(
+                                () ->
+                                        ReconciliationUtils.getLegacyDeploymentA4sSingleRescale(
+                                                deployedSpec)));
         return conf;
     }
 
@@ -396,6 +404,28 @@ public class FlinkConfigManager {
         }
         applyJobConfig(name, sessionJobConfig, sessionJobSpec.getJob());
         return sessionJobConfig;
+    }
+
+    /** Use the submitted policy flag while keeping other session job settings current. */
+    public Configuration getSessionJobObserveConfig(
+            FlinkDeployment deployment, FlinkSessionJob sessionJob) {
+        var conf =
+                getSessionJobConfig(
+                        sessionJob.getMetadata().getName(), deployment, sessionJob.getSpec());
+        var deployedSpec = ReconciliationUtils.getDeployedSpec(sessionJob);
+        if (deployedSpec != null) {
+            conf.set(
+                    AutoScalerOptions.A4S_SINGLE_RESCALE_ENABLED,
+                    ReconciliationUtils.getDeployedA4sSingleRescale(sessionJob)
+                            // Older session submissions did not forward per-job overrides.
+                            .orElseGet(
+                                    () ->
+                                            getObserveConfig(deployment)
+                                                    .get(
+                                                            AutoScalerOptions
+                                                                    .A4S_SINGLE_RESCALE_ENABLED)));
+        }
+        return conf;
     }
 
     @SneakyThrows

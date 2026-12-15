@@ -18,6 +18,7 @@
 package org.apache.flink.kubernetes.operator.reconciler;
 
 import org.apache.flink.annotation.VisibleForTesting;
+import org.apache.flink.autoscaler.config.AutoScalerOptions;
 import org.apache.flink.autoscaler.utils.DateTimeUtils;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.kubernetes.operator.api.AbstractFlinkResource;
@@ -36,6 +37,7 @@ import org.apache.flink.kubernetes.operator.api.status.ReconciliationStatus;
 import org.apache.flink.kubernetes.operator.api.status.SnapshotTriggerType;
 import org.apache.flink.kubernetes.operator.api.status.TaskManagerInfo;
 import org.apache.flink.kubernetes.operator.api.utils.SpecUtils;
+import org.apache.flink.kubernetes.operator.api.utils.SpecWithMeta;
 import org.apache.flink.kubernetes.operator.config.FlinkOperatorConfiguration;
 import org.apache.flink.kubernetes.operator.controller.FlinkResourceContext;
 import org.apache.flink.kubernetes.operator.controller.FlinkStateSnapshotContext;
@@ -53,6 +55,7 @@ import org.slf4j.LoggerFactory;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Optional;
 import java.util.function.BiConsumer;
 
 import static org.apache.flink.api.common.JobStatus.CANCELED;
@@ -85,6 +88,43 @@ public class ReconciliationUtils {
         var job = target.getSpec().getJob();
         updateStatusForSpecReconciliation(
                 target, job != null ? job.getState() : null, conf, false, clock);
+    }
+
+    /** Records the effective policy only after submitting a new job or cluster. */
+    public static <SPEC extends AbstractFlinkSpec> void updateStatusForSubmittedSpec(
+            AbstractFlinkResource<SPEC, ?> target, Configuration conf, Clock clock) {
+        var job = target.getSpec().getJob();
+        updateStatusForSpecReconciliation(
+                target,
+                job != null ? job.getState() : null,
+                conf,
+                false,
+                clock,
+                conf.get(AutoScalerOptions.A4S_SINGLE_RESCALE_ENABLED));
+    }
+
+    @VisibleForTesting
+    public static <SPEC extends AbstractFlinkSpec> void updateStatusForSubmittedSpec(
+            AbstractFlinkResource<SPEC, ?> target, Configuration conf) {
+        updateStatusForSubmittedSpec(target, conf, Clock.systemDefaultZone());
+    }
+
+    /** Records changes applied without submitting a new job or cluster. */
+    public static <SPEC extends AbstractFlinkSpec> void updateStatusForInPlaceChange(
+            AbstractFlinkResource<SPEC, ?> target,
+            Configuration desired,
+            Configuration observed,
+            Clock clock) {
+        var job = target.getSpec().getJob();
+        updateStatusForSpecReconciliation(
+                target,
+                job != null ? job.getState() : null,
+                desired,
+                false,
+                clock,
+                observed == null
+                        ? null
+                        : observed.get(AutoScalerOptions.A4S_SINGLE_RESCALE_ENABLED));
     }
 
     @VisibleForTesting
@@ -124,6 +164,18 @@ public class ReconciliationUtils {
             boolean upgrading,
             Clock clock) {
 
+        updateStatusForSpecReconciliation(
+                target, stateAfterReconcile, conf, upgrading, clock, null);
+    }
+
+    private static <SPEC extends AbstractFlinkSpec> void updateStatusForSpecReconciliation(
+            AbstractFlinkResource<SPEC, ?> target,
+            JobState stateAfterReconcile,
+            Configuration conf,
+            boolean upgrading,
+            Clock clock,
+            Boolean deployedA4sSingleRescaleEnabled) {
+
         var status = target.getStatus();
         var spec = target.getSpec();
         var reconciliationStatus = status.getReconciliationStatus();
@@ -133,6 +185,16 @@ public class ReconciliationUtils {
         reconciliationStatus.setReconciliationTimestamp(clock.instant().toEpochMilli());
 
         var state = reconciliationStatus.getState();
+        Boolean activeBeforeAttempt = null;
+        if (upgrading && state != ReconciliationState.ROLLING_BACK) {
+            activeBeforeAttempt = getDeployedA4sSingleRescale(target).orElse(null);
+            if (activeBeforeAttempt == null && target instanceof FlinkDeployment) {
+                activeBeforeAttempt =
+                        (state == ReconciliationState.DEPLOYED
+                                        || state == ReconciliationState.ROLLED_BACK)
+                                && getLegacyDeploymentA4sSingleRescale(getDeployedSpec(target));
+            }
+        }
         if (state == ReconciliationState.ROLLING_BACK) {
             state = upgrading ? ReconciliationState.ROLLING_BACK : ReconciliationState.ROLLED_BACK;
         } else {
@@ -141,6 +203,20 @@ public class ReconciliationUtils {
         reconciliationStatus.setState(state);
 
         if (state == ReconciliationState.ROLLING_BACK || state == ReconciliationState.ROLLED_BACK) {
+            if (state == ReconciliationState.ROLLED_BACK
+                    && deployedA4sSingleRescaleEnabled != null) {
+                var stable = reconciliationStatus.deserializeLastStableSpecWithMeta();
+                if (stable != null) {
+                    var metadata =
+                            stable.getMeta() == null
+                                    ? ReconciliationMetadata.from(target)
+                                    : stable.getMeta();
+                    metadata.setA4sSingleRescaleEnabled(deployedA4sSingleRescaleEnabled);
+                    metadata.setPendingA4sSingleRescaleEnabled(null);
+                    reconciliationStatus.setLastStableSpec(
+                            SpecUtils.writeSpecWithMeta(stable.getSpec(), metadata));
+                }
+            }
             var lastSpecWithMeta = reconciliationStatus.deserializeLastReconciledSpecWithMeta();
             var job = lastSpecWithMeta.getSpec().getJob();
             if (job != null) {
@@ -153,6 +229,17 @@ public class ReconciliationUtils {
                                 lastSpecWithMeta.getSpec(), lastSpecWithMeta.getMeta()));
             }
         } else {
+            var metadata = ReconciliationMetadata.from(target);
+            if (upgrading) {
+                metadata.setA4sSingleRescaleEnabled(activeBeforeAttempt);
+                metadata.setPendingA4sSingleRescaleEnabled(
+                        conf.get(AutoScalerOptions.A4S_SINGLE_RESCALE_ENABLED));
+            } else {
+                if (deployedA4sSingleRescaleEnabled != null) {
+                    metadata.setA4sSingleRescaleEnabled(deployedA4sSingleRescaleEnabled);
+                }
+                metadata.setPendingA4sSingleRescaleEnabled(null);
+            }
             SPEC clonedSpec = ReconciliationUtils.clone(spec);
             if (spec.getJob() != null) {
                 // For jobs we have to adjust the reconciled spec
@@ -176,13 +263,15 @@ public class ReconciliationUtils {
                                             conf,
                                             stateAfterReconcile));
                 }
-                reconciliationStatus.serializeAndSetLastReconciledSpec(clonedSpec, target);
+                reconciliationStatus.serializeAndSetLastReconciledSpec(
+                        clonedSpec, target, metadata);
                 if (spec.getJob().getState() == JobState.SUSPENDED) {
                     // When a job is suspended by the user it is automatically marked stable
                     reconciliationStatus.markReconciledSpecAsStable();
                 }
             } else {
-                reconciliationStatus.serializeAndSetLastReconciledSpec(clonedSpec, target);
+                reconciliationStatus.serializeAndSetLastReconciledSpec(
+                        clonedSpec, target, metadata);
             }
         }
     }
@@ -332,13 +421,88 @@ public class ReconciliationUtils {
 
     public static <SPEC extends AbstractFlinkSpec> SPEC getDeployedSpec(
             AbstractFlinkResource<SPEC, ?> deployment) {
-        var reconciliationStatus = deployment.getStatus().getReconciliationStatus();
-        var reconciliationState = reconciliationStatus.getState();
-        if (reconciliationState != ReconciliationState.ROLLED_BACK) {
-            return reconciliationStatus.deserializeLastReconciledSpec();
-        } else {
-            return reconciliationStatus.deserializeLastStableSpec();
+        var deployed = getDeployedSpecWithMeta(deployment);
+        return deployed == null ? null : deployed.getSpec();
+    }
+
+    /** Returns the flag from the configuration that was submitted for the active deployment. */
+    public static Optional<Boolean> getDeployedA4sSingleRescale(
+            AbstractFlinkResource<?, ?> resource) {
+        var deployed = getDeployedSpecWithMeta(resource);
+        if (deployed == null || deployed.getMeta() == null) {
+            return Optional.empty();
         }
+        var metadata = deployed.getMeta();
+        if (resource instanceof FlinkDeployment
+                && metadata.getA4sSingleRescaleEnabled() == null
+                && metadata.getPendingA4sSingleRescaleEnabled() != null) {
+            // Older status has no active flag. Do not infer one from the pending spec.
+            return Optional.of(false);
+        }
+        return Optional.ofNullable(metadata.getA4sSingleRescaleEnabled());
+    }
+
+    /** Preserve the submitted policy on a recovered job without reconciling pending spec edits. */
+    public static void recordRecoveredA4sPolicy(
+            AbstractFlinkResource<?, ?> resource, Configuration conf) {
+        var deployed = getDeployedSpecWithMeta(resource);
+        if (deployed == null) {
+            return;
+        }
+        var flag = conf.get(AutoScalerOptions.A4S_SINGLE_RESCALE_ENABLED);
+        var metadata = deployed.getMeta();
+        if (metadata == null) {
+            metadata = ReconciliationMetadata.from(resource);
+        } else if (Boolean.valueOf(flag).equals(metadata.getA4sSingleRescaleEnabled())) {
+            return;
+        }
+        metadata.setA4sSingleRescaleEnabled(flag);
+        var serialized = SpecUtils.writeSpecWithMeta(deployed.getSpec(), metadata);
+        var status = resource.getStatus().getReconciliationStatus();
+        if (status.getState() == ReconciliationState.ROLLED_BACK) {
+            status.setLastStableSpec(serialized);
+        } else {
+            boolean wasStable = status.isLastReconciledSpecStable();
+            status.setLastReconciledSpec(serialized);
+            if (wasStable) {
+                status.setLastStableSpec(serialized);
+            }
+        }
+    }
+
+    /** Carry the original policy into a rollback, even if operator defaults have changed. */
+    public static boolean getRollbackA4sSingleRescale(
+            AbstractFlinkResource<?, ?> resource, boolean legacySessionClusterPolicy) {
+        var stable =
+                resource.getStatus().getReconciliationStatus().deserializeLastStableSpecWithMeta();
+        if (stable == null) {
+            return legacySessionClusterPolicy;
+        }
+        var metadata = stable.getMeta();
+        if (metadata != null && metadata.getA4sSingleRescaleEnabled() != null) {
+            return metadata.getA4sSingleRescaleEnabled();
+        }
+        if (resource instanceof FlinkDeployment) {
+            // Match the observe fallback for deployments recorded before policy metadata existed.
+            return getLegacyDeploymentA4sSingleRescale(stable.getSpec());
+        }
+        return legacySessionClusterPolicy;
+    }
+
+    /** A legacy application or cluster status can only establish an explicit deployed flag. */
+    public static boolean getLegacyDeploymentA4sSingleRescale(AbstractFlinkSpec spec) {
+        var config = spec == null ? null : spec.getFlinkConfiguration();
+        return config != null
+                && Configuration.fromMap(config).get(AutoScalerOptions.A4S_SINGLE_RESCALE_ENABLED);
+    }
+
+    private static <SPEC extends AbstractFlinkSpec> SpecWithMeta<SPEC> getDeployedSpecWithMeta(
+            AbstractFlinkResource<SPEC, ?> deployment) {
+        var reconciliationStatus = deployment.getStatus().getReconciliationStatus();
+        if (reconciliationStatus.getState() == ReconciliationState.ROLLED_BACK) {
+            return reconciliationStatus.deserializeLastStableSpecWithMeta();
+        }
+        return reconciliationStatus.deserializeLastReconciledSpecWithMeta();
     }
 
     private static boolean upgradeStarted(
@@ -534,10 +698,32 @@ public class ReconciliationUtils {
             lastJobSpec.setState(JobState.RUNNING);
             status.getJobStatus().setState(RECONCILING);
         }
+        var metadata = lastSpecWithMeta.getMeta();
+        if (metadata == null) {
+            metadata = ReconciliationMetadata.from(resource);
+        }
+        if (metadata.getPendingA4sSingleRescaleEnabled() != null) {
+            metadata.setA4sSingleRescaleEnabled(metadata.getPendingA4sSingleRescaleEnabled());
+            metadata.setPendingA4sSingleRescaleEnabled(null);
+        }
         reconciliationStatus.setState(ReconciliationState.DEPLOYED);
         reconciliationStatus.setLastReconciledSpec(
-                SpecUtils.writeSpecWithMeta(
-                        lastSpecWithMeta.getSpec(), lastSpecWithMeta.getMeta()));
+                SpecUtils.writeSpecWithMeta(lastSpecWithMeta.getSpec(), metadata));
+    }
+
+    public static void restoreApplicationTaskManagerInfo(FlinkResourceContext<?> ctx) {
+        if (ctx.getResource() instanceof FlinkDeployment) {
+            var deployment = (FlinkDeployment) ctx.getResource();
+            if (deployment.getSpec().getJob() != null) {
+                deployment
+                        .getStatus()
+                        .setTaskManager(
+                                getTaskManagerInfo(
+                                        deployment.getMetadata().getName(),
+                                        ctx.getObserveConfig(),
+                                        JobState.RUNNING));
+            }
+        }
     }
 
     public static <SPEC extends AbstractFlinkSpec> void updateReconciliationMetadata(

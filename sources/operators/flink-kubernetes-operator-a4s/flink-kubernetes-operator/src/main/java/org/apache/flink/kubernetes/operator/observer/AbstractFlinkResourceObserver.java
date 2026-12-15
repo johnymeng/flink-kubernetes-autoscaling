@@ -83,6 +83,8 @@ public abstract class AbstractFlinkResourceObserver<CR extends AbstractFlinkReso
             // We must check if the upgrade went through without the status upgrade for some reason
             if (checkIfAlreadyUpgraded(ctx)) {
                 ReconciliationUtils.updateStatusForAlreadyUpgraded(resource);
+                ctx.invalidateObserveConfig();
+                ReconciliationUtils.restoreApplicationTaskManagerInfo(ctx);
             } else {
                 ReconciliationUtils.clearLastReconciledSpecIfFirstDeploy(resource);
                 logger.info("Skipping observe before resource is deployed during upgrade");

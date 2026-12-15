@@ -7,6 +7,8 @@ runtime:
   flink-a4s:
     - StackDistanceHistogramTest
     - MissRateCurveTest
+  flink-clients:
+    - FlinkPipelineTranslationUtilTest
   flink-runtime:
     - A4SAggregatingVertexMetricsHandlerTest
     - A4SMissRateCurvePublicationTest
@@ -37,7 +39,15 @@ operator:
     - RestApiMetricsCollectorTest
     - MemoryParallelismCurveTest
     - CollectedMissRateCurvesTest
+    - Flink118A4sAdapterTest
+    - FlinkThroughputWindowsTest
+  flink-kubernetes-operator-api:
+    - SpecUtilsTest
   flink-kubernetes-operator:
+    - FlinkConfigManagerTest
+    - FlinkResourceContextTest
+    - SessionJobSubmissionTest
+    - SpecDiffTest
     - KubernetesAutoScalerStateStoreTest
     - NativeMemoryScalingTest
     - NativeFlinkServiceTest

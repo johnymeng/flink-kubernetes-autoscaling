@@ -82,7 +82,9 @@ public class SessionJobReconciler
 
         // Generate job id and record in status for durability
         var jobId = JobID.generate();
-        ctx.getResource().getStatus().getJobStatus().setJobId(jobId.toHexString());
+        var jobStatus = ctx.getResource().getStatus().getJobStatus();
+        jobStatus.setJobId(jobId.toHexString());
+        jobStatus.setState(org.apache.flink.api.common.JobStatus.RECONCILING);
         statusRecorder.patchAndCacheStatus(ctx.getResource(), ctx.getKubernetesClient());
 
         ctx.getFlinkService()
@@ -92,9 +94,6 @@ public class SessionJobReconciler
                         jobId,
                         deployConfig,
                         savepoint.orElse(null));
-
-        var status = ctx.getResource().getStatus();
-        status.getJobStatus().setState(org.apache.flink.api.common.JobStatus.RECONCILING);
     }
 
     @Override

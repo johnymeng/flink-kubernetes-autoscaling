@@ -56,6 +56,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import static org.apache.flink.autoscaler.config.AutoScalerOptions.A4S_SINGLE_RESCALE_ENABLED;
 import static org.apache.flink.autoscaler.config.AutoScalerOptions.AUTOSCALER_ENABLED;
 import static org.apache.flink.autoscaler.config.AutoScalerOptions.usesStandaloneA4s;
 
@@ -122,7 +123,7 @@ public abstract class AbstractFlinkResourceReconciler<
 
             deploy(ctx, spec, deployConfig, getInitialSnapshotPath(spec), false);
 
-            ReconciliationUtils.updateStatusForDeployedSpec(cr, deployConfig, clock);
+            ReconciliationUtils.updateStatusForSubmittedSpec(cr, deployConfig, clock);
             return;
         }
 
@@ -148,7 +149,13 @@ public abstract class AbstractFlinkResourceReconciler<
 
         if (specChanged) {
             var deployConfig = ctx.getDeployConfig(cr.getSpec());
-            if (checkNewSpecAlreadyDeployed(cr, deployConfig)) {
+            if (cr instanceof FlinkDeployment
+                    && reconciliationStatus.getState() == ReconciliationState.ROLLING_BACK) {
+                deployConfig.set(
+                        A4S_SINGLE_RESCALE_ENABLED,
+                        ReconciliationUtils.getRollbackA4sSingleRescale(cr, false));
+            }
+            if (checkNewSpecAlreadyDeployed(ctx, deployConfig)) {
                 return;
             }
             triggerSpecChangeEvent(cr, specDiff, ctx.getKubernetesClient());
@@ -319,11 +326,13 @@ public abstract class AbstractFlinkResourceReconciler<
      * Checks whether the desired spec already matches the currently deployed spec. If they match
      * the resource status is updated to reflect successful reconciliation.
      *
-     * @param resource Resource being reconciled.
+     * @param ctx Reconciliation context.
      * @param deployConf Deploy configuration for the Flink resource.
      * @return True if desired spec was already deployed.
      */
-    private boolean checkNewSpecAlreadyDeployed(CR resource, Configuration deployConf) {
+    private boolean checkNewSpecAlreadyDeployed(
+            FlinkResourceContext<CR> ctx, Configuration deployConf) {
+        var resource = ctx.getResource();
         if (resource.getStatus().getReconciliationStatus().getState()
                         == ReconciliationState.UPGRADING
                 || resource.getStatus().getReconciliationStatus().getState()
@@ -333,8 +342,10 @@ public abstract class AbstractFlinkResourceReconciler<
         AbstractFlinkSpec deployedSpec = ReconciliationUtils.getDeployedSpec(resource);
         if (resource.getSpec().equals(deployedSpec)) {
             LOG.info(
-                    "The new spec matches the currently deployed last stable spec. No upgrade needed.");
-            ReconciliationUtils.updateStatusForDeployedSpec(resource, deployConf, clock);
+                    "The new spec matches the currently deployed last stable spec. No upgrade"
+                            + " needed.");
+            ReconciliationUtils.updateStatusForInPlaceChange(
+                    resource, deployConf, ctx.getObserveConfig(), clock);
             return true;
         }
         return false;
@@ -355,7 +366,8 @@ public abstract class AbstractFlinkResourceReconciler<
         var scaled = ctx.getFlinkService().scale(ctx, deployConfig);
 
         if (scaled) {
-            ReconciliationUtils.updateStatusForDeployedSpec(ctx.getResource(), deployConfig, clock);
+            ReconciliationUtils.updateStatusForInPlaceChange(
+                    ctx.getResource(), deployConfig, ctx.getObserveConfig(), clock);
         }
 
         return scaled;

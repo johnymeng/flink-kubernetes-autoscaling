@@ -17,6 +17,7 @@
 
 package org.apache.flink.kubernetes.operator.controller;
 
+import org.apache.flink.autoscaler.config.AutoScalerOptions;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.kubernetes.operator.api.FlinkDeployment;
 import org.apache.flink.kubernetes.operator.api.FlinkSessionJob;
@@ -24,8 +25,10 @@ import org.apache.flink.kubernetes.operator.api.spec.AbstractFlinkSpec;
 import org.apache.flink.kubernetes.operator.api.spec.FlinkSessionJobSpec;
 import org.apache.flink.kubernetes.operator.api.spec.FlinkVersion;
 import org.apache.flink.kubernetes.operator.api.spec.KubernetesDeploymentMode;
+import org.apache.flink.kubernetes.operator.api.status.ReconciliationState;
 import org.apache.flink.kubernetes.operator.config.FlinkConfigManager;
 import org.apache.flink.kubernetes.operator.metrics.KubernetesResourceMetricGroup;
+import org.apache.flink.kubernetes.operator.reconciler.ReconciliationUtils;
 import org.apache.flink.kubernetes.operator.service.FlinkService;
 
 import io.javaoperatorsdk.operator.api.reconciler.Context;
@@ -53,10 +56,20 @@ public class FlinkSessionJobContext extends FlinkResourceContext<FlinkSessionJob
         var session = getJosdkContext().getSecondaryResource(FlinkDeployment.class);
 
         if (sessionClusterReady(session)) {
-            return configManager.getSessionJobConfig(
-                    getResource().getMetadata().getName(),
-                    session.get(),
-                    (FlinkSessionJobSpec) spec);
+            var resource = getResource();
+            var cluster = session.get();
+            var deploy =
+                    configManager.getSessionJobConfig(
+                            resource.getMetadata().getName(), cluster, (FlinkSessionJobSpec) spec);
+            if (resource.getStatus().getReconciliationStatus().getState()
+                    == ReconciliationState.ROLLING_BACK) {
+                var flag = AutoScalerOptions.A4S_SINGLE_RESCALE_ENABLED;
+                deploy.set(
+                        flag,
+                        ReconciliationUtils.getRollbackA4sSingleRescale(
+                                resource, configManager.getObserveConfig(cluster).get(flag)));
+            }
+            return deploy;
         }
         return null;
     }
@@ -69,7 +82,10 @@ public class FlinkSessionJobContext extends FlinkResourceContext<FlinkSessionJob
 
     @Override
     protected Configuration createObserveConfig() {
-        return getDeployConfig(getResource().getSpec());
+        var session = getJosdkContext().getSecondaryResource(FlinkDeployment.class);
+        return sessionClusterReady(session)
+                ? configManager.getSessionJobObserveConfig(session.get(), getResource())
+                : null;
     }
 
     @Override

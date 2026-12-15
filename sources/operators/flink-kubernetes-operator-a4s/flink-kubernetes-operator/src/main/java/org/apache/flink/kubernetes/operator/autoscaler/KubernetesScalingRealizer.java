@@ -156,8 +156,8 @@ public class KubernetesScalingRealizer
         }
 
         realizeParallelismOverrides(context, intent.getParallelism(), intent.getResourceProfiles());
-        ReconciliationUtils.updateStatusForDeployedSpec(
-                deployment, resourceContext.getDeployConfig(deployment.getSpec()), clock);
+        ReconciliationUtils.updateStatusForInPlaceChange(
+                deployment, resourceContext.getDeployConfig(deployment.getSpec()), observed, clock);
         // Keep the intent until the next reconcile observes the persisted status.
         return A4sIntentResult.PENDING;
     }

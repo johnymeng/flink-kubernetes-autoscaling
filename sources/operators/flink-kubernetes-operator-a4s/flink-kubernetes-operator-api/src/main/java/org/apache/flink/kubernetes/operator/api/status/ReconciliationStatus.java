@@ -19,6 +19,7 @@ package org.apache.flink.kubernetes.operator.api.status;
 
 import org.apache.flink.annotation.Experimental;
 import org.apache.flink.kubernetes.operator.api.AbstractFlinkResource;
+import org.apache.flink.kubernetes.operator.api.reconciler.ReconciliationMetadata;
 import org.apache.flink.kubernetes.operator.api.spec.AbstractFlinkSpec;
 import org.apache.flink.kubernetes.operator.api.utils.SpecUtils;
 import org.apache.flink.kubernetes.operator.api.utils.SpecWithMeta;
@@ -79,7 +80,13 @@ public abstract class ReconciliationStatus<SPEC extends AbstractFlinkSpec> {
     @JsonIgnore
     public void serializeAndSetLastReconciledSpec(
             SPEC spec, AbstractFlinkResource<SPEC, ?> resource) {
-        setLastReconciledSpec(SpecUtils.writeSpecWithMeta(spec, resource));
+        serializeAndSetLastReconciledSpec(spec, resource, ReconciliationMetadata.from(resource));
+    }
+
+    @JsonIgnore
+    public void serializeAndSetLastReconciledSpec(
+            SPEC spec, AbstractFlinkResource<SPEC, ?> resource, ReconciliationMetadata metadata) {
+        setLastReconciledSpec(SpecUtils.writeSpecWithMeta(spec, metadata));
         resource.getStatus().setObservedGeneration(resource.getMetadata().getGeneration());
     }
 

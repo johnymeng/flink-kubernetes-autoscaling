@@ -66,6 +66,13 @@ public abstract class FlinkResourceContext<CR extends AbstractFlinkResource<?, ?
 
     private KubernetesJobAutoScalerContext createJobAutoScalerContext() {
         Configuration conf = new Configuration(getDeployConfig(resource.getSpec()));
+        var deployed =
+                resource.getStatus().getReconciliationStatus().isBeforeFirstDeployment()
+                        ? null
+                        : getObserveConfig();
+        conf.set(
+                AutoScalerOptions.A4S_SINGLE_RESCALE_ENABLED,
+                deployed != null && deployed.get(AutoScalerOptions.A4S_SINGLE_RESCALE_ENABLED));
         var conditionalJustin = AutoScalerOptions.A4S_CONDITIONAL_JUSTIN_ENABLED;
         boolean nativeApplication =
                 resource instanceof FlinkDeployment
@@ -105,6 +112,12 @@ public abstract class FlinkResourceContext<CR extends AbstractFlinkResource<?, ?
             return observeConfig;
         }
         return observeConfig = createObserveConfig();
+    }
+
+    /** Refresh state derived from the last deployed spec after deployment confirmation. */
+    public void invalidateObserveConfig() {
+        observeConfig = null;
+        autoScalerContext = null;
     }
 
     /**

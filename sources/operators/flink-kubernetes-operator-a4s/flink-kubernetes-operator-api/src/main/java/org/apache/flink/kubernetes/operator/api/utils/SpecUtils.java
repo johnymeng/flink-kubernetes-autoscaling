@@ -23,6 +23,7 @@ import org.apache.flink.kubernetes.operator.api.reconciler.ReconciliationMetadat
 import org.apache.flink.kubernetes.operator.api.spec.AbstractFlinkSpec;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
@@ -32,6 +33,9 @@ import javax.annotation.Nullable;
 public class SpecUtils {
     public static final String INTERNAL_METADATA_JSON_KEY = "resource_metadata";
     private static final ObjectMapper objectMapper = new ObjectMapper();
+    private static final String LEGACY_METADATA_FIELD = "metadata";
+    private static final String A4S_SINGLE_RESCALE = "a4sSingleRescaleEnabled";
+    private static final String PENDING_A4S_SINGLE_RESCALE = "pendingA4sSingleRescaleEnabled";
 
     /**
      * Deserializes the spec and custom metadata object from JSON.
@@ -55,10 +59,16 @@ public class SpecUtils {
                 wrapper.remove("apiVersion");
                 return new SpecWithMeta<>(objectMapper.treeToValue(wrapper, specClass), null);
             } else {
-                internalMeta.remove("metadata");
+                var extension = internalMeta.remove(LEGACY_METADATA_FIELD);
+                var metadata =
+                        objectMapper.convertValue(internalMeta, ReconciliationMetadata.class);
+                if (extension != null) {
+                    metadata.setA4sSingleRescaleEnabled(readBoolean(extension, A4S_SINGLE_RESCALE));
+                    metadata.setPendingA4sSingleRescaleEnabled(
+                            readBoolean(extension, PENDING_A4S_SINGLE_RESCALE));
+                }
                 return new SpecWithMeta<>(
-                        objectMapper.treeToValue(wrapper.get("spec"), specClass),
-                        objectMapper.convertValue(internalMeta, ReconciliationMetadata.class));
+                        objectMapper.treeToValue(wrapper.get("spec"), specClass), metadata);
             }
         } catch (JsonProcessingException e) {
             throw new RuntimeException("Could not deserialize spec, this indicates a bug...", e);
@@ -90,7 +100,21 @@ public class SpecUtils {
         ObjectNode wrapper = objectMapper.createObjectNode();
 
         wrapper.set("spec", objectMapper.valueToTree(checkNotNull(spec)));
-        wrapper.set(INTERNAL_METADATA_JSON_KEY, objectMapper.valueToTree(checkNotNull(metadata)));
+        ObjectNode serializedMetadata = objectMapper.valueToTree(checkNotNull(metadata));
+        var applied = metadata.getA4sSingleRescaleEnabled();
+        var pending = metadata.getPendingA4sSingleRescaleEnabled();
+        if (applied != null || pending != null) {
+            // Older operators discard this legacy object before strictly decoding internal
+            // metadata.
+            var extension = serializedMetadata.putObject(LEGACY_METADATA_FIELD);
+            if (applied != null) {
+                extension.put(A4S_SINGLE_RESCALE, applied.booleanValue());
+            }
+            if (pending != null) {
+                extension.put(PENDING_A4S_SINGLE_RESCALE, pending.booleanValue());
+            }
+        }
+        wrapper.set(INTERNAL_METADATA_JSON_KEY, serializedMetadata);
 
         try {
             return objectMapper.writeValueAsString(wrapper);
@@ -119,5 +143,11 @@ public class SpecUtils {
         } catch (JsonProcessingException e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    @Nullable
+    private static Boolean readBoolean(JsonNode extension, String field) {
+        var value = extension.path(field);
+        return value.isBoolean() ? value.booleanValue() : null;
     }
 }

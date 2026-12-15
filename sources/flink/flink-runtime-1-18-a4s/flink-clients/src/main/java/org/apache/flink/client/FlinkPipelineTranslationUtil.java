@@ -22,6 +22,7 @@ package org.apache.flink.client;
 import org.apache.flink.api.dag.Pipeline;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.configuration.PipelineOptions;
+import org.apache.flink.configuration.TaskManagerOptions;
 import org.apache.flink.runtime.jobgraph.JobGraph;
 
 /**
@@ -51,6 +52,15 @@ public final class FlinkPipelineTranslationUtil {
                         map ->
                                 jobGraph.getJobConfiguration()
                                         .set(PipelineOptions.PARALLELISM_OVERRIDES, map));
+
+        optimizerConfiguration
+                .getOptional(TaskManagerOptions.A4S_SINGLE_RESCALE_ENABLED)
+                .ifPresent(
+                        enabled ->
+                                jobGraph.getJobConfiguration()
+                                        .set(
+                                                TaskManagerOptions.A4S_SINGLE_RESCALE_ENABLED,
+                                                enabled));
 
         return jobGraph;
     }

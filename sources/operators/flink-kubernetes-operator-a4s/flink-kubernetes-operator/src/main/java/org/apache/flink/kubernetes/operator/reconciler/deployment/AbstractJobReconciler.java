@@ -203,7 +203,7 @@ public abstract class AbstractJobReconciler<
                     // We decide to enforce HA based on how job was previously suspended
                     lastReconciledSpec.getJob().getUpgradeMode() == UpgradeMode.LAST_STATE);
 
-            ReconciliationUtils.updateStatusForDeployedSpec(resource, deployConfig, clock);
+            ReconciliationUtils.updateStatusForSubmittedSpec(resource, deployConfig, clock);
         }
         return true;
     }
@@ -555,7 +555,10 @@ public abstract class AbstractJobReconciler<
                 && lastSavepointKnown) {
             specToRecover.getJob().setUpgradeMode(UpgradeMode.SAVEPOINT);
         }
-        restoreJob(ctx, specToRecover, ctx.getObserveConfig(), requireHaMetadata);
+        var recoveryConfig = ctx.getObserveConfig();
+        // Keep the active policy with a session job ID persisted during submission.
+        ReconciliationUtils.recordRecoveredA4sPolicy(ctx.getResource(), recoveryConfig);
+        restoreJob(ctx, specToRecover, recoveryConfig, requireHaMetadata);
     }
 
     private void redeployWithSavepoint(
@@ -575,14 +578,15 @@ public abstract class AbstractJobReconciler<
         status.getJobStatus().setUpgradeSavepointPath(savepointPath.orElse(null));
 
         if (desiredJobState == JobState.RUNNING) {
-            deploy(
-                    ctx,
-                    currentDeploySpec,
-                    ctx.getDeployConfig(currentDeploySpec),
-                    savepointPath,
-                    false);
+            var submissionConfig = ctx.getDeployConfig(currentDeploySpec);
+            ReconciliationUtils.updateStatusBeforeDeploymentAttempt(
+                    resource, submissionConfig, clock);
+            statusRecorder.patchAndCacheStatus(resource, ctx.getKubernetesClient());
+            deploy(ctx, currentDeploySpec, submissionConfig, savepointPath, false);
+            ReconciliationUtils.updateStatusForSubmittedSpec(resource, submissionConfig, clock);
+        } else {
+            ReconciliationUtils.updateStatusForDeployedSpec(resource, deployConfig, clock);
         }
-        ReconciliationUtils.updateStatusForDeployedSpec(resource, deployConfig, clock);
         status.getReconciliationStatus().markReconciledSpecAsStable();
     }
 

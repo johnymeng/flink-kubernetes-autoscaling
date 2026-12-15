@@ -28,6 +28,8 @@ import org.apache.flink.kubernetes.operator.api.spec.FlinkVersion;
 import org.apache.flink.kubernetes.operator.api.spec.KubernetesDeploymentMode;
 import org.apache.flink.kubernetes.operator.config.FlinkConfigManager;
 import org.apache.flink.kubernetes.operator.config.KubernetesOperatorConfigOptions;
+import org.apache.flink.kubernetes.operator.observer.AbstractFlinkResourceObserver;
+import org.apache.flink.kubernetes.operator.reconciler.ReconciliationUtils;
 import org.apache.flink.kubernetes.operator.service.FlinkService;
 
 import io.fabric8.kubernetes.api.model.HasMetadata;
@@ -39,11 +41,13 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.time.Duration;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -97,6 +101,98 @@ public class FlinkResourceContextTest {
         var effective = getContext(deployment).getJobAutoScalerContext().getConfiguration();
         assertEquals(engine, effective.get(AutoScalerOptions.A4S_ENGINE));
         assertEquals(enabled, effective.get(AutoScalerOptions.A4S_CONDITIONAL_JUSTIN_ENABLED));
+    }
+
+    @Test
+    void autoscalerUsesTheDeployedSingleRescaleFlag() {
+        var deployment = TestUtils.buildApplicationCluster();
+        var flag = AutoScalerOptions.A4S_SINGLE_RESCALE_ENABLED;
+        ReconciliationUtils.updateStatusForSubmittedSpec(
+                deployment,
+                configManager.getDeployConfig(deployment.getMetadata(), deployment.getSpec()));
+
+        deployment.getSpec().getFlinkConfiguration().put(flag.key(), "true");
+        assertEquals(
+                false,
+                getContext(deployment).getJobAutoScalerContext().getConfiguration().get(flag));
+
+        ReconciliationUtils.updateStatusForSubmittedSpec(
+                deployment,
+                configManager.getDeployConfig(deployment.getMetadata(), deployment.getSpec()));
+        deployment.getSpec().getFlinkConfiguration().remove(flag.key());
+        assertEquals(
+                true,
+                getContext(deployment).getJobAutoScalerContext().getConfiguration().get(flag));
+    }
+
+    @Test
+    void confirmingASubmittedSessionJobRefreshesTheSameContext() {
+        var job = TestUtils.buildSessionJob();
+        var flag = AutoScalerOptions.A4S_SINGLE_RESCALE_ENABLED;
+        var ctx = new FlinkSessionJobContext(job, josdkCtx, null, configManager, serviceFactory);
+        ReconciliationUtils.updateStatusForSubmittedSpec(job, ctx.getDeployConfig(job.getSpec()));
+
+        job.getSpec().setFlinkConfiguration(Map.of(flag.key(), "true"));
+        ReconciliationUtils.updateStatusBeforeDeploymentAttempt(
+                job, ctx.getDeployConfig(job.getSpec()));
+        assertFalse(ctx.getObserveConfig().get(flag));
+        assertFalse(ctx.getJobAutoScalerContext().getConfiguration().get(flag));
+
+        var observer =
+                new AbstractFlinkResourceObserver<FlinkSessionJob>(null) {
+                    @Override
+                    protected boolean checkIfAlreadyUpgraded(
+                            FlinkResourceContext<FlinkSessionJob> context) {
+                        assertFalse(context.getObserveConfig().get(flag));
+                        return true;
+                    }
+
+                    @Override
+                    protected void observeInternal(FlinkResourceContext<FlinkSessionJob> context) {}
+
+                    boolean confirm(FlinkResourceContext<FlinkSessionJob> context) {
+                        return isResourceReadyToBeObserved(context);
+                    }
+                };
+
+        assertTrue(observer.confirm(ctx));
+        assertTrue(ctx.getObserveConfig().get(flag));
+        assertTrue(ctx.getJobAutoScalerContext().getConfiguration().get(flag));
+    }
+
+    @Test
+    void confirmingAnApplicationUpgradeRestoresTheScaleStatus() {
+        var deployment = TestUtils.buildApplicationCluster();
+        var ctx = getContext(deployment);
+        var config = ctx.getDeployConfig(deployment.getSpec());
+        ReconciliationUtils.updateStatusForSubmittedSpec(deployment, config);
+        var previous = deployment.getStatus().getTaskManager();
+        assertTrue(previous.getReplicas() > 0);
+
+        ReconciliationUtils.updateStatusBeforeDeploymentAttempt(deployment, config);
+        assertEquals(0, deployment.getStatus().getTaskManager().getReplicas());
+
+        var observer =
+                new AbstractFlinkResourceObserver<FlinkDeployment>(null) {
+                    @Override
+                    protected boolean checkIfAlreadyUpgraded(
+                            FlinkResourceContext<FlinkDeployment> context) {
+                        return true;
+                    }
+
+                    @Override
+                    protected void observeInternal(FlinkResourceContext<FlinkDeployment> context) {}
+
+                    boolean confirm(FlinkResourceContext<FlinkDeployment> context) {
+                        return isResourceReadyToBeObserved(context);
+                    }
+                };
+
+        assertTrue(observer.confirm(ctx));
+        assertEquals(previous.getReplicas(), deployment.getStatus().getTaskManager().getReplicas());
+        assertEquals(
+                previous.getLabelSelector(),
+                deployment.getStatus().getTaskManager().getLabelSelector());
     }
 
     @Test
