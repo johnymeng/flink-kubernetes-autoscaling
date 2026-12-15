@@ -181,9 +181,14 @@ def forecasts(path, start, cutoff):
                 attempts,
             ) = match.groups()
             try:
-                timestamp = datetime.fromisoformat(
-                    line.split()[0].replace("Z", "+00:00")
+                # Kubernetes can emit nanoseconds. Python 3.10 accepts only
+                # three or six fractional digits, and datetime stores microseconds.
+                stamp = re.sub(
+                    r"\.(\d{1,9})(?=Z$|[+-]\d\d:\d\d$)",
+                    lambda m: "." + m[1][:6].ljust(6, "0"),
+                    line.split()[0],
                 )
+                timestamp = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
                 corrected, legacy, frequency, fraction = map(
                     float, (corrected, legacy, frequency, fraction)
                 )

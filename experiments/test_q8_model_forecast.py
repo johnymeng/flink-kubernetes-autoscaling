@@ -10,6 +10,7 @@ from q8_model_forecast import (
     FORECAST_SAMPLES,
     JOIN_RATE,
     PREDICTION,
+    forecasts,
     pair,
     utc,
 )
@@ -103,6 +104,19 @@ class ForecastTest(unittest.TestCase):
         log.write_text("".join(issues))
         pair(self.run, log, horizon)
         return self.read("model-forecast-pairs.csv")
+
+    def test_kubernetes_timestamp_precision(self):
+        log = self.run / "operator.log"
+        log.write_text(
+            "".join(
+                self.issue(102).replace(utc(102), f"1970-01-01T00:01:42.{fraction}Z")
+                for fraction in ("1", "123", "123456", "123456789")
+            )
+        )
+        self.assertEqual(
+            [entry["issue_epoch"] for entry in forecasts(log, 100, 120)],
+            [102.1, 102.123, 102.123456, 102.123456],
+        )
 
     def test_integrates_actual_counter_times_and_rejects_other_vertices(self):
         samples = [
