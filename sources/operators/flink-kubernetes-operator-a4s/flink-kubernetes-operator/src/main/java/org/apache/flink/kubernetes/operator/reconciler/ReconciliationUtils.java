@@ -245,6 +245,7 @@ public class ReconciliationUtils {
                     metadata.setA4sSingleRescaleEnabled(deployedA4sSingleRescaleEnabled);
                 }
                 metadata.setPendingA4sSingleRescaleEnabled(null);
+                metadata.setPendingSavepointRedeploy(false);
             }
             SPEC clonedSpec = ReconciliationUtils.clone(spec);
             if (spec.getJob() != null) {
@@ -712,9 +713,25 @@ public class ReconciliationUtils {
             metadata.setA4sSingleRescaleEnabled(metadata.getPendingA4sSingleRescaleEnabled());
             metadata.setPendingA4sSingleRescaleEnabled(null);
         }
+        boolean savepointRedeployment = metadata.isPendingSavepointRedeploy();
+        metadata.setPendingSavepointRedeploy(false);
         reconciliationStatus.setState(ReconciliationState.DEPLOYED);
         reconciliationStatus.setLastReconciledSpec(
                 SpecUtils.writeSpecWithMeta(lastSpecWithMeta.getSpec(), metadata));
+        if (savepointRedeployment) {
+            reconciliationStatus.markReconciledSpecAsStable();
+        }
+    }
+
+    public static boolean hasPendingSavepointRedeploy(AbstractFlinkResource<?, ?> resource) {
+        var status = resource.getStatus().getReconciliationStatus();
+        if (status.getState() != ReconciliationState.UPGRADING) {
+            return false;
+        }
+        var pending = status.deserializeLastReconciledSpecWithMeta();
+        return pending != null
+                && pending.getMeta() != null
+                && pending.getMeta().isPendingSavepointRedeploy();
     }
 
     public static void restoreApplicationTaskManagerInfo(FlinkResourceContext<?> ctx) {

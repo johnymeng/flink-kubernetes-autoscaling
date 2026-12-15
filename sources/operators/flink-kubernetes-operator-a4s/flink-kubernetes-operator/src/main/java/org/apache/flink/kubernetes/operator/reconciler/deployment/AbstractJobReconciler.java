@@ -121,9 +121,14 @@ public abstract class AbstractJobReconciler<
         JobState currentJobState = lastReconciledSpec.getJob().getState();
         JobState desiredJobState = currentDeploySpec.getJob().getState();
 
-        if (diffType == DiffType.SAVEPOINT_REDEPLOY) {
+        if (diffType == DiffType.SAVEPOINT_REDEPLOY
+                || ReconciliationUtils.hasPendingSavepointRedeploy(resource)) {
             redeployWithSavepoint(
-                    ctx, deployConfig, resource, status, currentDeploySpec, desiredJobState);
+                    ctx,
+                    deployConfig,
+                    currentDeploySpec,
+                    currentJobState,
+                    diffType == DiffType.SAVEPOINT_REDEPLOY);
             return true;
         }
 
@@ -564,23 +569,36 @@ public abstract class AbstractJobReconciler<
     private void redeployWithSavepoint(
             FlinkResourceContext<CR> ctx,
             Configuration deployConfig,
-            CR resource,
-            STATUS status,
             SPEC currentDeploySpec,
-            JobState desiredJobState)
+            JobState currentJobState,
+            boolean newRedeployRequest)
             throws Exception {
+        var resource = ctx.getResource();
+        var status = resource.getStatus();
+        if (ReconciliationUtils.isJobCancelling(status)) {
+            return;
+        }
+        if (currentJobState == JobState.RUNNING
+                && !(resource instanceof FlinkSessionJob
+                        && ReconciliationUtils.isJobInTerminalState(status))
+                && cancelJob(ctx, SuspendMode.STATELESS)) {
+            return;
+        }
+
         LOG.info("Redeploying from savepoint");
-        cancelJob(ctx, SuspendMode.STATELESS);
         currentDeploySpec.getJob().setUpgradeMode(UpgradeMode.SAVEPOINT);
+        if (newRedeployRequest) {
+            status.getJobStatus()
+                    .setUpgradeSavepointPath(currentDeploySpec.getJob().getInitialSavepointPath());
+        }
+        var savepointPath = Optional.ofNullable(status.getJobStatus().getUpgradeSavepointPath());
 
-        Optional<String> savepointPath =
-                Optional.ofNullable(currentDeploySpec.getJob().getInitialSavepointPath());
-        status.getJobStatus().setUpgradeSavepointPath(savepointPath.orElse(null));
-
-        if (desiredJobState == JobState.RUNNING) {
+        if (currentDeploySpec.getJob().getState() == JobState.RUNNING) {
             var submissionConfig = ctx.getDeployConfig(currentDeploySpec);
             ReconciliationUtils.updateStatusBeforeDeploymentAttempt(
                     resource, submissionConfig, clock);
+            ReconciliationUtils.updateLastReconciledSpec(
+                    resource, (spec, meta) -> meta.setPendingSavepointRedeploy(true));
             statusRecorder.patchAndCacheStatus(resource, ctx.getKubernetesClient());
             deploy(ctx, currentDeploySpec, submissionConfig, savepointPath, false);
             ReconciliationUtils.updateStatusForSubmittedSpec(resource, submissionConfig, clock);

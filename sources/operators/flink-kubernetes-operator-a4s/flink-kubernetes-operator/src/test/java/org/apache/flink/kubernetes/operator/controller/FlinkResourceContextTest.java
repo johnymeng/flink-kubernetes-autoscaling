@@ -171,6 +171,8 @@ public class FlinkResourceContextTest {
 
         ReconciliationUtils.updateStatusBeforeDeploymentAttempt(deployment, config);
         assertEquals(0, deployment.getStatus().getTaskManager().getReplicas());
+        ReconciliationUtils.updateLastReconciledSpec(
+                deployment, (spec, meta) -> meta.setPendingSavepointRedeploy(true));
 
         var observer =
                 new AbstractFlinkResourceObserver<FlinkDeployment>(null) {
@@ -193,6 +195,8 @@ public class FlinkResourceContextTest {
         assertEquals(
                 previous.getLabelSelector(),
                 deployment.getStatus().getTaskManager().getLabelSelector());
+        assertFalse(ReconciliationUtils.hasPendingSavepointRedeploy(deployment));
+        assertTrue(deployment.getStatus().getReconciliationStatus().isLastReconciledSpecStable());
     }
 
     @Test

@@ -36,6 +36,7 @@ public class SpecUtils {
     private static final String LEGACY_METADATA_FIELD = "metadata";
     private static final String A4S_SINGLE_RESCALE = "a4sSingleRescaleEnabled";
     private static final String PENDING_A4S_SINGLE_RESCALE = "pendingA4sSingleRescaleEnabled";
+    private static final String PENDING_SAVEPOINT_REDEPLOY = "pendingSavepointRedeploy";
 
     /**
      * Deserializes the spec and custom metadata object from JSON.
@@ -66,6 +67,9 @@ public class SpecUtils {
                     metadata.setA4sSingleRescaleEnabled(readBoolean(extension, A4S_SINGLE_RESCALE));
                     metadata.setPendingA4sSingleRescaleEnabled(
                             readBoolean(extension, PENDING_A4S_SINGLE_RESCALE));
+                    metadata.setPendingSavepointRedeploy(
+                            Boolean.TRUE.equals(
+                                    readBoolean(extension, PENDING_SAVEPOINT_REDEPLOY)));
                 }
                 return new SpecWithMeta<>(
                         objectMapper.treeToValue(wrapper.get("spec"), specClass), metadata);
@@ -103,7 +107,7 @@ public class SpecUtils {
         ObjectNode serializedMetadata = objectMapper.valueToTree(checkNotNull(metadata));
         var applied = metadata.getA4sSingleRescaleEnabled();
         var pending = metadata.getPendingA4sSingleRescaleEnabled();
-        if (applied != null || pending != null) {
+        if (applied != null || pending != null || metadata.isPendingSavepointRedeploy()) {
             // Older operators discard this legacy object before strictly decoding internal
             // metadata.
             var extension = serializedMetadata.putObject(LEGACY_METADATA_FIELD);
@@ -112,6 +116,9 @@ public class SpecUtils {
             }
             if (pending != null) {
                 extension.put(PENDING_A4S_SINGLE_RESCALE, pending.booleanValue());
+            }
+            if (metadata.isPendingSavepointRedeploy()) {
+                extension.put(PENDING_SAVEPOINT_REDEPLOY, true);
             }
         }
         wrapper.set(INTERNAL_METADATA_JSON_KEY, serializedMetadata);

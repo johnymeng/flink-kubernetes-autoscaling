@@ -161,13 +161,16 @@ public abstract class AbstractFlinkResourceReconciler<
             triggerSpecChangeEvent(cr, specDiff, ctx.getKubernetesClient());
 
             // Try scaling if this is not an upgrade/redeploy change
+            boolean pendingSavepointRedeploy = ReconciliationUtils.hasPendingSavepointRedeploy(cr);
             boolean scaled =
                     diffType != DiffType.SAVEPOINT_REDEPLOY
                             && diffType != DiffType.UPGRADE
+                            && !pendingSavepointRedeploy
                             && scale(ctx, deployConfig);
 
             if (!scaled
                     && diffType == DiffType.SCALE
+                    && !pendingSavepointRedeploy
                     && usesStandaloneA4s(deployConfig)
                     && currentDeploySpec.getJob() != null
                     && currentDeploySpec.getJob().getUpgradeMode() == UpgradeMode.STATELESS) {

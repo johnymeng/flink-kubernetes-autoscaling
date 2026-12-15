@@ -29,6 +29,7 @@ import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Test for {@link SpecUtils}. */
 public class SpecUtilsTest {
@@ -85,11 +86,13 @@ public class SpecUtilsTest {
         var metadata = new ReconciliationMetadata("flink.apache.org/v1beta1", true);
         metadata.setA4sSingleRescaleEnabled(false);
         metadata.setPendingA4sSingleRescaleEnabled(true);
+        metadata.setPendingSavepointRedeploy(true);
         var serialized = SpecUtils.writeSpecWithMeta(spec, metadata);
 
         var decoded = SpecUtils.deserializeSpecWithMeta(serialized, FlinkDeploymentSpec.class);
         assertEquals(Boolean.FALSE, decoded.getMeta().getA4sSingleRescaleEnabled());
         assertEquals(Boolean.TRUE, decoded.getMeta().getPendingA4sSingleRescaleEnabled());
+        assertTrue(decoded.getMeta().isPendingSavepointRedeploy());
 
         var mapper = new ObjectMapper();
         var legacy =

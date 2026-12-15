@@ -47,10 +47,12 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -174,5 +176,78 @@ class SessionJobSubmissionTest {
         verify(service).getJobStatus(oldConfig, newJobId);
         assertEquals(ReconciliationState.DEPLOYED, reconciliation.getState());
         assertEquals(Optional.of(true), ReconciliationUtils.getDeployedA4sSingleRescale(job));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void interruptedExplicitSavepointRedeployRetriesWithTheRecordedPath() throws Exception {
+        var job = TestUtils.buildSessionJob();
+        var reconciliation = job.getStatus().getReconciliationStatus();
+        var jobStatus = job.getStatus().getJobStatus();
+        var oldJobId = new JobID().toHexString();
+        var oldConfig = new Configuration();
+        var newConfig = new Configuration().set(AutoScalerOptions.A4S_SINGLE_RESCALE_ENABLED, true);
+        var jobSpec = job.getSpec().getJob();
+        jobSpec.setUpgradeMode(UpgradeMode.STATELESS);
+        jobStatus.setJobId(oldJobId);
+        jobStatus.setState(JobStatus.RUNNING);
+        ReconciliationUtils.updateStatusForSubmittedSpec(job, oldConfig);
+
+        var savepoint = "file:///savepoints/explicit";
+        jobSpec.setSavepointRedeployNonce(1L);
+        jobSpec.setInitialSavepointPath(savepoint);
+        var context = (FlinkResourceContext<FlinkSessionJob>) mock(FlinkResourceContext.class);
+        var recorder =
+                (StatusRecorder<FlinkSessionJob, FlinkSessionJobStatus>) mock(StatusRecorder.class);
+        var service = mock(FlinkService.class);
+        when(context.getResource()).thenReturn(job);
+        when(context.getObserveConfig()).thenReturn(oldConfig);
+        when(context.getFlinkService()).thenReturn(service);
+        when(context.getDeployConfig(any()))
+                .thenAnswer(
+                        invocation -> {
+                            assertEquals(UpgradeMode.SAVEPOINT, jobSpec.getUpgradeMode());
+                            return newConfig;
+                        });
+        when(service.cancelSessionJob(any(), any(), any()))
+                .thenAnswer(
+                        invocation -> {
+                            jobStatus.setState(JobStatus.CANCELLING);
+                            return FlinkService.CancelResult.pending();
+                        });
+
+        var reconciler =
+                new SessionJobReconciler(
+                        mock(EventRecorder.class), recorder, new NoopJobAutoscaler<>()) {
+                    boolean reconcileChange(DiffType diffType) throws Exception {
+                        return reconcileSpecChange(
+                                diffType,
+                                context,
+                                oldConfig,
+                                reconciliation.deserializeLastReconciledSpec());
+                    }
+                };
+        assertTrue(reconciler.reconcileChange(DiffType.SAVEPOINT_REDEPLOY));
+        verify(recorder, never()).patchAndCacheStatus(job, null);
+        assertEquals(oldJobId, jobStatus.getJobId());
+
+        jobStatus.setState(JobStatus.CANCELED);
+        doThrow(new IllegalStateException("Operator stopped after recording the restore intent"))
+                .doNothing()
+                .when(recorder)
+                .patchAndCacheStatus(job, null);
+        assertThrows(
+                IllegalStateException.class,
+                () -> reconciler.reconcileChange(DiffType.SAVEPOINT_REDEPLOY));
+        assertTrue(ReconciliationUtils.hasPendingSavepointRedeploy(job));
+
+        // Reload the desired mode as the operator would after a restart.
+        jobSpec.setUpgradeMode(UpgradeMode.STATELESS);
+        jobSpec.setInitialSavepointPath("file:///savepoints/another-path-with-the-same-nonce");
+        assertTrue(reconciler.reconcileChange(DiffType.IGNORE));
+        verify(service)
+                .submitJobToSessionCluster(any(), any(), any(), eq(newConfig), eq(savepoint));
+        assertFalse(ReconciliationUtils.hasPendingSavepointRedeploy(job));
+        assertTrue(reconciliation.isLastReconciledSpecStable());
     }
 }
