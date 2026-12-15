@@ -96,12 +96,7 @@ public final class Flink118A4sAdapter {
             int start = frozen || summary == null ? current : summary.getNewParallelism();
             MissRateCurve curve = evaluated.getMissRateCurves().get(id);
             boolean useCache =
-                    !frozen
-                            && curve != null
-                            && curve.isUsable()
-                            && conf.getBoolean("state.backend.rocksdb.memory.managed", true)
-                            && conf.getString("state.backend.rocksdb.memory.fixed-per-slot", null)
-                                    == null;
+                    !frozen && curve != null && curve.isUsable() && usesManagedRocksDbMemory(conf);
             var points =
                     useCache
                             ? curve.getPoints().stream()
@@ -234,6 +229,12 @@ public final class Flink118A4sAdapter {
                 policy,
                 new PolicyState(1, null),
                 now.toEpochMilli());
+    }
+
+    /** Whether a slot's managed-memory reservation controls its RocksDB cache capacity. */
+    public static boolean usesManagedRocksDbMemory(Configuration conf) {
+        return conf.getBoolean("state.backend.rocksdb.memory.managed", true)
+                && conf.getString("state.backend.rocksdb.memory.fixed-per-slot", null) == null;
     }
 
     private static Double exclusiveCpuBudget(

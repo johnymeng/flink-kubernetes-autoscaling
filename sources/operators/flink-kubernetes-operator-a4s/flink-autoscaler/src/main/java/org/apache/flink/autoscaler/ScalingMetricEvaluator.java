@@ -21,6 +21,7 @@ import org.apache.flink.a4s.core.CacheAccessSample;
 import org.apache.flink.a4s.core.MissRateCurve;
 import org.apache.flink.annotation.VisibleForTesting;
 import org.apache.flink.autoscaler.a4s.BlockAccessCost;
+import org.apache.flink.autoscaler.a4s.Flink118A4sAdapter;
 import org.apache.flink.autoscaler.a4s.MemoryParallelismCurve;
 import org.apache.flink.autoscaler.config.AutoScalerOptions;
 import org.apache.flink.autoscaler.metrics.CollectedMetricHistory;
@@ -207,7 +208,8 @@ public class ScalingMetricEvaluator {
             }
         }
 
-        if (accesses > 0) {
+        // The measured cache can still inform the capacity estimate above in fixed-memory mode.
+        if (accesses > 0 && Flink118A4sAdapter.usesManagedRocksDbMemory(conf)) {
             var placement =
                     MemoryParallelismCurve.forBlockAccessCost(
                             output.get(TARGET_DATA_RATE).getAverage(),

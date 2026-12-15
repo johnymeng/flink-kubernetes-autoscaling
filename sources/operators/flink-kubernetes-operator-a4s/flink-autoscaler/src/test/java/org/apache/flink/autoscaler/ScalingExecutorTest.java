@@ -194,6 +194,66 @@ public class ScalingExecutorTest {
                 false);
     }
 
+    @ParameterizedTest
+    @CsvSource({"true,false", "true,true", "false,false", "false,true"})
+    void legacyA4sPreservesAppliedProfilesForUncontrolledCache(
+            boolean fixedSlot, boolean horizontal) throws Exception {
+        conf.set(AutoScalerOptions.JUSTIN_ENABLED, true);
+        conf.set(AutoScalerOptions.A4S_ENABLED, true);
+        conf.set(AutoScalerOptions.A4S_MANAGED_MEMORY_OVERRIDE_ENABLED, true);
+        conf.set(AutoScalerOptions.A4S_MANAGED_MEMORY_OVERRIDE_MB, 42);
+        if (fixedSlot) {
+            conf.setString("state.backend.rocksdb.memory.fixed-per-slot", "128 mb");
+        } else {
+            conf.setBoolean("state.backend.rocksdb.memory.managed", false);
+        }
+        var id = new JobVertexID();
+        var topology = new JobTopology(new VertexInfo(id, Map.of(), 1, MAX_PARALLELISM));
+        var evaluated =
+                new EvaluatedMetrics(
+                        Map.of(id, evaluated(1, horizontal ? 110 : 70, 100)), dummyGlobalMetrics);
+        // A previously evaluated placement may still reach the executor after a config change.
+        evaluated.setMemoryParallelismCurves(
+                Map.of(
+                        id,
+                        new MemoryParallelismCurve(
+                                100,
+                                List.of(
+                                        new MemoryParallelismCurve.Point(1, 18),
+                                        new MemoryParallelismCurve.Point(2, 10)))));
+        var applied =
+                ResourceProfile.newBuilder()
+                        .setCpuCores(.25)
+                        .setTaskHeapMemoryMB(64)
+                        .setManagedMemoryMB(192)
+                        .setNetworkMemoryMB(15)
+                        .build();
+        var requirements =
+                new JustinVertexResourceRequirements(
+                        new JustinVertexResourceRequirements.Parallelism(1, 1),
+                        ResourceProfile.newBuilder(applied).setManagedMemoryMB(343).build(),
+                        applied);
+        var scaled =
+                scalingExecutor.scaleResource(
+                        context,
+                        evaluated,
+                        new HashMap<>(),
+                        scalingTracking,
+                        Instant.now(),
+                        topology,
+                        new DelayedScaleDown(),
+                        Map.of(id, requirements));
+        assertEquals(horizontal, scaled);
+        if (horizontal) {
+            assertThat(getScaledParallelism(stateStore, context)).isEqualTo(Map.of(id, 2));
+            assertThat(stateStore.getResourceProfileOverrides(context))
+                    .isEqualTo(Map.of(id.toString(), applied.toString()));
+        } else {
+            assertThat(stateStore.getParallelismOverrides(context)).isEmpty();
+            assertThat(stateStore.getResourceProfileOverrides(context)).isEmpty();
+        }
+    }
+
     @Test
     void justinAppliesAnExplicitVerticalDecision() throws Exception {
         checkAppliedProfilesOnRescale(true, true, false, 0.01, false, true);
