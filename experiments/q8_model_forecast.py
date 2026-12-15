@@ -14,6 +14,10 @@ from pathlib import Path
 PREDICTION = "a4s_predicted_capacity_records_s"
 PREDICTION_ISSUE = "a4s_forecast_issue_epoch"
 JOIN_RATE = "join_counter_records_s"
+JOIN_COVERAGE = "join_counter_coverage"
+UNVERIFIED = "unverified-counter-freshness"
+STALE = "stale-counter"
+PARTIAL = "partial-or-changed-attempt"
 ATTEMPT_SAMPLES = "observer/attempt-samples.jsonl"
 FORECAST_SAMPLES = "samples-with-prediction.csv"
 FORECAST = re.compile(
@@ -70,6 +74,8 @@ class Observation:
     managed_bytes: int | None = None
     cache_bytes: int | None = None
     native_attempts: tuple = ()
+    counter_epoch: float | None = None
+    unverified_counter_time: bool = True
 
     @property
     def execution(self):
@@ -119,6 +125,7 @@ def observation(sample):
         return Observation(epoch, grid_epoch, job, vertex)
 
     counters = {}
+    batch_times = set()
     for task in tasks:
         subtask, attempt = task.get("subtask"), task.get("attempt")
         started, worker = task.get("start-time"), task.get("taskmanager-id")
@@ -133,6 +140,12 @@ def observation(sample):
             return Observation(epoch, grid_epoch, job, vertex)
         measures = task.get("metrics", {})
         count = measures.get("read-records")
+        stamp = measures.get("read-records-sample-time")
+        batch_times.add(
+            stamp
+            if nonnegative_int(stamp) and stamp > 0 and started <= stamp <= epoch * 1000
+            else None
+        )
         counters[subtask, attempt, started, worker] = (
             count
             if measures.get("read-records-complete") is True and nonnegative_int(count)
@@ -150,6 +163,9 @@ def observation(sample):
     roster = sorted(tuple(token.rsplit("_", 3)[-3:]) for token in attempts)
     expected = sorted((vertex, str(task[0]), str(task[1])) for task in identities)
     cache = native.get("uniformCacheBytesPerTask")
+    counter_epoch = None
+    if len(batch_times) == 1 and None not in batch_times:
+        counter_epoch = next(iter(batch_times)) / 1000
     return Observation(
         epoch,
         grid_epoch,
@@ -160,6 +176,8 @@ def observation(sample):
         managed if nonnegative_int(managed) and managed > 0 else None,
         cache if nonnegative_int(cache) and cache > 0 and roster == expected else None,
         attempts,
+        counter_epoch,
+        None in batch_times,
     )
 
 
@@ -222,40 +240,71 @@ def forecasts(path, start, cutoff):
 
 
 def interval_rate(before, after, max_interval):
-    seconds = after.epoch - before.epoch
     if (
         not before.tasks
         or before.execution != after.execution
-        or not 0 < seconds <= max_interval
+        or not 0 < after.epoch - before.epoch <= max_interval
         or None in before.counters
         or None in after.counters
     ):
-        return None
+        return None, "unavailable"
+    if before.unverified_counter_time or after.unverified_counter_time:
+        return None, UNVERIFIED
+    # The fetcher assigns every worker in a poll the same batch timestamp. A
+    # mixed roster has no single time at which its counter total was measured.
+    for sample in (before, after):
+        if (
+            sample.counter_epoch is None
+            or sample.epoch - sample.counter_epoch > max_interval
+        ):
+            return None, STALE
+    seconds = after.counter_epoch - before.counter_epoch
+    if not 0 < seconds <= max_interval:
+        return None, STALE
     deltas = [last - first for first, last in zip(before.counters, after.counters)]
-    return sum(deltas) / seconds if min(deltas) >= 0 else None
+    if min(deltas) < 0:
+        return None, "unavailable"
+    return sum(deltas) / seconds, "measured"
 
 
-def coverage_window(observations, rates, first, start, end):
+def coverage_window(observations, rates, first, start, end, max_interval):
     initial = observations[first]
     counted = covered = 0.0
+    remaining_start = start
+    incomplete = PARTIAL
     for index in range(first, len(rates)):
         before, after = observations[index : index + 2]
-        if before.epoch >= end:
+        if before.epoch - max_interval >= end:
             break
-        rate = rates[index]
         if (
-            rate is None
-            or before.execution != initial.execution
+            before.execution != initial.execution
+            or after.execution != initial.execution
             or before.allocation != initial.allocation
             or after.allocation != initial.allocation
         ):
+            # Samples delivered after a transition cannot cover its earlier allocation.
+            remaining_start = max(remaining_start, after.epoch)
+            continue
+        rate, status = rates[index]
+        if rate is None:
+            if (
+                before.epoch < end
+                and after.epoch > start
+                and status in (UNVERIFIED, STALE)
+            ):
+                incomplete = status
             continue
         # For a boundary between raw samples, apportion the compatible same-attempt
         # delta by elapsed time inside the requested window.
-        overlap = min(after.epoch, end) - max(before.epoch, start)
-        covered += overlap
-        counted += rate * overlap
-    return counted, covered
+        right = min(after.counter_epoch, end)
+        overlap = right - max(before.counter_epoch, remaining_start)
+        if overlap > 0:
+            covered += overlap
+            counted += rate * overlap
+            remaining_start = right
+        if remaining_start >= end:
+            break
+    return counted, covered, incomplete
 
 
 def pair(run, operator_log, horizon):
@@ -270,7 +319,13 @@ def pair(run, operator_log, horizon):
         samples = list(reader)
         fields = list(
             dict.fromkeys(
-                [*(reader.fieldnames or []), JOIN_RATE, PREDICTION, PREDICTION_ISSUE]
+                [
+                    *(reader.fieldnames or []),
+                    JOIN_RATE,
+                    JOIN_COVERAGE,
+                    PREDICTION,
+                    PREDICTION_ISSUE,
+                ]
             )
         )
     if not samples:
@@ -306,12 +361,13 @@ def pair(run, operator_log, horizon):
             and initial.matches(issue)
         )
         counted = covered = 0.0
+        incomplete = PARTIAL
         if matched_issue:
             bucket = min(grid, key=lambda tick: abs(tick - timestamp))
             predictions[bucket] = timestamp, issue["predicted_capacity_records_s"]
             if end <= cutoff:
-                counted, covered = coverage_window(
-                    observations, rates, first, timestamp, end
+                counted, covered, incomplete = coverage_window(
+                    observations, rates, first, timestamp, end, max_interval
                 )
         matched = (
             matched_issue
@@ -325,7 +381,7 @@ def pair(run, operator_log, horizon):
             if end > cutoff
             else "matched"
             if matched
-            else "partial-or-changed-attempt"
+            else incomplete
         )
         paired.append(
             dict(
@@ -346,7 +402,7 @@ def pair(run, operator_log, horizon):
         )
 
     for tick, row in zip(grid, samples):
-        row[JOIN_RATE] = join_rates.get(tick)
+        row[JOIN_RATE], row[JOIN_COVERAGE] = join_rates.get(tick, (None, "unavailable"))
         row[PREDICTION_ISSUE], row[PREDICTION] = predictions.get(tick, (None, None))
     write_rows(run / FORECAST_SAMPLES, samples, fields)
     write_rows(run / "model-forecast-pairs.csv", paired, PAIR_FIELDS)
