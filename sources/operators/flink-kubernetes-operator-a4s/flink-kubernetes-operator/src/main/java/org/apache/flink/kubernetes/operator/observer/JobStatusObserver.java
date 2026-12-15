@@ -108,6 +108,11 @@ public class JobStatusObserver<R extends AbstractFlinkResource<?, ?>> {
     protected void onTargetJobNotFound(FlinkResourceContext<R> ctx) {
         var resource = ctx.getResource();
         var jobStatus = resource.getStatus().getJobStatus();
+        if (ReconciliationUtils.hasPendingSavepointCancellation(resource)) {
+            // The ID-specific lookup confirmed that the original job is gone.
+            jobStatus.setState(JobStatus.CANCELED);
+            return;
+        }
 
         eventRecorder.triggerEvent(
                 resource,

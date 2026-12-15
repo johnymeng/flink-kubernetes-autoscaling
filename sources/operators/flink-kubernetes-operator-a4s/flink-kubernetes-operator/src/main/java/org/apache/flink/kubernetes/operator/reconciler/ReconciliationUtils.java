@@ -747,6 +747,15 @@ public class ReconciliationUtils {
                 && pending.getMeta().isPendingSavepointRedeploy();
     }
 
+    public static boolean hasPendingSavepointCancellation(AbstractFlinkResource<?, ?> resource) {
+        return hasPendingSavepointRedeploy(resource)
+                && resource.getStatus()
+                        .getReconciliationStatus()
+                        .deserializeLastReconciledSpecWithMeta()
+                        .getMeta()
+                        .isPendingSavepointCancellation();
+    }
+
     public static void restoreApplicationTaskManagerInfo(FlinkResourceContext<?> ctx) {
         if (ctx.getResource() instanceof FlinkDeployment) {
             var deployment = (FlinkDeployment) ctx.getResource();

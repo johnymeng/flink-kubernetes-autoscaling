@@ -18,6 +18,7 @@
 package org.apache.flink.kubernetes.operator.reconciler.sessionjob;
 
 import org.apache.flink.api.common.JobID;
+import org.apache.flink.api.common.JobStatus;
 import org.apache.flink.autoscaler.JobAutoScaler;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.kubernetes.operator.api.FlinkDeployment;
@@ -89,7 +90,7 @@ public class SessionJobReconciler
         } else {
             jobId = JobID.generate();
             jobStatus.setJobId(jobId.toHexString());
-            jobStatus.setState(org.apache.flink.api.common.JobStatus.RECONCILING);
+            jobStatus.setState(JobStatus.RECONCILING);
             statusRecorder.patchAndCacheStatus(ctx.getResource(), ctx.getKubernetesClient());
         }
 
@@ -121,14 +122,19 @@ public class SessionJobReconciler
     public DeleteControl cleanupInternal(FlinkResourceContext<FlinkSessionJob> ctx) {
         var status = ctx.getResource().getStatus();
         long delay = ctx.getOperatorConfig().getProgressCheckInterval().toMillis();
+        boolean pendingRedeployWithJob =
+                status.getJobStatus().getJobId() != null
+                        && ReconciliationUtils.hasPendingSavepointRedeploy(ctx.getResource());
         if (status.getReconciliationStatus().isBeforeFirstDeployment()
                 || ReconciliationUtils.isJobInTerminalState(status)
-                || status.getReconciliationStatus()
-                                .deserializeLastReconciledSpec()
-                                .getJob()
-                                .getState()
-                        == JobState.SUSPENDED
-                || JobStatusObserver.JOB_NOT_FOUND_ERR.equals(status.getError())) {
+                || (!pendingRedeployWithJob
+                        && (status.getReconciliationStatus()
+                                                .deserializeLastReconciledSpec()
+                                                .getJob()
+                                                .getState()
+                                        == JobState.SUSPENDED
+                                || JobStatusObserver.JOB_NOT_FOUND_ERR.equals(
+                                        status.getError())))) {
             // Job is not running, nothing to do...
             return DeleteControl.defaultDelete();
         }
@@ -151,6 +157,20 @@ public class SessionJobReconciler
                                             KubernetesOperatorConfigOptions.SAVEPOINT_ON_DELETION)
                                     ? SuspendMode.SAVEPOINT
                                     : SuspendMode.STATELESS;
+                    if (pendingRedeployWithJob && suspendMode == SuspendMode.SAVEPOINT) {
+                        var currentState =
+                                ctx.getFlinkService()
+                                        .getJobStatusById(observeConfig, JobID.fromHexString(jobID))
+                                        .map(job -> job.getJobState());
+                        if (currentState.isEmpty()
+                                || currentState.get().isGloballyTerminalState()) {
+                            return DeleteControl.defaultDelete();
+                        }
+                        if (currentState.get() != JobStatus.RUNNING) {
+                            return DeleteControl.noFinalizerRemoval().rescheduleAfter(delay);
+                        }
+                        status.getJobStatus().setState(JobStatus.RUNNING);
+                    }
                     if (cancelJob(ctx, suspendMode)) {
                         LOG.info("Waiting for pending cancellation");
                         return DeleteControl.noFinalizerRemoval().rescheduleAfter(delay);

@@ -604,16 +604,13 @@ public abstract class AbstractJobReconciler<
 
         var submittedSpec = intent.getSpec();
         submittedSpec.getJob().setState(JobState.RUNNING);
+        var savepointPath = submittedSpec.getJob().getInitialSavepointPath();
+        status.getJobStatus().setUpgradeSavepointPath(savepointPath);
         var submissionConfig = ctx.getDeployConfig(submittedSpec);
         submissionConfig.set(
                 AutoScalerOptions.A4S_SINGLE_RESCALE_ENABLED,
                 intent.getMeta().getPendingA4sSingleRescaleEnabled());
-        deploy(
-                ctx,
-                submittedSpec,
-                submissionConfig,
-                Optional.ofNullable(status.getJobStatus().getUpgradeSavepointPath()),
-                false);
+        deploy(ctx, submittedSpec, submissionConfig, Optional.ofNullable(savepointPath), false);
         ReconciliationUtils.updateStatusForAlreadyUpgraded(resource);
         ctx.invalidateObserveConfig();
     }
