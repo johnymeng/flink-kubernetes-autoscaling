@@ -87,12 +87,14 @@ public class SpecUtilsTest {
         metadata.setA4sSingleRescaleEnabled(false);
         metadata.setPendingA4sSingleRescaleEnabled(true);
         metadata.setPendingSavepointRedeploy(true);
+        metadata.setPendingSavepointCancellation(true);
         var serialized = SpecUtils.writeSpecWithMeta(spec, metadata);
 
         var decoded = SpecUtils.deserializeSpecWithMeta(serialized, FlinkDeploymentSpec.class);
         assertEquals(Boolean.FALSE, decoded.getMeta().getA4sSingleRescaleEnabled());
         assertEquals(Boolean.TRUE, decoded.getMeta().getPendingA4sSingleRescaleEnabled());
         assertTrue(decoded.getMeta().isPendingSavepointRedeploy());
+        assertTrue(decoded.getMeta().isPendingSavepointCancellation());
 
         var mapper = new ObjectMapper();
         var legacy =

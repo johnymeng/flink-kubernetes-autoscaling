@@ -44,6 +44,9 @@ public class ReconciliationMetadata {
     /** A savepoint nonce has been recorded but its explicit restore is not yet confirmed. */
     @JsonIgnore private boolean pendingSavepointRedeploy;
 
+    /** The recorded session redeploy is still stopping the previous job. */
+    @JsonIgnore private boolean pendingSavepointCancellation;
+
     public ReconciliationMetadata(String apiVersion, boolean firstDeployment) {
         this.apiVersion = apiVersion;
         this.firstDeployment = firstDeployment;
@@ -65,6 +68,8 @@ public class ReconciliationMetadata {
             metadata.setPendingA4sSingleRescaleEnabled(
                     previous.getMeta().getPendingA4sSingleRescaleEnabled());
             metadata.setPendingSavepointRedeploy(previous.getMeta().isPendingSavepointRedeploy());
+            metadata.setPendingSavepointCancellation(
+                    previous.getMeta().isPendingSavepointCancellation());
         }
         return metadata;
     }

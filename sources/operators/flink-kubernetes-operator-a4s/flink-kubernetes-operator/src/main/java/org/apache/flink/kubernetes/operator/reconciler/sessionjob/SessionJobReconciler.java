@@ -80,12 +80,18 @@ public class SessionJobReconciler
                 MSG_SUBMIT,
                 ctx.getKubernetesClient());
 
-        // Generate job id and record in status for durability
-        var jobId = JobID.generate();
         var jobStatus = ctx.getResource().getStatus().getJobStatus();
-        jobStatus.setJobId(jobId.toHexString());
-        jobStatus.setState(org.apache.flink.api.common.JobStatus.RECONCILING);
-        statusRecorder.patchAndCacheStatus(ctx.getResource(), ctx.getKubernetesClient());
+        JobID jobId;
+        if (ReconciliationUtils.hasPendingSavepointRedeploy(ctx.getResource())
+                && jobStatus.getJobId() != null) {
+            // A timed-out REST request may register this ID after a status lookup returns 404.
+            jobId = JobID.fromHexString(jobStatus.getJobId());
+        } else {
+            jobId = JobID.generate();
+            jobStatus.setJobId(jobId.toHexString());
+            jobStatus.setState(org.apache.flink.api.common.JobStatus.RECONCILING);
+            statusRecorder.patchAndCacheStatus(ctx.getResource(), ctx.getKubernetesClient());
+        }
 
         ctx.getFlinkService()
                 .submitJobToSessionCluster(

@@ -20,6 +20,7 @@ package org.apache.flink.kubernetes.operator.reconciler.deployment;
 import org.apache.flink.annotation.VisibleForTesting;
 import org.apache.flink.api.common.JobID;
 import org.apache.flink.autoscaler.JobAutoScaler;
+import org.apache.flink.autoscaler.config.AutoScalerOptions;
 import org.apache.flink.configuration.CheckpointingOptions;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.kubernetes.operator.api.AbstractFlinkResource;
@@ -121,8 +122,16 @@ public abstract class AbstractJobReconciler<
         JobState currentJobState = lastReconciledSpec.getJob().getState();
         JobState desiredJobState = currentDeploySpec.getJob().getState();
 
-        if (diffType == DiffType.SAVEPOINT_REDEPLOY
-                || ReconciliationUtils.hasPendingSavepointRedeploy(resource)) {
+        boolean pendingSavepointRedeploy =
+                ReconciliationUtils.hasPendingSavepointRedeploy(resource);
+        if (resource instanceof FlinkSessionJob
+                && (pendingSavepointRedeploy
+                        || (diffType == DiffType.SAVEPOINT_REDEPLOY
+                                && desiredJobState == JobState.RUNNING))) {
+            reconcileSessionSavepointRedeploy(ctx, currentDeploySpec, pendingSavepointRedeploy);
+            return true;
+        }
+        if (diffType == DiffType.SAVEPOINT_REDEPLOY || pendingSavepointRedeploy) {
             redeployWithSavepoint(
                     ctx,
                     deployConfig,
@@ -564,6 +573,49 @@ public abstract class AbstractJobReconciler<
         // Keep the active policy with a session job ID persisted during submission.
         ReconciliationUtils.recordRecoveredA4sPolicy(ctx.getResource(), recoveryConfig);
         restoreJob(ctx, specToRecover, recoveryConfig, requireHaMetadata);
+    }
+
+    private void reconcileSessionSavepointRedeploy(
+            FlinkResourceContext<CR> ctx, SPEC desiredSpec, boolean pending) throws Exception {
+        var resource = ctx.getResource();
+        var status = resource.getStatus();
+        if (!pending) {
+            desiredSpec.getJob().setUpgradeMode(UpgradeMode.SAVEPOINT);
+            status.getJobStatus()
+                    .setUpgradeSavepointPath(desiredSpec.getJob().getInitialSavepointPath());
+            ReconciliationUtils.recordSessionSavepointRedeployIntent(
+                    resource, ctx.getDeployConfig(desiredSpec), clock);
+            statusRecorder.patchAndCacheStatus(resource, ctx.getKubernetesClient());
+        }
+
+        var intent = status.getReconciliationStatus().deserializeLastReconciledSpecWithMeta();
+        if (intent.getMeta().isPendingSavepointCancellation()) {
+            if (ReconciliationUtils.isJobCancelling(status)
+                    || (hasJobToCancelBeforeSavepointRedeploy(resource, JobState.RUNNING)
+                            && cancelJob(ctx, SuspendMode.STATELESS))) {
+                return;
+            }
+            status.getJobStatus().setJobId(null);
+            status.getJobStatus().setState(org.apache.flink.api.common.JobStatus.RECONCILING);
+            ReconciliationUtils.updateLastReconciledSpec(
+                    resource, (spec, meta) -> meta.setPendingSavepointCancellation(false));
+            statusRecorder.patchAndCacheStatus(resource, ctx.getKubernetesClient());
+        }
+
+        var submittedSpec = intent.getSpec();
+        submittedSpec.getJob().setState(JobState.RUNNING);
+        var submissionConfig = ctx.getDeployConfig(submittedSpec);
+        submissionConfig.set(
+                AutoScalerOptions.A4S_SINGLE_RESCALE_ENABLED,
+                intent.getMeta().getPendingA4sSingleRescaleEnabled());
+        deploy(
+                ctx,
+                submittedSpec,
+                submissionConfig,
+                Optional.ofNullable(status.getJobStatus().getUpgradeSavepointPath()),
+                false);
+        ReconciliationUtils.updateStatusForAlreadyUpgraded(resource);
+        ctx.invalidateObserveConfig();
     }
 
     private void redeployWithSavepoint(

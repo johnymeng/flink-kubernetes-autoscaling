@@ -37,6 +37,7 @@ public class SpecUtils {
     private static final String A4S_SINGLE_RESCALE = "a4sSingleRescaleEnabled";
     private static final String PENDING_A4S_SINGLE_RESCALE = "pendingA4sSingleRescaleEnabled";
     private static final String PENDING_SAVEPOINT_REDEPLOY = "pendingSavepointRedeploy";
+    private static final String PENDING_SAVEPOINT_CANCELLATION = "pendingSavepointCancellation";
 
     /**
      * Deserializes the spec and custom metadata object from JSON.
@@ -70,6 +71,9 @@ public class SpecUtils {
                     metadata.setPendingSavepointRedeploy(
                             Boolean.TRUE.equals(
                                     readBoolean(extension, PENDING_SAVEPOINT_REDEPLOY)));
+                    metadata.setPendingSavepointCancellation(
+                            Boolean.TRUE.equals(
+                                    readBoolean(extension, PENDING_SAVEPOINT_CANCELLATION)));
                 }
                 return new SpecWithMeta<>(
                         objectMapper.treeToValue(wrapper.get("spec"), specClass), metadata);
@@ -119,6 +123,9 @@ public class SpecUtils {
             }
             if (metadata.isPendingSavepointRedeploy()) {
                 extension.put(PENDING_SAVEPOINT_REDEPLOY, true);
+            }
+            if (metadata.isPendingSavepointCancellation()) {
+                extension.put(PENDING_SAVEPOINT_CANCELLATION, true);
             }
         }
         wrapper.set(INTERNAL_METADATA_JSON_KEY, serializedMetadata);

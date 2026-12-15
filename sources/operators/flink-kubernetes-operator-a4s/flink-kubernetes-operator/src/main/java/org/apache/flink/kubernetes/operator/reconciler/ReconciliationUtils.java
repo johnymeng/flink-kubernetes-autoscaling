@@ -246,6 +246,7 @@ public class ReconciliationUtils {
                 }
                 metadata.setPendingA4sSingleRescaleEnabled(null);
                 metadata.setPendingSavepointRedeploy(false);
+                metadata.setPendingSavepointCancellation(false);
             }
             SPEC clonedSpec = ReconciliationUtils.clone(spec);
             if (spec.getJob() != null) {
@@ -715,12 +716,24 @@ public class ReconciliationUtils {
         }
         boolean savepointRedeployment = metadata.isPendingSavepointRedeploy();
         metadata.setPendingSavepointRedeploy(false);
+        metadata.setPendingSavepointCancellation(false);
         reconciliationStatus.setState(ReconciliationState.DEPLOYED);
         reconciliationStatus.setLastReconciledSpec(
                 SpecUtils.writeSpecWithMeta(lastSpecWithMeta.getSpec(), metadata));
         if (savepointRedeployment) {
             reconciliationStatus.markReconciledSpecAsStable();
         }
+    }
+
+    public static <SPEC extends AbstractFlinkSpec> void recordSessionSavepointRedeployIntent(
+            AbstractFlinkResource<SPEC, ?> resource, Configuration config, Clock clock) {
+        updateStatusForSpecReconciliation(resource, JobState.SUSPENDED, config, true, clock);
+        updateLastReconciledSpec(
+                resource,
+                (spec, meta) -> {
+                    meta.setPendingSavepointRedeploy(true);
+                    meta.setPendingSavepointCancellation(true);
+                });
     }
 
     public static boolean hasPendingSavepointRedeploy(AbstractFlinkResource<?, ?> resource) {

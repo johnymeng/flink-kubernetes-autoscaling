@@ -25,6 +25,7 @@ import org.apache.flink.kubernetes.operator.controller.FlinkResourceContext;
 import org.apache.flink.kubernetes.operator.observer.AbstractFlinkResourceObserver;
 import org.apache.flink.kubernetes.operator.observer.JobStatusObserver;
 import org.apache.flink.kubernetes.operator.observer.SnapshotObserver;
+import org.apache.flink.kubernetes.operator.reconciler.ReconciliationUtils;
 import org.apache.flink.kubernetes.operator.utils.EventRecorder;
 
 import org.slf4j.Logger;
@@ -62,6 +63,15 @@ public class FlinkSessionJobObserver extends AbstractFlinkResourceObserver<Flink
     protected boolean checkIfAlreadyUpgraded(FlinkResourceContext<FlinkSessionJob> ctx) {
         var flinkSessionJob = ctx.getResource();
         try {
+            if (ReconciliationUtils.hasPendingSavepointRedeploy(flinkSessionJob)
+                    && flinkSessionJob
+                            .getStatus()
+                            .getReconciliationStatus()
+                            .deserializeLastReconciledSpecWithMeta()
+                            .getMeta()
+                            .isPendingSavepointCancellation()) {
+                return false;
+            }
             var jobStatus = flinkSessionJob.getStatus().getJobStatus();
             if (jobStatus.getJobId() == null) {
                 // No job was submitted

@@ -82,7 +82,9 @@ public class JobStatusObserver<R extends AbstractFlinkResource<?, ?>> {
 
             if (newJobStatusOpt.isPresent()) {
                 updateJobStatus(ctx, newJobStatusOpt.get());
-                ReconciliationUtils.checkAndUpdateStableSpec(resource.getStatus());
+                if (!ReconciliationUtils.hasPendingSavepointRedeploy(resource)) {
+                    ReconciliationUtils.checkAndUpdateStableSpec(resource.getStatus());
+                }
                 return true;
             } else {
                 onTargetJobNotFound(ctx);
