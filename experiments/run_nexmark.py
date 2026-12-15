@@ -9,6 +9,7 @@ import fcntl
 import hashlib
 import importlib
 import json
+import logging
 import math
 import os
 import re
@@ -313,10 +314,8 @@ def source_vertices(detail):
     ]
 
 
-def metric_values(rest, path, names, deadline, aggregate=False):
+def metric_values(rest, path, names, deadline):
     params = {"get": ",".join(names)}
-    if aggregate:
-        params["agg"] = "sum"
     try:
         response = rest.get(f"{path}?{urlencode(params)}", deadline)
     except SAMPLE_ERRORS:
@@ -324,7 +323,7 @@ def metric_values(rest, path, names, deadline, aggregate=False):
     values = {}
     for metric in response:
         try:
-            value = float(metric["sum" if aggregate else "value"])
+            value = float(metric["value"])
             if math.isfinite(value):
                 values[metric["id"]] = value
         except (KeyError, TypeError, ValueError):
@@ -340,18 +339,21 @@ def total(values):
 
 def source_rate(rest, job_id, sources, deadline):
     meter = "numRecordsOutPerSecond"
-    return total(
-        [
-            metric_values(
-                rest,
-                f"/jobs/{job_id}/vertices/{source['id']}/subtasks/metrics",
-                (meter,),
-                deadline,
-                aggregate=True,
-            ).get(meter)
-            for source in sources
-        ]
-    )
+    # Flink's aggregate endpoint silently omits subtasks with missing meters.
+    rates = []
+    for source in sources:
+        if source["parallelism"] <= 0:
+            return None
+        for index in range(source["parallelism"]):
+            path = f"/jobs/{job_id}/vertices/{source['id']}/subtasks/{index}/metrics"
+            rate = metric_values(rest, path, (meter,), deadline).get(meter)
+            if rate is None or rate < 0:
+                logging.warning(
+                    "Missing or invalid %s at %s, omitting source total", meter, path
+                )
+                return None
+            rates.append(rate)
+    return total(rates)
 
 
 def q8_ready_for_release(rest, job_id, vertices, sources, deadline):
