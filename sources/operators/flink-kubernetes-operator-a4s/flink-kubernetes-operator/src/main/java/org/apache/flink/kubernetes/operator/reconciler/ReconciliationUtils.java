@@ -23,6 +23,7 @@ import org.apache.flink.autoscaler.utils.DateTimeUtils;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.kubernetes.operator.api.AbstractFlinkResource;
 import org.apache.flink.kubernetes.operator.api.FlinkDeployment;
+import org.apache.flink.kubernetes.operator.api.FlinkSessionJob;
 import org.apache.flink.kubernetes.operator.api.reconciler.ReconciliationMetadata;
 import org.apache.flink.kubernetes.operator.api.spec.AbstractFlinkSpec;
 import org.apache.flink.kubernetes.operator.api.spec.JobSpec;
@@ -147,6 +148,11 @@ public class ReconciliationUtils {
      */
     public static <SPEC extends AbstractFlinkSpec> void updateStatusBeforeDeploymentAttempt(
             AbstractFlinkResource<SPEC, ?> target, Configuration conf, Clock clock) {
+        if (target instanceof FlinkSessionJob) {
+            // A terminal previous job may still appear in Flink's job listing.
+            target.getStatus().getJobStatus().setJobId(null);
+            target.getStatus().getJobStatus().setState(RECONCILING);
+        }
         updateStatusForSpecReconciliation(target, JobState.SUSPENDED, conf, true, clock);
     }
 
