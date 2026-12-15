@@ -29,6 +29,7 @@ import org.apache.flink.kubernetes.operator.api.spec.UpgradeMode;
 import org.apache.flink.kubernetes.operator.api.status.FlinkSessionJobStatus;
 import org.apache.flink.kubernetes.operator.api.status.ReconciliationState;
 import org.apache.flink.kubernetes.operator.controller.FlinkResourceContext;
+import org.apache.flink.kubernetes.operator.observer.JobStatusObserver;
 import org.apache.flink.kubernetes.operator.observer.sessionjob.FlinkSessionJobObserver;
 import org.apache.flink.kubernetes.operator.reconciler.ReconciliationUtils;
 import org.apache.flink.kubernetes.operator.service.FlinkService;
@@ -209,6 +210,10 @@ class SessionJobSubmissionTest {
                             assertEquals(UpgradeMode.SAVEPOINT, jobSpec.getUpgradeMode());
                             return newConfig;
                         });
+        var oldId = JobID.fromHexString(oldJobId);
+        when(service.getJobStatus(oldConfig, oldId))
+                .thenReturn(
+                        Optional.of(new JobStatusMessage(oldId, "original", JobStatus.RUNNING, 0)));
         when(service.cancelSessionJob(any(), any(), any()))
                 .thenAnswer(
                         invocation -> {
@@ -249,5 +254,52 @@ class SessionJobSubmissionTest {
                 .submitJobToSessionCluster(any(), any(), any(), eq(newConfig), eq(savepoint));
         assertFalse(ReconciliationUtils.hasPendingSavepointRedeploy(job));
         assertTrue(reconciliation.isLastReconciledSpecStable());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void explicitSavepointRedeployProceedsWhenThePreviousSessionJobIsMissing() throws Exception {
+        var job = TestUtils.buildSessionJob();
+        var revision = job.getStatus().getReconciliationStatus();
+        var config = new Configuration();
+        ReconciliationUtils.updateStatusForSubmittedSpec(job, config);
+        var oldJobId = new JobID();
+        job.getStatus().getJobStatus().setJobId(oldJobId.toHexString());
+        job.getStatus().getJobStatus().setState(JobStatus.CANCELLING);
+
+        var savepoint = "file:///savepoints/replacement";
+        job.getSpec().getJob().setInitialSavepointPath(savepoint);
+        job.getSpec().getJob().setSavepointRedeployNonce(1L);
+        job.getSpec().getJob().setUpgradeMode(UpgradeMode.SAVEPOINT);
+
+        var context = (FlinkResourceContext<FlinkSessionJob>) mock(FlinkResourceContext.class);
+        var recorder =
+                (StatusRecorder<FlinkSessionJob, FlinkSessionJobStatus>) mock(StatusRecorder.class);
+        var events = mock(EventRecorder.class);
+        var service = mock(FlinkService.class);
+        when(context.getResource()).thenReturn(job);
+        when(context.getObserveConfig()).thenReturn(config);
+        when(context.getDeployConfig(job.getSpec())).thenReturn(config);
+        when(context.getFlinkService()).thenReturn(service);
+        when(service.getJobStatus(config, oldJobId)).thenReturn(Optional.empty());
+
+        new FlinkSessionJobObserver(events).observe(context);
+        assertEquals(JobStatusObserver.JOB_NOT_FOUND_ERR, job.getStatus().getError());
+        assertEquals(JobStatus.RECONCILING, job.getStatus().getJobStatus().getState());
+
+        var reconciler =
+                new SessionJobReconciler(events, recorder, new NoopJobAutoscaler<>()) {
+                    boolean redeploy() throws Exception {
+                        return reconcileSpecChange(
+                                DiffType.SAVEPOINT_REDEPLOY,
+                                context,
+                                config,
+                                revision.deserializeLastReconciledSpec());
+                    }
+                };
+        assertTrue(reconciler.redeploy());
+        verify(service, never()).cancelSessionJob(any(), any(), any());
+        verify(service).submitJobToSessionCluster(any(), any(), any(), eq(config), eq(savepoint));
+        assertTrue(revision.isLastReconciledSpecStable());
     }
 }
