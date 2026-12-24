@@ -144,6 +144,7 @@ final class DecisionServer implements AutoCloseable {
         try {
             request = Wire.decode(bytes, EvaluationRequest.class);
         } catch (IOException e) {
+            // AGENT NOTE: MUST FIX: Swallowed IOException leaves zero diagnostic context.
             error(exchange, 400, "INVALID_REQUEST_OR_SCHEMA");
             return;
         }
@@ -165,6 +166,7 @@ final class DecisionServer implements AutoCloseable {
             error(exchange, 503, "EVALUATION_INTERRUPTED");
             return;
         } catch (ExecutionException e) {
+            // AGENT NOTE: MUST FIX: Swallowed ExecutionException leaves zero diagnostic info.
             error(exchange, 500, "EVALUATION_FAILED");
             return;
         } finally {

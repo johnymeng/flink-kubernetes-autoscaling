@@ -451,6 +451,9 @@ public class RocksDBNativeMetricOptions implements Serializable {
         }
     }
 
+    // AGENT NOTE: MUST FIX: A4S_CACHE_ITEM_SIZE_BYTES is never sent to FRocksDB (which
+    // hardcodes kQuickMRCBlockSize = 4096), so non-4096 values silently scale QuickMRC
+    // capacities by configured / 4096. Also validates QuickMRC options under SHARDS mode.
     private static void configureStackDistanceHistogram(
             RocksDBNativeMetricOptions options, ReadableConfig config) {
         if (config.get(MONITOR_STACK_DISTANCE_HISTOGRAM)) {

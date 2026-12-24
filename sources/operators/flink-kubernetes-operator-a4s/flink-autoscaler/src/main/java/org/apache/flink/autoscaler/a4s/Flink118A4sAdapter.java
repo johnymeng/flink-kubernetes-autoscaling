@@ -219,6 +219,10 @@ public final class Flink118A4sAdapter {
                 conf.get(AutoScalerOptions.A4S_MANAGED_MEMORY_OVERRIDE_ENABLED)
                         ? conf.get(AutoScalerOptions.A4S_MANAGED_MEMORY_OVERRIDE_MB) * BYTES_PER_MIB
                         : null;
+        // AGENT NOTE: MUST FIX: Passes operator-wide `scaledMrc` points into
+        // PolicyConfiguration.Mode.LEGACY_SLOT_RESERVATION below, where A4sPolicy treats
+        // them as per-task bytes without dividing by parallelism (over-allocates by P_obs*).
+        // Also overrides A4S_MANAGED_MEMORY_OVERRIDE_MB=0 throws in PolicyConfiguration.
         var policy =
                 new PolicyConfiguration(
                         PolicyConfiguration.Mode.LEGACY_SLOT_RESERVATION,
@@ -336,6 +340,7 @@ public final class Flink118A4sAdapter {
             return;
         }
         String directory = System.getenv("A4S_SNAPSHOT_DIR");
+        // AGENT NOTE: MUST FIX: Missing directory.isBlank() check (empty string writes to CWD).
         if (directory == null || !filename.matches("[a-zA-Z0-9_-]+[.]jsonl")) {
             throw new IOException(
                     "Snapshot recording requires A4S_SNAPSHOT_DIR and a JSONL basename");

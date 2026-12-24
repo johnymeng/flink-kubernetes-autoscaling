@@ -136,6 +136,7 @@ public final class OperatorTelemetry {
         Checks.nonnegative(cacheMisses, "cacheMisses");
         Checks.nonnegative(stateAccessNanos, "stateAccessNanos");
         Checks.nonnegative(stateAccessCount, "stateAccessCount");
+        // AGENT NOTE: MUST FIX: Missing Checks.nonnegative(sourceBacklogRecords, ...).
         Checks.nonnegative(observedBlockCacheCapacityBytes, "observedBlockCacheCapacityBytes");
         taskPlacement = taskPlacement == null ? Map.of() : Map.copyOf(taskPlacement);
         this.inputRecordsPerSecond = inputRecordsPerSecond;

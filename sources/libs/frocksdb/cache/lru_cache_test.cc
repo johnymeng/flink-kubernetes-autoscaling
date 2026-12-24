@@ -203,6 +203,8 @@ TEST_F(LRUCacheTest, EntriesWithPriority) {
   ValidateLRUList({"e", "f", "g", "Z", "d"}, 2);
 }
 
+// AGENT NOTE: MUST FIX: Low-information test — sums all bins (`total == 2`) without
+// checking bin indices, ghost re-insertion corruption, sampling < 1.0, or multi-shard.
 TEST_F(LRUCacheTest, QuickMRCHistogramTracksHitsAndGhostHits) {
   NewCache(3);
   Insert("a");

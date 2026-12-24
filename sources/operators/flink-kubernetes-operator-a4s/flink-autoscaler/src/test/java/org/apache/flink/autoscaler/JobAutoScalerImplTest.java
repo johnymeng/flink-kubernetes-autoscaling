@@ -724,6 +724,8 @@ public class JobAutoScalerImplTest {
                         null, null, null, eventCollector, scalingRealizer, stateStore);
         autoscaler.scale(context);
 
+        // AGENT NOTE: MUST FIX: Duplicate `getScalingHistory` assertion; never verifies
+        // getCollectedMetrics or getResourceProfileOverrides.
         assertTrue(stateStore.getScalingHistory(context).isEmpty());
         assertTrue(stateStore.getScalingHistory(context).isEmpty());
         assertTrue(stateStore.getParallelismOverrides(context).isEmpty());
@@ -735,6 +737,7 @@ public class JobAutoScalerImplTest {
             scalingEvent = getEvent();
         } while (scalingEvent != null && scalingEvent.getParallelismOverrides() == null);
 
+        // AGENT NOTE: MUST FIX: Silently passes when scalingEvent == null (no event emitted).
         if (scalingEvent == null) {
             return;
         }

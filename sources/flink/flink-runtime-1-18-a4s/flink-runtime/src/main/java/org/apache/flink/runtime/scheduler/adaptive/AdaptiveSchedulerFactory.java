@@ -125,6 +125,9 @@ public class AdaptiveSchedulerFactory implements SchedulerNGFactory {
                         shuffleMaster,
                         partitionTracker);
 
+        // AGENT NOTE: MUST FIX: JustinResourceRequirements.readFromJobGraph(jobGraph) has 0
+        // production callers; persisted Justin/A4S parallelisms and custom ResourceProfiles
+        // are silently lost on JobManager startup / HA failover.
         return new AdaptiveScheduler(
                 jobGraph,
                 JobResourceRequirements.readFromJobGraph(jobGraph).orElse(null),

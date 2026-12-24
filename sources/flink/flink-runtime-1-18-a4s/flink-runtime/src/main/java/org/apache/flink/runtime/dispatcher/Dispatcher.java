@@ -1184,6 +1184,7 @@ public abstract class Dispatcher extends FencedRpcEndpoint<DispatcherId>
     public CompletableFuture<Acknowledge> updateJobResourceRequirements(
             JobID jobId, JobResourceRequirements jobResourceRequirements) {
         if (!pendingJobResourceRequirementsUpdates.add(jobId)) {
+            // AGENT NOTE: MUST FIX: Missing String.format(..., jobId); returns literal "%s".
             return FutureUtils.completedExceptionally(
                     new RestHandlerException(
                             "Another update to the job [%s] resource requirements is in progress.",
@@ -1272,6 +1273,7 @@ public abstract class Dispatcher extends FencedRpcEndpoint<DispatcherId>
     public CompletableFuture<Acknowledge> updateJustinResourceRequirements(
             JobID jobId, JustinResourceRequirements justinResourceRequirements) {
         if (!pendingJobResourceRequirementsUpdates.add(jobId)) {
+            // AGENT NOTE: MUST FIX: Missing String.format(..., jobId); returns literal "%s".
             return FutureUtils.completedExceptionally(
                     new RestHandlerException(
                             "Another update to the job [%s] resource requirements is in progress.",
@@ -1317,6 +1319,9 @@ public abstract class Dispatcher extends FencedRpcEndpoint<DispatcherId>
                                                     jobId, justinResourceRequirements, false)));
         }
 
+        // AGENT NOTE: MUST FIX: Mutates non-thread-safe HashSet
+        // `pendingJobResourceRequirementsUpdates` on ioExecutor (persistJustinRequirements runs
+        // on ioExecutor); use whenCompleteAsync(..., getMainThreadExecutor()).
         return updated.whenComplete(
                 (ack, error) -> {
                     if (error != null) {
