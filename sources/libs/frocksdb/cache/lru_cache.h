@@ -281,6 +281,7 @@ class ALIGN_AS(CACHE_LINE_SIZE) LRUCacheShard final : public CacheShard {
   bool QuickMRCShouldSample();
   void QuickMRCRemoveCacheHandleFromBucket(LRUHandle* e);
   void QuickMRCTouchCacheHandle(LRUHandle* e);
+  void QuickMRCRemoveGhost(const Slice& key);
   void QuickMRCInsertGhost(const Slice& key, size_t charge);
   bool QuickMRCProbeGhost(const Slice& key);
   void QuickMRCEnforceGhostCapacity();

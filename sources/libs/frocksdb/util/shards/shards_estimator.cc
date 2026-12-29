@@ -1,17 +1,34 @@
 #include "shards_estimator.h"
 
 #include <algorithm>
-#include <cassert>
 #include <chrono>
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <stdexcept>
 #include <utility>
 
 namespace a4s {
 
 namespace {
 constexpr uint64_t kMinSlots = 1024;
+constexpr uint64_t kMaxNumBins = 1ULL << 24;
+
+uint64_t ComputeNumBins(double sampling_rate, uint64_t bin_bytes,
+                        uint64_t max_distance_bytes,
+                        ShardsEstimator::Hash hash) {
+  if (!(sampling_rate > 0.0 && sampling_rate <= 1.0) || bin_bytes == 0 ||
+      max_distance_bytes == 0 || hash == nullptr) {
+    throw std::invalid_argument(
+        "Require 0 < sampling_rate <= 1, bin_bytes > 0, max_distance_bytes > "
+        "0, and non-null hash");
+  }
+  const uint64_t num_bins = 1 + (max_distance_bytes - 1) / bin_bytes;
+  if (num_bins > kMaxNumBins) {
+    throw std::invalid_argument("SHARDS num_bins exceeds maximum limit");
+  }
+  return num_bins;
+}
 }  // namespace
 
 uint64_t ShardsEstimator::BinOf(uint64_t distance, uint64_t bin_bytes) {
@@ -43,24 +60,21 @@ ShardsEstimator::ShardsEstimator(double sampling_rate, uint64_t hash_seed,
     : sampling_rate_(sampling_rate),
       // Same threshold as ShardsMRC, so both select the same blocks.
       threshold_(
-          sampling_rate >= 1.0
-              ? std::numeric_limits<uint64_t>::max()
-              : static_cast<uint64_t>(
-                    sampling_rate *
-                    static_cast<double>(std::numeric_limits<uint64_t>::max()))),
+          !(sampling_rate > 0.0)
+              ? 0
+              : (sampling_rate >= 1.0
+                     ? std::numeric_limits<uint64_t>::max()
+                     : static_cast<uint64_t>(
+                           sampling_rate *
+                           static_cast<double>(
+                               std::numeric_limits<uint64_t>::max())))),
       hash_seed_(hash_seed),
       bin_bytes_(bin_bytes),
       max_distance_bytes_(max_distance_bytes),
-      // AGENT NOTE: MUST FIX: (max_distance_bytes + bin_bytes - 1) overflows uint64_t for
-      // large inputs (prefer 1 + (max_distance_bytes - 1) / bin_bytes), divides by zero
-      // before the body assert runs if bin_bytes == 0, asserts are compiled out in release
-      // builds, and num_bins_ + 1 has no upper bound against OOM.
-      num_bins_((max_distance_bytes + bin_bytes - 1) / bin_bytes),
+      num_bins_(
+          ComputeNumBins(sampling_rate, bin_bytes, max_distance_bytes, hash)),
       hash_(hash),
-      histogram_(num_bins_ + 1, 0) {
-  assert(sampling_rate > 0.0 && sampling_rate <= 1.0);
-  assert(bin_bytes > 0 && max_distance_bytes > 0 && hash != nullptr);
-}
+      histogram_(num_bins_ + 1, 0) {}
 
 void ShardsEstimator::Access(const char* key, size_t key_size, uint64_t charge,
                              bool no_insert) {

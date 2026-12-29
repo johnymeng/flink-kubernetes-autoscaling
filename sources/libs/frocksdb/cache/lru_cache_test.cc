@@ -5,6 +5,9 @@
 
 #include "cache/lru_cache.h"
 
+#include <cmath>
+#include <limits>
+#include <numeric>
 #include <string>
 #include <vector>
 #include "port/port.h"
@@ -100,7 +103,6 @@ class LRUCacheTest : public testing::Test {
 
   void ResetQuickMRCStats() { cache_->ResetQuickMRCStats(); }
 
- private:
   LRUCacheShard* cache_ = nullptr;
 };
 
@@ -203,27 +205,125 @@ TEST_F(LRUCacheTest, EntriesWithPriority) {
   ValidateLRUList({"e", "f", "g", "Z", "d"}, 2);
 }
 
-// AGENT NOTE: MUST FIX: Low-information test — sums all bins (`total == 2`) without
-// checking bin indices, ghost re-insertion corruption, sampling < 1.0, or multi-shard.
 TEST_F(LRUCacheTest, QuickMRCHistogramTracksHitsAndGhostHits) {
   NewCache(3);
   Insert("a");
   Insert("b");
   Insert("c");
 
-  ASSERT_TRUE(Lookup("a"));
-  Insert("d");  // evicts oldest
-  ASSERT_FALSE(Lookup("b"));
+  ASSERT_TRUE(Lookup("a"));  // distance 3 -> bin 2
+  Insert("d");               // evicts "b" into ghost
+  ASSERT_FALSE(Lookup("b"));  // ghost hit at distance 3 + 1 = 4 -> bin 3
+  ASSERT_EQ(std::vector<uint64_t>({0, 0, 1, 1}), QuickMRCHistogram());
 
-  std::vector<uint64_t> histogram = QuickMRCHistogram();
-  ASSERT_FALSE(histogram.empty());
-  uint64_t total = 0;
-  for (uint64_t hits : histogram) {
-    total += hits;
-  }
-  ASSERT_EQ(2U, total);
+  Insert("e");  // evicts "c" into ghost
   ResetQuickMRCStats();
   ASSERT_TRUE(QuickMRCHistogram().empty());
+  // "b" was not re-inserted on ProbeGhost; "c" survived ResetQuickMRCStats.
+  ASSERT_FALSE(Lookup("b"));
+  ASSERT_FALSE(Lookup("c"));
+  ASSERT_EQ(std::vector<uint64_t>({0, 0, 0, 1}), QuickMRCHistogram());
+}
+
+TEST_F(LRUCacheTest, QuickMRCGhostExcludesForceEraseOverwriteEraseAndReadmit) {
+  NewCache(2);
+  Insert("a");
+  Insert("b");
+  Insert("a");  // overwrite must not push resident key to ghost
+  Erase("a");   // Erase must not push key to ghost
+  ASSERT_FALSE(Lookup("a"));
+  ASSERT_TRUE(QuickMRCHistogram().empty());
+
+  Insert("c");  // resident: {b, c}
+  Insert("d");  // evicts "b" into ghost; resident: {c, d}
+  Insert("b");  // re-admit must remove "b" from ghost; evicts "c"
+  Erase("b");   // Erase must not push "b" back to ghost
+  ASSERT_FALSE(Lookup("b"));
+  ASSERT_TRUE(QuickMRCHistogram().empty());
+
+  Cache::Handle* dummy = nullptr;
+  ASSERT_OK(cache_->Insert("dummy", 0, nullptr, 1, nullptr, &dummy,
+                           Cache::Priority::LOW));
+  ASSERT_TRUE(cache_->Release(dummy, /*force_erase=*/true));
+  ASSERT_FALSE(Lookup("dummy"));
+  ASSERT_TRUE(QuickMRCHistogram().empty());
+}
+
+TEST(LRUCacheQuickMRCTest, ValidatesParametersAndHandlesTinySamplingRate) {
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  LRUCacheOptions opts;
+  opts.capacity = 1 << 16;
+  opts.num_shard_bits = 0;
+  opts.high_pri_pool_ratio = nan;
+  ASSERT_EQ(nullptr, NewLRUCache(opts));
+
+  // Invalid QuickMRC params are ignored when QuickMRC is disabled.
+  opts.high_pri_pool_ratio = 0.0;
+  opts.quick_mrc_enabled = false;
+  opts.quick_mrc_max_bucket_size = 0;
+  opts.quick_mrc_ghost_cache_multiplier = 0;
+  opts.quick_mrc_histogram_bin_size = 0;
+  opts.quick_mrc_sampling_rate = 0.0;
+  auto disabled = NewLRUCache(opts);
+  ASSERT_NE(nullptr, disabled);
+  disabled->ResetQuickMRCStats();
+
+  // Enabled QuickMRC rejects NaN and 0.0 sampling rate.
+  opts.quick_mrc_enabled = true;
+  opts.quick_mrc_max_bucket_size = 60;
+  opts.quick_mrc_ghost_cache_multiplier = 1;
+  opts.quick_mrc_histogram_bin_size = 1;
+  opts.quick_mrc_sampling_rate = 0.0;
+  ASSERT_EQ(nullptr, NewLRUCache(opts));
+  opts.quick_mrc_sampling_rate = nan;
+  ASSERT_EQ(nullptr, NewLRUCache(opts));
+
+  // Extremely small positive rate must not wrap denominator to 1 (100%).
+  opts.quick_mrc_sampling_rate = 1e-20;
+  auto tiny_rate = NewLRUCache(opts);
+  ASSERT_NE(nullptr, tiny_rate);
+  ASSERT_OK(tiny_rate->Insert("k", nullptr, 4096, nullptr));
+  for (int i = 0; i < 64; ++i) {
+    auto* h = tiny_rate->Lookup("k");
+    ASSERT_NE(nullptr, h);
+    tiny_rate->Release(h);
+  }
+  ASSERT_EQ(std::vector<uint64_t>{0},
+            tiny_rate->GetQuickMRCStackDistanceHistogram());
+}
+
+TEST(LRUCacheQuickMRCTest, MultiShardAndSamplingProduceShardAlignedBins) {
+  LRUCacheOptions opts;
+  opts.capacity = 4096 * 64;
+  opts.num_shard_bits = 2;  // 4 shards
+  opts.metadata_charge_policy = kDontChargeCacheMetadata;
+  opts.quick_mrc_enabled = true;
+  opts.quick_mrc_max_bucket_size = 1;
+  opts.quick_mrc_sampling_rate = 0.5;
+  opts.quick_mrc_histogram_bin_size = 1;
+  auto cache = NewLRUCache(opts);
+  ASSERT_NE(nullptr, cache);
+
+  for (int i = 0; i < 16; ++i) {
+    ASSERT_OK(cache->Insert("k" + std::to_string(i), nullptr, 4096, nullptr));
+  }
+  for (int i = 0; i < 16; ++i) {
+    for (int r = 0; r < 8; ++r) {
+      auto* h = cache->Lookup("k" + std::to_string(i));
+      ASSERT_NE(nullptr, h);
+      cache->Release(h);
+    }
+  }
+  const auto hist = cache->GetQuickMRCStackDistanceHistogram();
+  ASSERT_FALSE(hist.empty());
+  ASSERT_EQ(0U, hist.back());  // no complete misses
+  for (size_t i = 0; i + 1 < hist.size(); ++i) {
+    if (hist[i] != 0) {
+      EXPECT_EQ(0U, (i + 1) % 4);
+      EXPECT_EQ(0U, hist[i] % 2);  // weight == ceil(1 / 0.5) == 2
+    }
+  }
+  EXPECT_GT(std::accumulate(hist.begin(), hist.end(), uint64_t{0}), 0U);
 }
 
 TEST(LRUCacheQuickMRCTest, CountsUnsampledHitsAndMissesAcrossResets) {

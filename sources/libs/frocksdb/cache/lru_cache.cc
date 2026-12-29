@@ -10,9 +10,10 @@
 #include "cache/lru_cache.h"
 
 #include <cassert>
-#include <cstdint>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <string>
 
 #include "util/mutexlock.h"
@@ -129,13 +130,16 @@ LRUCacheShard::LRUCacheShard(size_t capacity, bool strict_capacity_limit,
       quick_mrc_resident_units_(0),
       quick_mrc_complete_miss_count_(0) {
   set_metadata_charge_policy(metadata_charge_policy);
-  // AGENT NOTE: MUST FIX: UB casting std::ceil(1.0 / quick_mrc_sampling_rate_) to uint32_t
-  // when rate < 2^-32; overflowed 0 then silently wraps to denominator=1 (100% sampling).
   if (quick_mrc_sampling_rate_ >= 1.0) {
     quick_mrc_sampling_denominator_ = 1;
   } else if (quick_mrc_sampling_rate_ > 0.0) {
+    const double inv = std::ceil(1.0 / quick_mrc_sampling_rate_);
+    constexpr double kMaxDenom =
+        static_cast<double>(std::numeric_limits<uint32_t>::max());
     quick_mrc_sampling_denominator_ =
-        static_cast<uint32_t>(std::ceil(1.0 / quick_mrc_sampling_rate_));
+        (!std::isfinite(inv) || inv >= kMaxDenom)
+            ? std::numeric_limits<uint32_t>::max()
+            : static_cast<uint32_t>(inv);
     if (quick_mrc_sampling_denominator_ == 0) {
       quick_mrc_sampling_denominator_ = 1;
     }
@@ -186,10 +190,9 @@ void LRUCacheShard::QuickMRCRecordDistance(size_t stack_distance,
   if (quick_mrc_histogram_bin_size_ == 0) {
     return;
   }
-  // AGENT NOTE: MUST FIX: Off-by-one bin indexing. stack_distance >= 1 for positive-charge
-  // hits, so dividing without `- 1` leaves bin 0 empty and shifts exact-N working sets by
-  // +1 bin (num_shards_ bins after whole-cache merging), predicting 100% miss at cap N.
-  const size_t bin = stack_distance / quick_mrc_histogram_bin_size_;
+  const size_t bin = stack_distance == 0
+                         ? 0
+                         : (stack_distance - 1) / quick_mrc_histogram_bin_size_;
   if (quick_mrc_histogram_.size() <= bin) {
     quick_mrc_histogram_.resize(bin + 1, 0);
   }
@@ -245,29 +248,36 @@ void LRUCacheShard::QuickMRCTouchCacheHandle(LRUHandle* e) {
   quick_mrc_cache_buckets_.front().size += e->quick_mrc_charge_units;
 }
 
+void LRUCacheShard::QuickMRCRemoveGhost(const Slice& key) {
+  if (!quick_mrc_enabled_) {
+    return;
+  }
+  auto it = quick_mrc_ghost_index_.find(key.ToString());
+  if (it == quick_mrc_ghost_index_.end()) {
+    return;
+  }
+  for (auto bucket_it = quick_mrc_ghost_buckets_.begin();
+       bucket_it != quick_mrc_ghost_buckets_.end(); ++bucket_it) {
+    if (bucket_it->id == it->second.bucket_id) {
+      assert(bucket_it->size >= it->second.charge_units);
+      bucket_it->size -= it->second.charge_units;
+      if (bucket_it->size == 0) {
+        quick_mrc_ghost_buckets_.erase(bucket_it);
+      }
+      break;
+    }
+  }
+  quick_mrc_ghost_lru_.erase(it->second.lru_iter);
+  quick_mrc_ghost_index_.erase(it);
+}
+
 void LRUCacheShard::QuickMRCInsertGhost(const Slice& key, size_t charge) {
   if (!quick_mrc_enabled_ || quick_mrc_ghost_cache_multiplier_ == 0) {
     return;
   }
   const size_t charge_units = QuickMRCChargeUnits(charge);
-
+  QuickMRCRemoveGhost(key);
   const std::string key_str = key.ToString();
-  auto existing = quick_mrc_ghost_index_.find(key_str);
-  if (existing != quick_mrc_ghost_index_.end()) {
-    for (auto it = quick_mrc_ghost_buckets_.begin();
-         it != quick_mrc_ghost_buckets_.end(); ++it) {
-      if (it->id == existing->second.bucket_id) {
-        assert(it->size >= existing->second.charge_units);
-        it->size -= existing->second.charge_units;
-        if (it->size == 0) {
-          quick_mrc_ghost_buckets_.erase(it);
-        }
-        break;
-      }
-    }
-    quick_mrc_ghost_lru_.erase(existing->second.lru_iter);
-    quick_mrc_ghost_index_.erase(existing);
-  }
 
   QuickMRCEnsureFrontBucket(&quick_mrc_ghost_buckets_);
   quick_mrc_ghost_buckets_.front().size += charge_units;
@@ -315,18 +325,6 @@ bool LRUCacheShard::QuickMRCProbeGhost(const Slice& key) {
 
   quick_mrc_ghost_lru_.erase(lru_iter);
   quick_mrc_ghost_index_.erase(it);
-
-  // AGENT NOTE: MUST FIX: Ghost-cache corruption. Re-inserting on ProbeGhost without
-  // removing on Insert leaves keys in both resident and ghost caches simultaneously,
-  // double-counting distance and evicting real evicted entries from the ghost cache.
-  QuickMRCEnsureFrontBucket(&quick_mrc_ghost_buckets_);
-  quick_mrc_ghost_buckets_.front().size += charge_units;
-  quick_mrc_ghost_lru_.push_front(key.ToString());
-  QuickMRCGhostEntry ghost_entry;
-  ghost_entry.bucket_id = quick_mrc_ghost_buckets_.front().id;
-  ghost_entry.charge_units = charge_units;
-  ghost_entry.lru_iter = quick_mrc_ghost_lru_.begin();
-  quick_mrc_ghost_index_[key.ToString()] = ghost_entry;
   return true;
 }
 
@@ -602,9 +600,6 @@ bool LRUCacheShard::Release(Cache::Handle* handle, bool force_erase) {
         // Take this opportunity and remove the item
         table_.Remove(e->key(), e->hash);
         e->SetInCache(false);
-        // AGENT NOTE: MUST FIX: WriteBufferManager dummy reservations and no-fill dummy
-        // handles call Release(..., force_erase=true), inserting unique dummy keys into
-        // the ghost cache and displacing real evicted data blocks.
         if (quick_mrc_enabled_) {
           QuickMRCRemoveCacheHandleFromBucket(e);
           if (quick_mrc_resident_entries_ > 0) {
@@ -613,7 +608,11 @@ bool LRUCacheShard::Release(Cache::Handle* handle, bool force_erase) {
           if (quick_mrc_resident_units_ >= e->quick_mrc_charge_units) {
             quick_mrc_resident_units_ -= e->quick_mrc_charge_units;
           }
-          QuickMRCInsertGhost(e->key(), e->charge);
+          if (!force_erase) {
+            QuickMRCInsertGhost(e->key(), e->charge);
+          } else {
+            QuickMRCEnforceGhostCapacity();
+          }
         }
       } else {
         // Put the item back on the LRU list, and don't free it
@@ -688,6 +687,9 @@ Status LRUCacheShard::Insert(const Slice& key, uint32_t hash, void* value,
       LRUHandle* old = table_.Insert(e);
       usage_ += total_charge;
       if (quick_mrc_enabled_) {
+        if (old == nullptr) {
+          QuickMRCRemoveGhost(key);
+        }
         quick_mrc_resident_entries_++;
         quick_mrc_resident_units_ += QuickMRCChargeUnits(e->charge);
         QuickMRCTouchCacheHandle(e);
@@ -696,9 +698,6 @@ Status LRUCacheShard::Insert(const Slice& key, uint32_t hash, void* value,
         s = Status::OkOverwritten();
         assert(old->InCache());
         old->SetInCache(false);
-        // AGENT NOTE: MUST FIX: Overwrite of a duplicate key (e.g. concurrent miss) inserts
-        // the just-inserted resident key into the ghost cache while it stays resident; also
-        // Insert() never removes re-admitted keys from quick_mrc_ghost_index_.
         if (quick_mrc_enabled_) {
           QuickMRCRemoveCacheHandleFromBucket(old);
           if (quick_mrc_resident_entries_ > 0) {
@@ -707,7 +706,6 @@ Status LRUCacheShard::Insert(const Slice& key, uint32_t hash, void* value,
           if (quick_mrc_resident_units_ >= old->quick_mrc_charge_units) {
             quick_mrc_resident_units_ -= old->quick_mrc_charge_units;
           }
-          QuickMRCInsertGhost(old->key(), old->charge);
         }
         if (!old->HasRefs()) {
           // old is on LRU because it's in cache and its reference count is 0
@@ -745,8 +743,6 @@ void LRUCacheShard::Erase(const Slice& key, uint32_t hash) {
     if (e != nullptr) {
       assert(e->InCache());
       e->SetInCache(false);
-      // AGENT NOTE: MUST FIX: Erase() feeds invalidated/dummy keys (e.g. no-fill cleanup)
-      // into the ghost cache, polluting ghost history.
       if (quick_mrc_enabled_) {
         QuickMRCRemoveCacheHandleFromBucket(e);
         if (quick_mrc_resident_entries_ > 0) {
@@ -755,7 +751,7 @@ void LRUCacheShard::Erase(const Slice& key, uint32_t hash) {
         if (quick_mrc_resident_units_ >= e->quick_mrc_charge_units) {
           quick_mrc_resident_units_ -= e->quick_mrc_charge_units;
         }
-        QuickMRCInsertGhost(e->key(), e->charge);
+        QuickMRCEnforceGhostCapacity();
       }
       if (!e->HasRefs()) {
         // The entry is in LRU since it's in hash and has no external references
@@ -820,30 +816,13 @@ uint64_t LRUCacheShard::GetQuickMRCReferenceCount() const {
   return quick_mrc_reference_count_;
 }
 
-// AGENT NOTE: MUST FIX: ResetQuickMRCStats wipes ghost history on every 5s Flink poll,
-// rebuilds quick_mrc_cache_buckets_ in hash-table order (destroying LRU recency), and
-// runs unconditionally (locking & scanning all entries) even when !quick_mrc_enabled_.
 void LRUCacheShard::ResetQuickMRCStats() {
+  if (!quick_mrc_enabled_) {
+    return;
+  }
   MutexLock l(&mutex_);
   quick_mrc_histogram_.clear();
   quick_mrc_complete_miss_count_ = 0;
-  quick_mrc_cache_buckets_.clear();
-  quick_mrc_ghost_buckets_.clear();
-  quick_mrc_ghost_index_.clear();
-  quick_mrc_ghost_lru_.clear();
-  quick_mrc_resident_units_ = 0;
-  quick_mrc_resident_entries_ = 0;
-  quick_mrc_next_bucket_id_ = 1;
-  table_.ApplyToAllCacheEntries([this](LRUHandle* h) {
-    h->quick_mrc_in_bucket = false;
-    h->quick_mrc_bucket_id = 0;
-    h->quick_mrc_charge_units = 0;
-    if (h->InCache()) {
-      quick_mrc_resident_entries_++;
-      quick_mrc_resident_units_ += QuickMRCChargeUnits(h->charge);
-      QuickMRCTouchCacheHandle(h);
-    }
-  });
 }
 
 LRUCache::LRUCache(size_t capacity, int num_shard_bits,
@@ -991,17 +970,15 @@ std::shared_ptr<Cache> NewLRUCache(
   if (num_shard_bits >= 20) {
     return nullptr;  // the cache cannot be sharded into too many fine pieces
   }
-  // AGENT NOTE: MUST FIX: NaN bypasses `< 0.0 || > 1.0` checks, sampling_rate == 0.0 is
-  // accepted (disables resident-hit recording while still counting ghost hits/misses -> 100%
-  // miss bias), and invalid QuickMRC params return nullptr even if quick_mrc_enabled=false.
-  if (high_pri_pool_ratio < 0.0 || high_pri_pool_ratio > 1.0) {
-    // invalid high_pri_pool_ratio
+  if (!(high_pri_pool_ratio >= 0.0 && high_pri_pool_ratio <= 1.0)) {
+    // invalid high_pri_pool_ratio (including NaN)
     return nullptr;
   }
-  if (quick_mrc_max_bucket_size == 0 ||
-      quick_mrc_ghost_cache_multiplier == 0 ||
-      quick_mrc_histogram_bin_size == 0 || quick_mrc_sampling_rate < 0.0 ||
-      quick_mrc_sampling_rate > 1.0) {
+  if (quick_mrc_enabled &&
+      (quick_mrc_max_bucket_size == 0 ||
+       quick_mrc_ghost_cache_multiplier == 0 ||
+       quick_mrc_histogram_bin_size == 0 ||
+       !(quick_mrc_sampling_rate > 0.0 && quick_mrc_sampling_rate <= 1.0))) {
     return nullptr;
   }
   if (num_shard_bits < 0) {
