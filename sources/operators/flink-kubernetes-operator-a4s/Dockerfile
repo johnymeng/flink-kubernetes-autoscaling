@@ -90,6 +90,8 @@ RUN if [ "$SKIP_OS_UPDATE" = "false" ]; then apt-get upgrade -y; fi
 
 ARG DISABLE_JEMALLOC=false
 # Install jemalloc
+# AGENT NOTE: MUST FIX: Semicolon-chained RUN commands swallow apt-get update/install
+# failures (rm -rf exits 0); same `;` pattern hides failures in runtime Dockerfiles too.
 RUN if [ "$DISABLE_JEMALLOC" = "false" ]; then \
   apt-get update; \
   apt-get -y install libjemalloc-dev; \

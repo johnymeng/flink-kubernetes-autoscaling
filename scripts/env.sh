@@ -15,6 +15,9 @@ export FLINK_BENCHMARK_IMAGE_NAME="${FLINK_BENCHMARK_IMAGE_NAME:-flink-benchmark
 export FLINK_BENCHMARK_IMAGE_TAG="${FLINK_BENCHMARK_IMAGE_TAG:-sql-three-tables-unique}"
 export OPERATOR_IMAGE_NAME="${OPERATOR_IMAGE_NAME:-flink-kubernetes-operator}"
 export OPERATOR_IMAGE_TAG="${OPERATOR_IMAGE_TAG:-justin-modified}"
+# AGENT NOTE: MUST FIX: Checks OPERATOR_A4S_TAG instead of OPERATOR_A4S_IMAGE_TAG (silently
+# ignores caller overrides of OPERATOR_A4S_IMAGE_TAG); also cluster/config/env.sh fails to
+# re-export OPERATOR_A4S_IMAGE when REGISTRY / CONTROL_PLANE_IP is overridden.
 export OPERATOR_A4S_IMAGE_TAG="${OPERATOR_A4S_TAG:-a4s}"
 
 export FLINK_RUNTIME_LOCAL="${FLINK_RUNTIME_IMAGE_NAME}:${FLINK_RUNTIME_IMAGE_TAG}"

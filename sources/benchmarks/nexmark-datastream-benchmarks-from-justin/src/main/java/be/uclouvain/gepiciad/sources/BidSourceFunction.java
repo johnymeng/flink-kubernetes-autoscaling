@@ -12,6 +12,9 @@ import java.util.Random;
 /**
  * A ParallelSourceFunction that generates Nexmark Bid data
  */
+// AGENT NOTE: MUST FIX: (1) No CheckpointedFunction / checkpoint lock -> eventsCountSoFar
+// resets to 0 on rescale/recovery; (2) ignores subtask index/count -> 100% duplicate streams
+// when p > 1; (3) inner loop ignores `running`, blocking cancellation under backpressure.
 public class BidSourceFunction extends RichParallelSourceFunction<Bid> {
 
     private volatile boolean running = true;

@@ -35,6 +35,8 @@ public final class FixedLatencyModel implements PerformanceModel {
         missPenaltySeconds = policy.missSeconds - policy.hitSeconds;
     }
 
+    // AGENT NOTE: MUST FIX: Checks.nonnegative allows `-0.0`, making
+    // `parallelism / -0.0 = -Infinity` (< 0) and falsely marking zero demand infeasible.
     public double maximumMissRate(int parallelism, double recordsPerSecond) {
         return Math.min(1, ((parallelism / recordsPerSecond) - hitSeconds) / missPenaltySeconds);
     }

@@ -707,6 +707,8 @@ public class TaskManagerOptions {
                     .defaultValue(4096L)
                     .withDescription("Size of each cache item in bytes.");
 
+    // AGENT NOTE: MUST FIX: Dead code — A4S_BUCKET_SIZE_SCALING has zero callers and
+    // duplicates key `state.backend.rocksdb.a4s.quick-mrc.histogram-bin-size`.
     // Duplicated on purpose since we only send a simple array for the histograms to make parsing easier
     public static final ConfigOption<Long> A4S_BUCKET_SIZE_SCALING =
             ConfigOptions.key("state.backend.rocksdb.a4s.quick-mrc.histogram-bin-size")

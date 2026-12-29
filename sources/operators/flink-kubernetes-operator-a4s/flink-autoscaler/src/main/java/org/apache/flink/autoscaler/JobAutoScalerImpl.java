@@ -132,6 +132,12 @@ public class JobAutoScalerImpl<KEY, Context extends JobAutoScalerContext<KEY>>
         } catch (NotReadyException e) {
             LOG.debug("Not ready for scaling", e);
         } catch (Throwable e) {
+            // AGENT NOTE: MUST FIX: Two severe failure-handling bugs: (1) With
+            // reconcileConditional=true (default for Native Application standalone A4S),
+            // rethrowing transient errors aborts AbstractFlinkResourceReconciler.reconcile()
+            // before specDiff/suspend/rollback, deadlocking cluster management. (2) Under
+            // non-conditional standalone A4S, realizeOverrides=false drops prior overrides
+            // from cr.spec, triggering an unintended full cluster upgrade.
             if (standaloneA4s || reconcileConditional) {
                 // A failed reconciliation can leave one half of an A4S decision in the
                 // state-store cache. Discard it before any subsequent reconciliation.

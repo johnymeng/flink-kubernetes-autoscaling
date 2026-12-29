@@ -28,6 +28,9 @@ def client_timings(path, job):
             snapshot = match[2]
             if snapshot in timings:
                 raise ValueError(f"Duplicate client timing for snapshot {snapshot}")
+            # AGENT NOTE: MUST FIX: Assumes `kubectl logs --timestamps` RFC3339 prefix; on
+            # standard Log4j2 lines (`YYYY-MM-DD HH:MM:SS,mmm`), splits date-only and silently
+            # parses as local midnight `00:00:00`, corrupting completedAtMs.
             stamp = datetime.fromisoformat(
                 line.split(maxsplit=1)[0].replace("Z", "+00:00")
             )

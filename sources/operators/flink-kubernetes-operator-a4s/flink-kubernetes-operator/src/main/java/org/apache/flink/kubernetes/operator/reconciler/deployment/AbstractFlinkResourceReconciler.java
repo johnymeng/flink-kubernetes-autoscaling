@@ -159,6 +159,9 @@ public abstract class AbstractFlinkResourceReconciler<
                             && diffType != DiffType.UPGRADE
                             && scale(ctx, deployConfig);
 
+            // AGENT NOTE: MUST FIX: usesStandaloneA4s(deployConfig) ignores AUTOSCALER_ENABLED,
+            // causing an infinite defer loop when disabling autoscaling on a STATELESS
+            // standalone A4S deployment (override removal triggers DiffType.SCALE -> defer).
             if (!scaled
                     && diffType == DiffType.SCALE
                     && usesStandaloneA4s(deployConfig)

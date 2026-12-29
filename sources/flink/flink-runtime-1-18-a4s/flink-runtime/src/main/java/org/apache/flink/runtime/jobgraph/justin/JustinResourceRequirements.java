@@ -96,6 +96,9 @@ public class JustinResourceRequirements implements Serializable {
      *     vertex
      * @return a list of validation errors
      */
+    // AGENT NOTE: MUST FIX: Allows `-1` lower/upper bounds in stored requirements
+    // (ResourceCounter.add(profile, -1) drops vertex slots) and never validates that
+    // ResourceProfile is non-null when !defaultSlot.
     public static List<String> validate(
             JustinResourceRequirements justinResourceRequirements,
             Map<JobVertexID, Integer> maxParallelismPerVertex) {

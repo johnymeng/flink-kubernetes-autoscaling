@@ -168,6 +168,8 @@ public final class IOMetricsInfo {
                 && recordsReadComplete == that.recordsReadComplete
                 && recordsWritten == that.recordsWritten
                 && recordsWrittenComplete == that.recordsWrittenComplete
+                // AGENT NOTE: MUST FIX: Uses `==` reference identity on boxed Long / Double
+                // fields instead of Objects.equals(...).
                 && accumulatedBackpressured == that.accumulatedBackpressured
                 && accumulatedBusy == that.accumulatedBusy
                 && accumulatedIdle == that.accumulatedIdle;

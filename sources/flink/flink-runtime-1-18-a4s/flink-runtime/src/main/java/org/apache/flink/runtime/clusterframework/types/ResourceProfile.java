@@ -27,6 +27,9 @@ import org.apache.flink.configuration.MemorySize;
 import org.apache.flink.runtime.externalresource.ExternalResourceUtils;
 import org.apache.flink.util.Preconditions;
 
+// AGENT NOTE: MUST FIX: Unshaded com.fasterxml.jackson imports are ignored by Flink's
+// shaded Jackson ObjectMapper (making @JsonIgnore / @JsonIgnoreProperties inert), and
+// `totalMemory` / `operatorsMemory` below are dead mutable fields.
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 
@@ -265,6 +268,10 @@ public class ResourceProfile implements Serializable {
         return Collections.unmodifiableMap(extendedResources);
     }
 
+    // AGENT NOTE: MUST FIX: Thread.currentThread().getStackTrace() is allocated
+    // unconditionally before checking `this.equals(UNKNOWN)` on every getter / isMatching()
+    // hot-path call. Also missing @JsonCreator singleton restoration causes Jackson-decoded
+    // UNKNOWN (`!= UNKNOWN`) to corrupt DefaultDeclarativeSlotPool.reserveFreeSlot().
     private void throwUnsupportedOperationExceptionIfUnknown() {
         StackTraceElement[] stElements = Thread.currentThread().getStackTrace();
         if (this.equals(UNKNOWN)

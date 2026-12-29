@@ -473,6 +473,10 @@ public class EmbeddedRocksDBStateBackend extends AbstractManagedMemoryStateBacke
         if (sharedResources != null) {
             LOG.info("Obtained shared RocksDB cache of size {} bytes", sharedResources.getSize());
         }
+        // AGENT NOTE: MUST FIX: Passes raw nativeMetricOptions.isStatisticsEnabled() before
+        // RocksDBOptionsFactory.createNativeMetricsOptions(...) runs (via
+        // getMemoryWatcherOptions below), so factory-added ticker metrics silently miss
+        // Statistics allocation and never register.
         final RocksDBResourceContainer resourceContainer =
                 createOptionsAndResourceContainer(
                         sharedResources,
@@ -517,6 +521,9 @@ public class EmbeddedRocksDBStateBackend extends AbstractManagedMemoryStateBacke
                                         .isSlotScoped()
                         ? sharedResources.getResourceHandle()
                         : null;
+        // AGENT NOTE: MUST FIX: Checks raw nativeMetricOptions instead of factory-mutated
+        // options, silently skipping A4S_SLOT_BLOCK_CACHE / A4S_SLOT_BLOCK_CACHE_USAGE when
+        // enabled via RocksDBOptionsFactory.
         if (slotCache != null
                 && nativeMetricOptions
                         .getProperties()

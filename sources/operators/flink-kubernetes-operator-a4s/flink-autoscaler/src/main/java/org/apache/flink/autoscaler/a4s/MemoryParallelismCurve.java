@@ -127,6 +127,11 @@ public class MemoryParallelismCurve {
     }
 
     /** Solve the cache requirement per task, retaining only candidates supported by the curve. */
+    // AGENT NOTE: MUST FIX: Missing observedParallelism <= 0 validation (produces
+    // Infinity/negative MB), and divides operator-wide `point.getCacheSizeBytes()` by
+    // `observedParallelism` instead of candidate `parallelism` (over-allocates on scale-out
+    // and under-allocates on scale-in; diverges from A4sPolicy Mode.CACHE and
+    // Mode.LEGACY_SLOT_RESERVATION).
     public static MemoryParallelismCurve forBlockAccessCost(
             double targetRecordsPerSecond,
             BlockAccessCost cost,
@@ -207,6 +212,10 @@ public class MemoryParallelismCurve {
 
             // It's impossible to achieve the desired throughput with the given parallelism and hit
             // latency
+            // AGENT NOTE: MUST FIX: Dead in production (superseded by forBlockAccessCost, kept
+            // only for scripts/a4s/CompareLegacyA4s.java and tests). Still throws on first
+            // infeasible low p (e.g. p=1 at >= 200k rec/s), crashing even when higher p are
+            // feasible; also unvalidated NaN/negative throughput and min > max.
             if (maximumMissRate <= 0) {
                 throw new IllegalStateException(
                         String.format(
@@ -227,6 +236,8 @@ public class MemoryParallelismCurve {
                 maximumMissRate = 1.0;
             }
 
+            // AGENT NOTE: MUST FIX: Dead in production (superseded by forBlockAccessCost, which
+            // repeats this `/ observedParallelism` divisor instead of candidate `parallelism`).
             double cacheBytesPerTask =
                     mrc.leastMemoryBytesForMissRate(maximumMissRate) / observedParallelism;
             builder.addPoint(parallelism, cacheBytesPerTask / (1024.0 * 1024.0));

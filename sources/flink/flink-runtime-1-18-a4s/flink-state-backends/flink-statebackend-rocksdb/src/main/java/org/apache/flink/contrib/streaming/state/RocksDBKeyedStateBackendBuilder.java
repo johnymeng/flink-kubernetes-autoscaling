@@ -405,6 +405,10 @@ public class RocksDBKeyedStateBackendBuilder<K> extends AbstractKeyedStateBacken
             RocksDBOperationUtils.addColumnFamilyOptionsToCloseLater(
                     columnFamilyOptions, defaultColumnFamilyHandle);
             IOUtils.closeQuietly(defaultColumnFamilyHandle);
+            // AGENT NOTE: MUST FIX: If restoreOperation.restore() throws after opening DB and
+            // registering nativeMetricMonitor, local nativeMetricMonitor is still null. State
+            // ColumnFamilyHandles are freed below BEFORE restoreOperation.close() stops
+            // rocksHandle.nativeMetricMonitor -> ViewUpdater can read freed CF handles (UAF).
             IOUtils.closeQuietly(nativeMetricMonitor);
             for (RocksDBKeyedStateBackend.RocksDbKvStateInfo kvStateInfo :
                     kvStateInformation.values()) {

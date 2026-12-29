@@ -135,6 +135,8 @@ public class MetricNames {
     // FLIP-27 for split enumerator
     public static final String UNASSIGNED_SPLITS = "unassignedSplits";
 
+    // AGENT NOTE: MUST FIX: Dead code — these 11 A4S constants (VERTEX_PARALLELISM through
+    // TASK_MEMORY_TOTAL_USED) have zero references anywhere in `sources/`.
     // A4S metrics for Memory Parallelism Curves
     public static final String VERTEX_PARALLELISM = "parallelism";
     public static final String VERTEX_MAX_PARALLELISM = "maxParallelism";

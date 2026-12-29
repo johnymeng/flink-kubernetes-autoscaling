@@ -33,6 +33,7 @@ public class SlotSharingGroupIDDeserializer extends StdDeserializer<SlotSharingG
     private static final long serialVersionUID = -2908308366715321301L;
 
     protected SlotSharingGroupIDDeserializer() {
+        // AGENT NOTE: MUST FIX: Passes JobVertexID.class instead of SlotSharingGroupId.class.
         super(JobVertexID.class);
     }
 
