@@ -51,7 +51,8 @@ public class SubtaskExecutionAttemptDetailsInfoTest
                         random.nextBoolean(),
                         Math.abs(random.nextLong()),
                         Math.abs(random.nextLong()),
-                        Math.abs(random.nextDouble()));
+                        Math.abs(random.nextDouble()),
+                        123456789L);
 
         final Map<ExecutionState, Long> statusDuration = new HashMap<>();
         statusDuration.put(ExecutionState.CREATED, 10L);

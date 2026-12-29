@@ -84,8 +84,14 @@ MPLBACKEND=Agg python3 experiments/plot_run.py --query q8 \
 
 The forecast pairs record the exact issue time, horizon, runtime attempts,
 physical cache capacity, applied slot allocation, and covered seconds. The
-scorer uses the actual counter observation times and apportions compatible
-deltas by the fractional interval at each window boundary. It leaves
+scorer uses `metrics.read-records-sample-time` from the updated runtime.
+This is the JobManager fetch batch start in epoch milliseconds. Individual
+worker reads may occur later. The scorer apportions compatible deltas by
+the fractional interval at each window boundary. All subtasks must report
+the same batch and consecutive batches must advance. The
+`join_counter_coverage` column flags missing timestamps in older archives
+as `unverified-counter-freshness` and repeated or mixed batches as
+`stale-counter`. Equal counters in two fresh batches give a measured zero. It leaves
 the realized rate blank after an attempt, cache or allocation change, a
 counter reset or coverage gap, or when the horizon extends past cutoff.
 The chart displays the latest eligible forecast from each grid bucket at

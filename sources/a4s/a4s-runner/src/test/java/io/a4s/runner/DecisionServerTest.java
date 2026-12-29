@@ -19,6 +19,9 @@ package io.a4s.runner;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.a4s.api.CachePoint;
 import io.a4s.api.EvaluationRequest;
 import io.a4s.api.MigrationEstimate;
@@ -676,6 +679,90 @@ class DecisionServerTest {
                 hold.await();
             }
         }
+    }
+
+    @Test
+    void rejectsAFeasibleButUnselectedCacheRescale() throws Exception {
+        var policy = new A4sPolicy();
+        var fixture = EXAMPLE_JSON.replace("134217728", "536870912")
+                .replace("1073741824", "4294967296")
+                .replace("\"cpuBudgetCores\": 6", "\"cpuBudgetCores\": 8");
+        var original = decode(fixture);
+        var changed = decode(fixture.replace("\"startingParallelism\": 4", "\"startingParallelism\": 8"));
+        var plan = policy.evaluate(changed);
+        assertEquals(ScalingPlan.Action.NO_CHANGE, policy.evaluate(original).action);
+        assertEquals(ScalingPlan.Action.RESCALE, plan.action);
+        assertTrue(policy.isApplicable(changed, plan, 10_002));
+        assertFalse(policy.isApplicable(original, plan, 10_002));
+    }
+
+    @Test
+    void rejectsAnIncorrectRetryCount() throws Exception {
+        var policy = new A4sPolicy();
+        var request = decode(EXAMPLE_JSON);
+        var plan = policy.evaluate(request);
+        assertEquals(2, plan.attempts);
+        var json = new String(Wire.encode(plan), StandardCharsets.UTF_8);
+        var changed = json.replace("\"attempts\":2", "\"attempts\":1");
+        assertNotEquals(json, changed);
+        assertFalse(policy.isApplicable(request,
+                Wire.decode(changed.getBytes(StandardCharsets.UTF_8), ScalingPlan.class), 10_002));
+    }
+
+    @Test
+    void spendsTheLastCoreOnTheOperatorExceedingItsReservationLimit() throws Exception {
+        var mapper = new JsonMapper();
+        var fixture = mapper.readTree(Files.readString(Path.of("../examples/legacy-retry.json")));
+        ((ObjectNode) fixture.get("constraints")).put("cpuBudgetCores", 3);
+        var operators = (ArrayNode) fixture.at("/snapshot/operators");
+        var a = (ObjectNode) operators.get(0);
+        a.put("maxParallelism", 2);
+        var b = a.deepCopy();
+        // A saves 400 MiB by scaling, B saves only 300 MiB but exceeds the 600 MiB cap.
+        a.put("operatorId", "a");
+        b.put("operatorId", "b");
+        ((ObjectNode) a.at("/missRateCurve/1")).put("capacityBytes", 500 * 1024 * 1024);
+        ((ObjectNode) b.at("/missRateCurve/0")).put("capacityBytes", 400 * 1024 * 1024);
+        var policy = new A4sPolicy();
+        for (var order : List.of(List.of(a, b), List.of(b, a))) {
+            operators.removeAll().addAll(order);
+            var request = decode(fixture.toString());
+            var plan = policy.evaluate(request);
+            assertEquals(ScalingPlan.Action.RESCALE, plan.action);
+            assertEquals(2, plan.attempts);
+            var first = plan.operators.get("a").target;
+            var second = plan.operators.get("b").target;
+            assertEquals(1, first.parallelism);
+            assertEquals(2, second.parallelism);
+            assertEquals(516L * 1024 * 1024, first.managedMemoryPerTaskBytes);
+            assertEquals(416L * 1024 * 1024, second.managedMemoryPerTaskBytes);
+            assertTrue(policy.isApplicable(request, plan, 10_002));
+        }
+    }
+
+    @Test
+    void convertsAggregateCacheAtObservedParallelismBeforeCheckingSlotLimits() throws Exception {
+        var fixture = new JsonMapper().readTree(
+                Files.readString(Path.of("../examples/legacy-retry.json")));
+        var join = (ObjectNode) fixture.at("/snapshot/operators/0");
+        ((ObjectNode) join.get("current")).put("parallelism", 4);
+        join.put("startingParallelism", 5).put("maxParallelism", 5);
+        ((ObjectNode) join.at("/missRateCurve/0")).put("capacityBytes", 640 * 1024 * 1024);
+        var policy = new A4sPolicy();
+        var request = decode(fixture.toString());
+        var plan = policy.evaluate(request);
+        assertEquals(ScalingPlan.Action.RESCALE, plan.action);
+        var decision = plan.operators.get("join");
+        assertEquals(5, decision.target.parallelism);
+        assertEquals(640L * 1024 * 1024, decision.modeledMinimumTotalCacheBytes);
+        assertEquals(176L * 1024 * 1024, decision.target.managedMemoryPerTaskBytes);
+        assertTrue(policy.isApplicable(request, plan, 10_002));
+
+        // An override cannot hide an excessive modeled per-task requirement.
+        ((ObjectNode) fixture.get("policy")).put("managedMemoryOverrideBytes", 128 * 1024 * 1024);
+        ((ObjectNode) fixture.get("constraints")).put("maxManagedMemoryPerTaskBytes", 175 * 1024 * 1024);
+        assertEquals(ScalingPlan.Action.INFEASIBLE_CONFIGURATION,
+                policy.evaluate(decode(fixture.toString())).action);
     }
 
     @Test

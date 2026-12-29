@@ -46,6 +46,14 @@ public class MutableIOMetrics extends IOMetrics {
     private boolean numRecordsInComplete = true;
     private boolean numRecordsOutComplete = true;
 
+    @Nullable private Long recordsInSampleTime;
+    private boolean hasAttempts;
+
+    @Nullable
+    public Long getRecordsInSampleTime() {
+        return recordsInSampleTime;
+    }
+
     public MutableIOMetrics() {
         super(0, 0, 0, 0, 0, 0, 0);
     }
@@ -78,6 +86,9 @@ public class MutableIOMetrics extends IOMetrics {
      */
     public void addIOMetrics(
             AccessExecution attempt, @Nullable MetricFetcher fetcher, String jobID, String taskID) {
+        boolean first = !hasAttempts;
+        hasAttempts = true;
+        recordsInSampleTime = null;
         if (attempt.getState().isTerminal()) {
             IOMetrics ioMetrics = attempt.getIOMetrics();
             if (ioMetrics != null) { // execAttempt is already finished, use final metrics stored in
@@ -97,13 +108,26 @@ public class MutableIOMetrics extends IOMetrics {
         } else { // execAttempt is still running, use MetricQueryService instead
             if (fetcher != null) {
                 fetcher.update();
-                MetricStore.ComponentMetricStore metrics =
-                        fetcher.getMetricStore()
-                                .getSubtaskAttemptMetricStore(
-                                        jobID,
-                                        taskID,
-                                        attempt.getParallelSubtaskIndex(),
-                                        attempt.getAttemptNumber());
+                MetricStore store = fetcher.getMetricStore();
+                MetricStore.ComponentMetricStore metrics;
+                String recordsIn;
+                // The returned metric map is a live view. Read the counter and its batch
+                // under the same lock used when installing a worker's metric dump.
+                synchronized (store) {
+                    metrics =
+                            store.getSubtaskAttemptMetricStore(
+                                    jobID,
+                                    taskID,
+                                    attempt.getParallelSubtaskIndex(),
+                                    attempt.getAttemptNumber());
+                    recordsIn =
+                            metrics == null
+                                    ? null
+                                    : metrics.getMetric(MetricNames.IO_NUM_RECORDS_IN);
+                    if (first && recordsIn != null) {
+                        recordsInSampleTime = metrics.getRecordsInSampleTime();
+                    }
+                }
                 if (metrics != null) {
                     /**
                      * We want to keep track of missing metrics to be able to make a difference
@@ -124,11 +148,10 @@ public class MutableIOMetrics extends IOMetrics {
                                 Long.valueOf(metrics.getMetric(MetricNames.IO_NUM_BYTES_OUT));
                     }
 
-                    if (metrics.getMetric(MetricNames.IO_NUM_RECORDS_IN) == null) {
+                    if (recordsIn == null) {
                         this.numRecordsInComplete = false;
                     } else {
-                        this.numRecordsIn +=
-                                Long.valueOf(metrics.getMetric(MetricNames.IO_NUM_RECORDS_IN));
+                        this.numRecordsIn += Long.parseLong(recordsIn);
                     }
 
                     if (metrics.getMetric(MetricNames.IO_NUM_RECORDS_OUT) == null) {

@@ -19,7 +19,10 @@
 package org.apache.flink.runtime.rest.messages.job.metrics;
 
 import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.annotation.JsonCreator;
+import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.annotation.JsonInclude;
 import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.annotation.JsonProperty;
+
+import javax.annotation.Nullable;
 
 import java.util.Objects;
 
@@ -81,6 +84,38 @@ public final class IOMetricsInfo {
     @JsonProperty(FIELD_NAME_ACC_BUSY)
     private final double accumulatedBusy;
 
+    @Nullable
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @JsonProperty("read-records-sample-time")
+    private final Long recordsReadSampleTime;
+
+    public IOMetricsInfo(
+            long bytesRead,
+            boolean bytesReadComplete,
+            long bytesWritten,
+            boolean bytesWrittenComplete,
+            long recordsRead,
+            boolean recordsReadComplete,
+            long recordsWritten,
+            boolean recordsWrittenComplete,
+            long accumulatedBackpressured,
+            long accumulatedIdle,
+            double accumulatedBusy) {
+        this(
+                bytesRead,
+                bytesReadComplete,
+                bytesWritten,
+                bytesWrittenComplete,
+                recordsRead,
+                recordsReadComplete,
+                recordsWritten,
+                recordsWrittenComplete,
+                accumulatedBackpressured,
+                accumulatedIdle,
+                accumulatedBusy,
+                null);
+    }
+
     @JsonCreator
     public IOMetricsInfo(
             @JsonProperty(FIELD_NAME_BYTES_READ) long bytesRead,
@@ -93,7 +128,9 @@ public final class IOMetricsInfo {
             @JsonProperty(FIELD_NAME_RECORDS_WRITTEN_COMPLETE) boolean recordsWrittenComplete,
             @JsonProperty(FIELD_NAME_ACC_BACK_PRESSURE) long accumulatedBackpressured,
             @JsonProperty(FIELD_NAME_ACC_IDLE) long accumulatedIdle,
-            @JsonProperty(FIELD_NAME_ACC_BUSY) double accumulatedBusy) {
+            @JsonProperty(FIELD_NAME_ACC_BUSY) double accumulatedBusy,
+            @Nullable @JsonProperty("read-records-sample-time") Long recordsReadSampleTime) {
+        this.recordsReadSampleTime = recordsReadSampleTime;
         this.bytesRead = bytesRead;
         this.bytesReadComplete = bytesReadComplete;
         this.bytesWritten = bytesWritten;
@@ -164,6 +201,7 @@ public final class IOMetricsInfo {
                 && bytesReadComplete == that.bytesReadComplete
                 && bytesWritten == that.bytesWritten
                 && bytesWrittenComplete == that.bytesWrittenComplete
+                && Objects.equals(recordsReadSampleTime, that.recordsReadSampleTime)
                 && recordsRead == that.recordsRead
                 && recordsReadComplete == that.recordsReadComplete
                 && recordsWritten == that.recordsWritten

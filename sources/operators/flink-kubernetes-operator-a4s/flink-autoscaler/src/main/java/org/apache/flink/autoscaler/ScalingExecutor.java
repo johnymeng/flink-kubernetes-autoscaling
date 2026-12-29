@@ -208,8 +208,11 @@ public class ScalingExecutor<KEY, Context extends JobAutoScalerContext<KEY>> {
         ScalingPlan plan = null;
         long evaluationStart = System.nanoTime();
         if (a4sEnabled && !standaloneA4s) {
-            var decisions =
-                    new A4S(jobTopology, evaluatedMetrics, scalingSummaries).makeDecision(conf);
+            Map<JobVertexID, A4S.Decision> decisions =
+                    Flink118A4sAdapter.usesManagedRocksDbMemory(conf)
+                            ? new A4S(jobTopology, evaluatedMetrics, scalingSummaries)
+                                    .makeDecision(conf)
+                            : Map.of();
             if (!decisions.isEmpty() || !scalingSummaries.isEmpty()) {
                 var currentRequirements =
                         currentLayout == null ? readResourceRequirements(context) : currentLayout;

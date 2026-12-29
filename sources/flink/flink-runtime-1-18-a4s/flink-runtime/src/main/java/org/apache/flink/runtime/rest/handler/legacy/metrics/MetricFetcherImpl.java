@@ -254,11 +254,13 @@ public class MetricFetcherImpl<T extends RestfulGateway> implements MetricFetche
             final MetricQueryServiceGateway queryServiceGateway) {
         LOG.debug("Query metrics for {}.", queryServiceGateway.getAddress());
 
+        // update() starts no new batch until every query in this batch completes.
+        final long batchStartMillis = getLastUpdateTime();
         return queryServiceGateway
                 .queryMetrics(timeout)
                 .thenComposeAsync(
                         (MetricDumpSerialization.MetricSerializationResult result) -> {
-                            metrics.addAll(deserializer.deserialize(result));
+                            metrics.addAll(deserializer.deserialize(result), batchStartMillis);
                             return FutureUtils.completedVoidFuture();
                         },
                         executor);

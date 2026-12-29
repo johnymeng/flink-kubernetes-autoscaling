@@ -13,6 +13,9 @@ runtime:
     - A4SAggregatedMetricsResponseBodyTest
     - MetricDumpSerializerTest
     - MetricQueryServiceTest
+    - MetricFetcherTest
+    - MetricStoreTest
+    - SubtaskExecutionAttemptDetailsInfoTest
     - JustinResourceRequirementsSerializationTest
     - JustinResourceRequirementsHandlerTest
     - JustinSlotAssignerTest

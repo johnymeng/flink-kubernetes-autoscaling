@@ -48,6 +48,36 @@ class MetricStoreTest {
     private static final JobID JOB_ID = new JobID();
 
     @Test
+    void counterTimeAdvancesOnlyForTheAttemptThatReportedIt() {
+        MetricStore store = new MetricStore();
+        QueryScopeInfo.TaskQueryScopeInfo task =
+                new QueryScopeInfo.TaskQueryScopeInfo("job", "vertex", 0, 1, "");
+        QueryScopeInfo.TaskQueryScopeInfo retry =
+                new QueryScopeInfo.TaskQueryScopeInfo("job", "vertex", 0, 2, "");
+        MetricDump counter = new MetricDump.CounterDump(task, MetricNames.IO_NUM_RECORDS_IN, 42);
+        store.addAll(Collections.singletonList(counter), 1000L);
+        store.addAll(
+                Arrays.asList(
+                        new MetricDump.CounterDump(task, MetricNames.IO_NUM_RECORDS_OUT, 9),
+                        new MetricDump.CounterDump(retry, MetricNames.IO_NUM_RECORDS_IN, 0)),
+                2000L);
+        assertThat(
+                        store.getSubtaskAttemptMetricStore("job", "vertex", 0, 1)
+                                .getRecordsInSampleTime())
+                .isEqualTo(1000L);
+        assertThat(
+                        store.getSubtaskAttemptMetricStore("job", "vertex", 0, 2)
+                                .getRecordsInSampleTime())
+                .isEqualTo(2000L);
+        // An unchanged count in a fresh batch is proof of a measured zero rate.
+        store.addAll(Collections.singletonList(counter), 3000L);
+        assertThat(
+                        store.getSubtaskAttemptMetricStore("job", "vertex", 0, 1)
+                                .getRecordsInSampleTime())
+                .isEqualTo(3000L);
+    }
+
+    @Test
     void testAdd() {
         MetricStore store = setupStore(new MetricStore());
 

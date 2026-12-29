@@ -40,6 +40,7 @@ import org.rocksdb.RocksDBException;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -272,10 +273,9 @@ class RocksDBNativeMetricMonitorTest {
                         OPERATOR_NAME);
         RocksDBNativeMetricOptions options = new RocksDBNativeMetricOptions();
         options.enableStackDistanceHistogram();
+        AtomicLong references = new AtomicLong(41);
         try (LRUCache cache =
                         new LRUCache(8L << 20) {
-                            private long references = 41;
-
                             @Override
                             public long[] getShardsMrcHistogram() {
                                 return new long[0];
@@ -291,9 +291,7 @@ class RocksDBNativeMetricMonitorTest {
 
                             @Override
                             public long getQuickMRCReferenceCount() {
-                                long count = references;
-                                references += 15;
-                                return count;
+                                return references.getAndAdd(15);
                             }
                         };
                 RocksDBNativeMetricMonitor monitor =
@@ -314,19 +312,27 @@ class RocksDBNativeMetricMonitorTest {
             assertThat(second.getCumulativeReferences()).isEqualTo(56);
             assertThat(second.getReferenceEpoch()).isEqualTo(first.getReferenceEpoch());
 
+            // An exclusive cache can still supply a curve without the optional reference count.
+            references.set(-1);
+            view.update();
+            StackDistanceHistogram exclusive =
+                    StackDistanceHistogram.fromMetricString(view.getValue());
+            assertThat(exclusive.getTotalFrequency()).isEqualTo(300);
+            assertThat(exclusive.getCumulativeReferences()).isNull();
+
             try (RocksDBNativeMetricMonitor shared =
                     new RocksDBNativeMetricMonitor(
-                            new RocksDBNativeMetricOptions(),
-                            group,
-                            rocksDBExtension.getRocksDB(),
-                            null,
-                            cache)) {
-                StackDistanceHistogram unattributable =
-                        StackDistanceHistogram.fromMetricString(view.getValue());
-                assertThat(unattributable.getTotalFrequency()).isEqualTo(300);
-                assertThat(unattributable.getCumulativeReferences()).isNull();
-                assertThat(unattributable.getReferenceEpoch()).isNull();
+                            options, group, rocksDBExtension.getRocksDB(), null, cache)) {
+                RocksDBNativeMetricMonitor.RocksDBStackDistanceHistogramView peerView =
+                        shared.new RocksDBStackDistanceHistogramView(cache);
+                assertThat(view.getValue()).isEmpty();
+                view.update();
+                peerView.update();
+                assertThat(view.getValue()).isEmpty();
+                assertThat(peerView.getValue()).isEmpty();
             }
+            view.update();
+            assertThat(view.getValue()).isEmpty();
         }
     }
 

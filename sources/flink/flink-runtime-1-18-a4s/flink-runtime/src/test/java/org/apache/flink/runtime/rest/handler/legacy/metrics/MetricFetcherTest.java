@@ -29,10 +29,17 @@ import org.apache.flink.metrics.Meter;
 import org.apache.flink.metrics.SimpleCounter;
 import org.apache.flink.metrics.util.TestHistogram;
 import org.apache.flink.runtime.clusterframework.types.ResourceID;
+import org.apache.flink.runtime.execution.ExecutionState;
+import org.apache.flink.runtime.executiongraph.ArchivedExecution;
+import org.apache.flink.runtime.executiongraph.ExecutionGraphTestUtils;
+import org.apache.flink.runtime.jobgraph.JobVertexID;
 import org.apache.flink.runtime.messages.webmonitor.MultipleJobsDetails;
+import org.apache.flink.runtime.metrics.MetricNames;
 import org.apache.flink.runtime.metrics.dump.MetricDumpSerialization;
 import org.apache.flink.runtime.metrics.dump.QueryScopeInfo;
 import org.apache.flink.runtime.metrics.dump.TestingMetricQueryServiceGateway;
+import org.apache.flink.runtime.rest.messages.job.SubtaskExecutionAttemptDetailsInfo;
+import org.apache.flink.runtime.rest.util.RestMapperUtils;
 import org.apache.flink.runtime.webmonitor.RestfulGateway;
 import org.apache.flink.runtime.webmonitor.TestingRestfulGateway;
 import org.apache.flink.runtime.webmonitor.retriever.GatewayRetriever;
@@ -40,6 +47,9 @@ import org.apache.flink.runtime.webmonitor.retriever.MetricQueryServiceGateway;
 import org.apache.flink.util.TestLoggerExtension;
 import org.apache.flink.util.concurrent.Executors;
 import org.apache.flink.util.concurrent.FutureUtils;
+
+import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.databind.JsonNode;
+import org.apache.flink.shaded.jackson2.com.fasterxml.jackson.databind.ObjectMapper;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -58,6 +68,40 @@ import static org.assertj.core.api.Assertions.assertThat;
 /** Tests for the MetricFetcher. */
 @ExtendWith(TestLoggerExtension.class)
 class MetricFetcherTest {
+    private static final JobVertexID INPUT_VERTEX = new JobVertexID();
+
+    @Test
+    void repeatedRestReadsRetainTheOriginalCounterBatch() throws Exception {
+        JobID job = new JobID();
+        MetricFetcher fetcher =
+                createMetricFetcherWithServiceGateways(
+                        job, ResourceID.generate(), Time.seconds(10L), 60000L, 0, null);
+        ArchivedExecution execution =
+                new ArchivedExecution(
+                        null,
+                        null,
+                        ExecutionGraphTestUtils.createExecutionAttemptId(INPUT_VERTEX),
+                        ExecutionState.RUNNING,
+                        null,
+                        null,
+                        null,
+                        new long[ExecutionState.values().length],
+                        new long[ExecutionState.values().length]);
+        ObjectMapper mapper = RestMapperUtils.getStrictObjectMapper();
+        fetcher.update();
+        long batch = fetcher.getLastUpdateTime();
+        assertThat(batch).isPositive();
+        for (int i = 0; i < 2; i++) {
+            SubtaskExecutionAttemptDetailsInfo details =
+                    SubtaskExecutionAttemptDetailsInfo.create(
+                            execution, fetcher, job, INPUT_VERTEX, null);
+            JsonNode metrics = mapper.readTree(mapper.writeValueAsBytes(details)).path("metrics");
+            assertThat(metrics.path("read-records-complete").asBoolean()).isTrue();
+            assertThat(metrics.path("read-records").asLong(-1)).isZero();
+            assertThat(metrics.path("read-records-sample-time").asLong(-1)).isEqualTo(batch);
+        }
+    }
+
     @Test
     void testUpdate() {
         final Time timeout = Time.seconds(10L);
@@ -124,6 +168,12 @@ class MetricFetcherTest {
         Map<Histogram, Tuple2<QueryScopeInfo, String>> histograms = new HashMap<>();
         Map<Meter, Tuple2<QueryScopeInfo, String>> meters = new HashMap<>();
 
+        counters.put(
+                new SimpleCounter(),
+                new Tuple2<>(
+                        new QueryScopeInfo.TaskQueryScopeInfo(
+                                jobID.toString(), INPUT_VERTEX.toString(), 0, 0, ""),
+                        MetricNames.IO_NUM_RECORDS_IN));
         SimpleCounter c1 = new SimpleCounter();
         SimpleCounter c2 = new SimpleCounter();
         SimpleCounter c3 = new SimpleCounter();
