@@ -8,6 +8,7 @@
 - Azure session started at 18:54:57 UTC with an independent 45-minute deallocation timer. The fixed-P Q8 control finished with checkpoint 20 and independently matched all61,850 oracle rows; original collector falsely timed out on terminal Justin500 and its failed receipt is retained. Both estimator forced transitions are qualified: exactly 167,750 committed rows each, all four source offsets restored from checkpoint 12, post-scale checkpoints complete, and about 6.5 seconds request-to-roster in these small-state controls. SHARDS retained one independently qualified canceled-writer temporary orphan; original failure receipt preserved. Capacity calibration and adaptive results are pending. Evidence lives in `outputs/azure-shards-quickmrc-suite-20261203/`; do not treat source/build tests as experiments.
 - As of December 11, repeated Q8 capacity checks have not found a reliable load at which one join task falls behind and two can catch up with the protocol's margin. There is still no calibrated memory floor or matched adaptive result. The [December 11 handoff](shards-20261211-progress.md) summarizes the runs and the checkpoint-mode configuration mistake.
 - Local verification on December 11: 20 Q8/comparison Python tests, 10 generality Python tests and 4 cloud-renderer Python tests passed, in addition to the 27 Java tests above. No new Azure trial or image build was run for this plan update.
+- The read-mostly locality experiment subsequently completed both fixed allocations, both forced restores, and the four adaptive trials. The larger fixed cache reduced expanded-phase work per record. SHARDS made larger autonomous increases than QuickMRC, but its final increases arrived only 15 and 8 seconds before input stopped; a sustained service benefit was not established. All eight live trials passed exact output. See the [locality pilot result](../../outputs/locality-adaptive-qu-20261211223255/RESULT.md). The VM is deallocated; Q8, Q5 and the separate no-locality-change comparison remain open.
 
 ## Decision, 2026-12-11: stop the open-ended Q8 search
 
@@ -16,6 +17,8 @@ next.** Spend at most two new short Q8 runs on the specific check below.
 Then either use a clearly supported remedy or move the primary experiment to
 the controlled locality workload. Do not continue changing one rate, window
 or checkpoint interval at a time without a stated question and stopping point.
+
+Be realistic about next experiment steps. Hill climbing by "changing a parameter by 0.01" is useless and slowing us down. Be bolder with experiments.
 
 ### What the existing data says about hardware
 

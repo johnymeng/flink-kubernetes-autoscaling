@@ -27,7 +27,7 @@ IDS = {
 def manifest(a, release):
     root = '/a4s-run-state'
     config = {
-        'taskmanager.numberOfTaskSlots': '7', 'taskmanager.cpu.cores': '3',
+        'taskmanager.numberOfTaskSlots': str(a.slots), 'taskmanager.cpu.cores': '3',
         'taskmanager.memory.managed.size': a.managed_memory,
         'state.backend': 'rocksdb', 'state.backend.rocksdb.memory.managed': 'true',
         'state.backend.rocksdb.a4s.mrc-estimator': a.estimator,
@@ -35,7 +35,9 @@ def manifest(a, release):
         'jobmanager.scheduler': 'adaptive', 'pipeline.max-parallelism': '128',
         'job.autoscaler.enabled': 'false', 'job.autoscaler.scaling.enabled': 'false',
         'kubernetes.operator.job.upgrade.inplace-scaling.enabled': 'true',
-        'execution.checkpointing.interval': '10s',
+        'execution.checkpointing.interval': a.checkpoint_interval,
+        'state.backend.incremental': 'true' if a.incremental else 'false',
+        'state.backend.rocksdb.use-direct-reads': 'true' if a.direct_reads else 'false',
         'high-availability': 'org.apache.flink.kubernetes.highavailability.KubernetesHaServicesFactory',
         'high-availability.storageDir': f'file://{root}/ha',
         'state.checkpoints.dir': f'file://{root}/checkpoints',
@@ -51,14 +53,21 @@ def manifest(a, release):
         'name': 'flink-main-container', 'volumeMounts': [mount], 'env': [
             {'name': 'FLINK_GENERALITY_RELEASE_GATE_PATH', 'value': root + '/release'},
             {'name': 'FLINK_GENERALITY_FINISH_GRACE_SECONDS', 'value': '45'}]}], 'volumes': [volume]}
-    args = ['--rate', str(a.rate), '--seconds', str(a.seconds), '--parallelism', str(a.parallelism),
+    args = ['--parallelism', str(a.parallelism),
             '--release-epoch-ms', str(release), '--output-path', f'file://{root}/output']
     if a.workload == 'q5':
-        args += ['--high-rate', str(a.high_rate), '--step-seconds', str(a.phase_seconds),
+        args += ['--rate', str(a.rate), '--seconds', str(a.seconds),
+                 '--high-rate', str(a.high_rate), '--step-seconds', str(a.phase_seconds),
                  '--auctions', str(a.expanded_keys), '--window-seconds', str(a.window_seconds),
                  '--slide-seconds', str(a.slide_seconds)]
+    elif a.access == 'cache':
+        args += ['--access', 'cache', '--rate', str(a.rate), '--load-rate', str(a.load_rate),
+                 '--hot-seconds', str(a.hot_seconds), '--expanded-seconds', str(a.expanded_seconds),
+                 '--hot-keys', str(a.hot_keys), '--expanded-keys', str(a.expanded_keys),
+                 '--value-bytes', str(a.value_bytes)]
     else:
-        args += ['--phase-seconds', str(a.phase_seconds), '--hot-keys', str(a.hot_keys),
+        args += ['--rate', str(a.rate), '--seconds', str(a.seconds),
+                 '--phase-seconds', str(a.phase_seconds), '--hot-keys', str(a.hot_keys),
                  '--expanded-keys', str(a.expanded_keys), '--value-bytes', str(a.value_bytes)]
     if a.mode == 'adaptive':
         config.update({'job.autoscaler.enabled': 'true', 'job.autoscaler.scaling.enabled': 'true',
@@ -77,7 +86,7 @@ def manifest(a, release):
         'spec': {'image': a.image, 'imagePullPolicy': 'IfNotPresent', 'flinkVersion': 'v1_18',
             'serviceAccount': a.service_account, 'flinkConfiguration': config,
             'jobManager': {'resource': {'cpu': 0.5, 'memory': '1600m'}},
-            'taskManager': {'resource': {'cpu': 3, 'memory': '3200m'}},
+            'taskManager': {'resource': {'cpu': 3, 'memory': a.tm_memory}},
             'podTemplate': {'spec': pod},
             'job': {'jarURI': a.jar_uri, 'entryClass': 'a4s.generality.Query5Variant' if a.workload == 'q5' else 'a4s.generality.LocalityWorkload',
                     'parallelism': a.parallelism, 'upgradeMode': 'last-state', 'args': args}}}
@@ -184,6 +193,18 @@ def main():
     p.add_argument('--timeout-seconds', type=int, default=480)
     p.add_argument('--port', type=int, default=18087)
     p.add_argument('--managed-memory', default='1024m')
+    p.add_argument('--slots', type=int, default=7)
+    p.add_argument('--tm-memory', default='3200m')
+    p.add_argument('--checkpoint-interval', default='10s')
+    p.add_argument('--incremental', action='store_true',
+        help='Enable RocksDB incremental checkpoints (the locality job does not hard-code a backend)')
+    p.add_argument('--direct-reads', action='store_true',
+        help='RocksDB O_DIRECT user reads so block-cache misses bypass the guest page cache')
+    p.add_argument('--access', choices=['cyclic', 'cache'], default='cyclic',
+        help='Locality access pattern: legacy cyclic rewrite, or read-mostly loaded cache test')
+    p.add_argument('--load-rate', type=int, default=5000)
+    p.add_argument('--hot-seconds', type=int, default=90)
+    p.add_argument('--expanded-seconds', type=int, default=180)
     p.add_argument('--host-root', default='/var/lib/a4s-runs')
     p.add_argument('--service-account', default='flink')
     p.add_argument('--helper-image', default='busybox:1.36')
@@ -206,6 +227,12 @@ def main():
         p.error('locality uses constant rate and expanded >= hot keys')
     if a.window_seconds % a.slide_seconds:
         p.error('window must be divisible by slide')
+    if a.access == 'cache':
+        if a.workload != 'locality' or min(a.load_rate, a.hot_seconds, a.expanded_seconds) <= 0:
+            p.error('cache access needs the locality workload and positive load/hot/expanded settings')
+        # Input duration: load phase plus the two constant-rate phases.
+        a.seconds = -(-a.expanded_keys // a.load_rate) + a.hot_seconds + a.expanded_seconds
+        a.phase_seconds = -(-a.expanded_keys // a.load_rate) + a.hot_seconds
     duration = a.seconds
     if a.mode == 'transition' and (a.parallelism != 1 or a.force_after >= duration):
         p.error('transition needs initial P=1 and force-after before input end')
@@ -445,11 +472,13 @@ def main():
             raise RuntimeError('Missing checkpoint triggered after last applied resource change')
         command(['exec', a.run_id + '-evidence', '--', 'test', '-d', '/a4s-run-state/output'])
         command(['cp', a.run_id + '-evidence:/a4s-run-state/output', str(out / 'committed-output')], timeout=90)
-        from oracle import verify, expected
+        from oracle import verify, expected, expected_cache
         if a.workload == 'q5':
             from q5_oracle import expected
             rows = expected(a.rate, a.seconds, a.expanded_keys, a.window_seconds,
                             a.slide_seconds, a.high_rate, a.phase_seconds)
+        elif a.access == 'cache':
+            rows = expected_cache(a.rate, a.hot_seconds, a.expanded_seconds, a.hot_keys, a.expanded_keys)
         else:
             rows = expected(a.rate, a.seconds, a.phase_seconds, a.hot_keys, a.expanded_keys)
         stop_log_followers()

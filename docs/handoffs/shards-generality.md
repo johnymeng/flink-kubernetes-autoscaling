@@ -2,15 +2,30 @@
 
 Prepared locally on 2026-12-03. No cloud resources were changed and no performance or restore result is claimed.
 
-**December 11 update:** This workload is now the first alternative if the
-limited Q8 output-path check does not identify a practical fix. Follow the
-qualification and 600-second cutoff in [the governing plan](shards-stateful-scaling-plan.md);
-the older 720-second examples below exceed that cutoff and must not be run as
-written. No live locality or Q5 result has been obtained.
+**December 11 update:** The [fixed locality pair](../../outputs/locality-high-20261211212947/RESULT.md)
+passed exact output at both cache sizes. At the same 3,000 records/s offer,
+the larger applied cache reduced the expanded phase's miss fraction and busy
+time per record. Both [restore controls](../../outputs/locality-transition-qu-20261211215017/RESULT.md)
+passed. In the [adaptive pilot](../../outputs/locality-adaptive-qu-20261211223255/RESULT.md)
+both estimators preserved output. SHARDS increased memory more substantially,
+but the largest actions did not leave time to establish a sustained service
+benefit. Q5 remains unqualified. Follow the 600-second cutoff in
+[the governing plan](shards-stateful-scaling-plan.md); the older 720-second
+examples below must not be run as written.
 
 ## Executable controlled workload
 
 `experiments/shards-comparison/generality` contains a standalone Java 11-targeted Flink 1.18.1 API workload. A fixed-parallelism-one checkpointed bounded source emits deterministic `(offset,key)` pairs on an open-loop wall-clock schedule. At a declared offset the accessed key population expands while offered rate remains constant. The keyed process reads and updates a configurable byte-array payload and a persistent per-key count, using stable descriptors and maximum parallelism 128. Source, state operator and sink use separate slot-sharing groups and stable UIDs. A checkpoint-rolled file sink emits `offset<TAB>key<TAB>count`.
+
+For the read-mostly locality qualification, use `--access cache`. This mode preloads
+the expanded key population, then reads first from the hot population and then from
+the expanded population at the same offered rate. Reads update the count but leave
+the payload untouched. Each read verifies the preloaded payload's length and key-bound
+CRC32C; missing state fails the job instead of being regenerated. The independent
+oracle verifies every output offset, key, and count separately. Analyze the two
+read phases separately from preload, boundary warm-up, and final drain. Check actual
+cache capacity, not just the managed-memory reservation, and require both a cache
+response and a service response before moving on to restore and adaptive trials.
 
 The default payload is 4096 bytes, initially 64 keys, expanding to 4096 keys: nominal payload populations are 256 KiB and 16 MiB. Those are logical values, not measured cache or RSS requirements. Byte content changes pseudorandomly per event to avoid all-zero compression dominating the size. This is a read/write workload with compaction cost, not an isolated read-only cache test. Tune workload intensity only through declared identical parameters across arms; do not infer memory pressure until SST/cache/flush measurements confirm it.
 
