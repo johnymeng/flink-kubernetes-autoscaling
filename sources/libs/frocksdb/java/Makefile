@@ -243,9 +243,10 @@ ifneq ($(DEBUG_LEVEL),0)
 	JAVAC_ARGS += -Xlint:deprecation -Xlint:unchecked
 endif
 
-# Using a Facebook AWS account for S3 storage. (maven.org has a history
-# of failing in Travis builds.)
-DEPS_URL?=https://rocksdb-deps.s3-us-west-2.amazonaws.com/jars
+# Using Meta's RocksDB GitHub release for mirrored third-party JARs.
+# (maven.org has a history of failing in CI builds, and the legacy
+# rocksdb-deps S3 bucket now returns 403.)
+DEPS_URL?=https://github.com/meta/rocksdb/releases/download/third-party-deps
 
 clean: clean-not-downloaded clean-downloaded
 
