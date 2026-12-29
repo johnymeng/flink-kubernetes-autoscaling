@@ -51,6 +51,10 @@ ShardsEstimator::ShardsEstimator(double sampling_rate, uint64_t hash_seed,
       hash_seed_(hash_seed),
       bin_bytes_(bin_bytes),
       max_distance_bytes_(max_distance_bytes),
+      // AGENT NOTE: MUST FIX: (max_distance_bytes + bin_bytes - 1) overflows uint64_t for
+      // large inputs (prefer 1 + (max_distance_bytes - 1) / bin_bytes), divides by zero
+      // before the body assert runs if bin_bytes == 0, asserts are compiled out in release
+      // builds, and num_bins_ + 1 has no upper bound against OOM.
       num_bins_((max_distance_bytes + bin_bytes - 1) / bin_bytes),
       hash_(hash),
       histogram_(num_bins_ + 1, 0) {
