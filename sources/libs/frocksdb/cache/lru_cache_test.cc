@@ -10,6 +10,7 @@
 #include <numeric>
 #include <string>
 #include <vector>
+
 #include "port/port.h"
 #include "test_util/testharness.h"
 
@@ -211,8 +212,8 @@ TEST_F(LRUCacheTest, QuickMRCHistogramTracksHitsAndGhostHits) {
   Insert("b");
   Insert("c");
 
-  ASSERT_TRUE(Lookup("a"));  // distance 3 -> bin 2
-  Insert("d");               // evicts "b" into ghost
+  ASSERT_TRUE(Lookup("a"));   // distance 3 -> bin 2
+  Insert("d");                // evicts "b" into ghost
   ASSERT_FALSE(Lookup("b"));  // ghost hit at distance 3 + 1 = 4 -> bin 3
   ASSERT_EQ(std::vector<uint64_t>({0, 0, 1, 1}), QuickMRCHistogram());
 

@@ -6,14 +6,16 @@
 // This file implements the "bridge" between Java and C++ for
 // ROCKSDB_NAMESPACE::LRUCache.
 
+#include "cache/lru_cache.h"
+
 #include <jni.h>
+
 #include <cstdint>
 #include <limits>
 #include <new>
 #include <stdexcept>
 #include <vector>
 
-#include "cache/lru_cache.h"
 #include "cache/shards_mrc_estimator.h"
 #include "include/org_rocksdb_LRUCache.h"
 
@@ -54,7 +56,8 @@ jlongArray ToJLongArray(JNIEnv* env, const std::vector<uint64_t>& values) {
   return result;
 }
 
-jlong WrapNewCache(JNIEnv* env, std::shared_ptr<ROCKSDB_NAMESPACE::Cache> cache) {
+jlong WrapNewCache(JNIEnv* env,
+                   std::shared_ptr<ROCKSDB_NAMESPACE::Cache> cache) {
   if (cache == nullptr) {
     ThrowJavaException(env, "java/lang/IllegalArgumentException",
                        "Invalid LRUCache parameters");
@@ -82,12 +85,11 @@ jlong Java_org_rocksdb_LRUCache_newLRUCache(JNIEnv* env, jclass /*jcls*/,
     return 0;
   }
   try {
-    return WrapNewCache(
-        env, ROCKSDB_NAMESPACE::NewLRUCache(
-                 static_cast<size_t>(jcapacity),
-                 static_cast<int>(jnum_shard_bits),
-                 static_cast<bool>(jstrict_capacity_limit),
-                 static_cast<double>(jhigh_pri_pool_ratio)));
+    return WrapNewCache(env, ROCKSDB_NAMESPACE::NewLRUCache(
+                                 static_cast<size_t>(jcapacity),
+                                 static_cast<int>(jnum_shard_bits),
+                                 static_cast<bool>(jstrict_capacity_limit),
+                                 static_cast<double>(jhigh_pri_pool_ratio)));
   } catch (const std::bad_alloc& e) {
     ThrowJavaException(env, "java/lang/OutOfMemoryError", e.what());
     return 0;
@@ -109,18 +111,18 @@ jlong Java_org_rocksdb_LRUCache_newLRUCacheWithQuickMRC(
   }
   try {
     return WrapNewCache(
-        env, ROCKSDB_NAMESPACE::NewLRUCache(
-                 static_cast<size_t>(jcapacity),
-                 static_cast<int>(jnum_shard_bits),
-                 static_cast<bool>(jstrict_capacity_limit),
-                 static_cast<double>(jhigh_pri_pool_ratio), nullptr,
-                 ROCKSDB_NAMESPACE::kDefaultToAdaptiveMutex,
-                 ROCKSDB_NAMESPACE::kDefaultCacheMetadataChargePolicy,
-                 static_cast<bool>(jquick_mrc_enabled),
-                 static_cast<uint32_t>(jquick_mrc_max_bucket_size),
-                 static_cast<uint32_t>(jquick_mrc_ghost_cache_multiplier),
-                 static_cast<double>(jquick_mrc_sampling_rate),
-                 static_cast<uint32_t>(jquick_mrc_histogram_bin_size)));
+        env,
+        ROCKSDB_NAMESPACE::NewLRUCache(
+            static_cast<size_t>(jcapacity), static_cast<int>(jnum_shard_bits),
+            static_cast<bool>(jstrict_capacity_limit),
+            static_cast<double>(jhigh_pri_pool_ratio), nullptr,
+            ROCKSDB_NAMESPACE::kDefaultToAdaptiveMutex,
+            ROCKSDB_NAMESPACE::kDefaultCacheMetadataChargePolicy,
+            static_cast<bool>(jquick_mrc_enabled),
+            static_cast<uint32_t>(jquick_mrc_max_bucket_size),
+            static_cast<uint32_t>(jquick_mrc_ghost_cache_multiplier),
+            static_cast<double>(jquick_mrc_sampling_rate),
+            static_cast<uint32_t>(jquick_mrc_histogram_bin_size)));
   } catch (const std::bad_alloc& e) {
     ThrowJavaException(env, "java/lang/OutOfMemoryError", e.what());
     return 0;
@@ -151,7 +153,7 @@ jlong Java_org_rocksdb_LRUCache_getQuickMRCReferenceCount(JNIEnv* env, jclass,
 }
 
 void Java_org_rocksdb_LRUCache_resetQuickMRCStats(JNIEnv* env, jclass /*jcls*/,
-                                                   jlong jhandle) {
+                                                  jlong jhandle) {
   ROCKSDB_NAMESPACE::Cache* cache = UnwrapCache(env, jhandle);
   if (cache == nullptr) {
     return;

@@ -2434,7 +2434,8 @@ Status BlockBasedTable::Get(const ReadOptions& read_options, const Slice& key,
                     biter.IsValuePinned() ? &biter : nullptr)) {
               if (get_context->State() == GetContext::GetState::kFound) {
                 does_referenced_key_exist = true;
-                referenced_data_size = biter.key().size() + biter.value().size();
+                referenced_data_size =
+                    biter.key().size() + biter.value().size();
               }
               done = true;
               break;

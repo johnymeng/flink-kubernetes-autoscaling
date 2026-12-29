@@ -136,10 +136,9 @@ LRUCacheShard::LRUCacheShard(size_t capacity, bool strict_capacity_limit,
     const double inv = std::ceil(1.0 / quick_mrc_sampling_rate_);
     constexpr double kMaxDenom =
         static_cast<double>(std::numeric_limits<uint32_t>::max());
-    quick_mrc_sampling_denominator_ =
-        (!std::isfinite(inv) || inv >= kMaxDenom)
-            ? std::numeric_limits<uint32_t>::max()
-            : static_cast<uint32_t>(inv);
+    quick_mrc_sampling_denominator_ = (!std::isfinite(inv) || inv >= kMaxDenom)
+                                          ? std::numeric_limits<uint32_t>::max()
+                                          : static_cast<uint32_t>(inv);
     if (quick_mrc_sampling_denominator_ == 0) {
       quick_mrc_sampling_denominator_ = 1;
     }

@@ -42,7 +42,8 @@ int main() {
     return 1;
   }
 
-  // Max-distance boundary that would overflow (max_distance_bytes + bin_bytes - 1).
+  // Max-distance boundary that would overflow (max_distance_bytes + bin_bytes -
+  // 1).
   ShardsEstimator max_dist(1.0, 0, std::numeric_limits<uint64_t>::max(),
                            std::numeric_limits<uint64_t>::max(), TestHash);
   if (max_dist.num_bins() != 1) {

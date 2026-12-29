@@ -13,20 +13,19 @@
 
 namespace ROCKSDB_NAMESPACE {
 
-// Legacy offline unscaled-distance prototype; prefer util/shards/shards_estimator.h
-// for online byte-distance MRC estimation.
+// Legacy offline unscaled-distance prototype; prefer
+// util/shards/shards_estimator.h for online byte-distance MRC estimation.
 ShardsMRC::ShardsMRC(double sampling_ratio, uint64_t num_bins,
                      uint64_t bin_size, uint64_t hash_seed)
     : sampling_ratio_(sampling_ratio),
-      threshold_(
-          !(sampling_ratio > 0.0)
-              ? 0
-              : (sampling_ratio >= 1.0
-                     ? std::numeric_limits<uint64_t>::max()
-                     : static_cast<uint64_t>(
-                           sampling_ratio *
-                           static_cast<double>(
-                               std::numeric_limits<uint64_t>::max())))),
+      threshold_(!(sampling_ratio > 0.0)
+                     ? 0
+                     : (sampling_ratio >= 1.0
+                            ? std::numeric_limits<uint64_t>::max()
+                            : static_cast<uint64_t>(
+                                  sampling_ratio *
+                                  static_cast<double>(
+                                      std::numeric_limits<uint64_t>::max())))),
       hash_seed_(hash_seed),
       scale_(!(sampling_ratio > 0.0)
                  ? 0.0

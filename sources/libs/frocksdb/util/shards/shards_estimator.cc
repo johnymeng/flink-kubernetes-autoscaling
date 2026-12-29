@@ -59,15 +59,14 @@ ShardsEstimator::ShardsEstimator(double sampling_rate, uint64_t hash_seed,
                                  uint64_t max_distance_bytes, Hash hash)
     : sampling_rate_(sampling_rate),
       // Same threshold as ShardsMRC, so both select the same blocks.
-      threshold_(
-          !(sampling_rate > 0.0)
-              ? 0
-              : (sampling_rate >= 1.0
-                     ? std::numeric_limits<uint64_t>::max()
-                     : static_cast<uint64_t>(
-                           sampling_rate *
-                           static_cast<double>(
-                               std::numeric_limits<uint64_t>::max())))),
+      threshold_(!(sampling_rate > 0.0)
+                     ? 0
+                     : (sampling_rate >= 1.0
+                            ? std::numeric_limits<uint64_t>::max()
+                            : static_cast<uint64_t>(
+                                  sampling_rate *
+                                  static_cast<double>(
+                                      std::numeric_limits<uint64_t>::max())))),
       hash_seed_(hash_seed),
       bin_bytes_(bin_bytes),
       max_distance_bytes_(max_distance_bytes),
