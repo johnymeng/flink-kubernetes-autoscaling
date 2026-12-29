@@ -12,3 +12,4 @@ __pycache__/
 experiment-data/
 experiments/*/results/
 build-context/
+/outputs/
