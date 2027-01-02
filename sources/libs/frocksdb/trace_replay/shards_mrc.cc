@@ -13,20 +13,28 @@
 
 namespace ROCKSDB_NAMESPACE {
 
+// Legacy offline unscaled-distance prototype; prefer
+// util/shards/shards_estimator.h for online byte-distance MRC estimation.
 ShardsMRC::ShardsMRC(double sampling_ratio, uint64_t num_bins,
                      uint64_t bin_size, uint64_t hash_seed)
     : sampling_ratio_(sampling_ratio),
-      threshold_(sampling_ratio >= 1.0
-                     ? std::numeric_limits<uint64_t>::max()
-                     : static_cast<uint64_t>(
-                           sampling_ratio *
-                           static_cast<double>(
-                               std::numeric_limits<uint64_t>::max()))),
+      threshold_(!(sampling_ratio > 0.0)
+                     ? 0
+                     : (sampling_ratio >= 1.0
+                            ? std::numeric_limits<uint64_t>::max()
+                            : static_cast<uint64_t>(
+                                  sampling_ratio *
+                                  static_cast<double>(
+                                      std::numeric_limits<uint64_t>::max())))),
       hash_seed_(hash_seed),
-      scale_(sampling_ratio >= 1.0 ? 1.0 : 1.0 / sampling_ratio),
+      scale_(!(sampling_ratio > 0.0)
+                 ? 0.0
+                 : (sampling_ratio >= 1.0 ? 1.0 : 1.0 / sampling_ratio)),
       num_bins_(num_bins),
       bin_size_(bin_size),
-      histogram_(num_bins + 1, 0.0) {}
+      histogram_(num_bins + 1, 0.0) {
+  assert(sampling_ratio > 0.0 && sampling_ratio <= 1.0);
+}
 
 void ShardsMRC::ProcessAccess(const Slice& block_key) {
   ProcessAccess(block_key, false);
@@ -40,8 +48,8 @@ void ShardsMRC::ProcessAccess(const Slice& block_key, bool no_insert) {
   // All accesses to a sampled block are tracked (hash is deterministic per key).
   uint64_t h = GetSliceNPHash64(block_key, hash_seed_);
   if (h > threshold_) {
-    // Not sampled. Timestamp still advances so stack distances through the
-    // unsampled access stream remain correct for sampled blocks.
+    // Not sampled. Only sampled blocks live in timestamp_tree_, so order_of_key
+    // measures stack distance in sampled blocks (ignoring unsampled gaps).
     return;
   }
   ++num_entries_processed_;

@@ -1600,7 +1600,7 @@ Status BlockBasedTable::MaybeReadBlockAndLoadToCache(
     // PutDataBlockToCache bypasses the cache for borrowed bytes, for example
     // an uncompressed data block backed directly by a memory-mapped file.
     const bool no_insert =
-        no_io || !ro.fill_cache || (value && !value->own_bytes());
+        no_io || !ro.fill_cache || value == nullptr || !value->own_bytes();
     if (BlockCacheTraceHelper::IsGetOrMultiGetOnDataBlock(
             trace_block_type, lookup_context->caller)) {
       // Defer logging the access to Get() and MultiGet() to trace additional
@@ -2405,44 +2405,44 @@ Status BlockBasedTable::Get(const ReadOptions& read_options, const Slice& key,
         // Update Saver.state to Found because we are only looking for
         // whether we can guarantee the key is not there when "no_io" is set
         get_context->MarkKeyMayExist();
-        break;
-      }
-      if (!biter.status().ok()) {
-        s = biter.status();
-        break;
-      }
-
-      bool may_exist = biter.SeekForGet(key);
-      // If user-specified timestamp is supported, we cannot end the search
-      // just because hash index lookup indicates the key+ts does not exist.
-      if (!may_exist && ts_sz == 0) {
-        // HashSeek cannot find the key this block and the the iter is not
-        // the end of the block, i.e. cannot be in the following blocks
-        // either. In this case, the seek_key cannot be found, so we break
-        // from the top level for-loop.
         done = true;
-      } else {
-        // Call the *saver function on each entry/block until it returns false
-        for (; biter.Valid(); biter.Next()) {
-          ParsedInternalKey parsed_key;
-          Status pik_status = ParseInternalKey(
-              biter.key(), &parsed_key, false /* log_err_key */);  // TODO
-          if (!pik_status.ok()) {
-            s = pik_status;
-          }
-
-          if (!get_context->SaveValue(
-                  parsed_key, biter.value(), &matched,
-                  biter.IsValuePinned() ? &biter : nullptr)) {
-            if (get_context->State() == GetContext::GetState::kFound) {
-              does_referenced_key_exist = true;
-              referenced_data_size = biter.key().size() + biter.value().size();
-            }
-            done = true;
-            break;
-          }
-        }
+      } else if (!biter.status().ok()) {
         s = biter.status();
+        break;
+      } else {
+        bool may_exist = biter.SeekForGet(key);
+        // If user-specified timestamp is supported, we cannot end the search
+        // just because hash index lookup indicates the key+ts does not exist.
+        if (!may_exist && ts_sz == 0) {
+          // HashSeek cannot find the key this block and the the iter is not
+          // the end of the block, i.e. cannot be in the following blocks
+          // either. In this case, the seek_key cannot be found, so we break
+          // from the top level for-loop.
+          done = true;
+        } else {
+          // Call the *saver function on each entry/block until it returns false
+          for (; biter.Valid(); biter.Next()) {
+            ParsedInternalKey parsed_key;
+            Status pik_status = ParseInternalKey(
+                biter.key(), &parsed_key, false /* log_err_key */);  // TODO
+            if (!pik_status.ok()) {
+              s = pik_status;
+            }
+
+            if (!get_context->SaveValue(
+                    parsed_key, biter.value(), &matched,
+                    biter.IsValuePinned() ? &biter : nullptr)) {
+              if (get_context->State() == GetContext::GetState::kFound) {
+                does_referenced_key_exist = true;
+                referenced_data_size =
+                    biter.key().size() + biter.value().size();
+              }
+              done = true;
+              break;
+            }
+          }
+          s = biter.status();
+        }
       }
       RecordShardsMrcAccess(lookup_data_block_context.block_type,
                             lookup_data_block_context.caller,
