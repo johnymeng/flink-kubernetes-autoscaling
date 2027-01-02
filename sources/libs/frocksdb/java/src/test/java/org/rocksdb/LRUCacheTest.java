@@ -6,6 +6,7 @@
 package org.rocksdb;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.Assert.fail;
 
 import java.nio.charset.StandardCharsets;
 import org.junit.ClassRule;
@@ -35,25 +36,90 @@ public class LRUCacheTest {
   }
 
   @Test
-  public void newLRUCacheWithQuickMRC() {
-    final long capacity = 80000000;
-    final int numShardBits = 4;
+  public void newLRUCacheWithQuickMRC() throws RocksDBException {
+    final long capacity = 8 << 20;
+    final int numShardBits = 0;
     final boolean strictCapacityLimit = false;
     final double highPriPoolRatio = 0.0;
     final boolean quickMrcEnabled = true;
-    final int quickMrcMaxBucketSize = 60;
+    final int quickMrcMaxBucketSize = 1;
     final int quickMrcGhostCacheMultiplier = 1;
-    final double quickMrcSamplingRate = 0.01;
-    final int quickMrcHistogramBinSize = 1024;
+    final double quickMrcSamplingRate = 1.0;
+    final int quickMrcHistogramBinSize = 1;
     try (final LRUCache lruCache = new LRUCache(capacity, numShardBits,
         strictCapacityLimit, highPriPoolRatio, quickMrcEnabled,
         quickMrcMaxBucketSize, quickMrcGhostCacheMultiplier,
         quickMrcSamplingRate, quickMrcHistogramBinSize)) {
-      final long[] histogram = lruCache.getStackDistanceHistogram();
-      assertThat(histogram).isNotNull();
       assertThat(lruCache.getQuickMRCReferenceCount()).isZero();
+      try (final Options options = new Options().setCreateIfMissing(true).setTableFormatConfig(
+               new BlockBasedTableConfig().setBlockCache(lruCache));
+           final RocksDB db = RocksDB.open(options, dbFolder.getRoot().getAbsolutePath())) {
+        final byte[] key = "key".getBytes(StandardCharsets.UTF_8);
+        db.put(key, new byte[100]);
+        db.flush(new FlushOptions());
+        assertThat(db.get(key)).isNotNull();
+        assertThat(db.get(key)).isNotNull();
+      }
+      final long refsBeforeReset = lruCache.getQuickMRCReferenceCount();
+      assertThat(refsBeforeReset).isGreaterThan(0);
+      final long[] histogram = lruCache.getStackDistanceHistogram();
+      assertThat(histogram.length).isGreaterThan(1);
+      long total = 0;
+      for (final long count : histogram) {
+        total += count;
+      }
+      assertThat(total).isGreaterThan(0);
       lruCache.resetQuickMRCStats();
-      assertThat(lruCache.getStackDistanceHistogram()).isNotNull();
+      assertThat(lruCache.getQuickMRCReferenceCount()).isEqualTo(refsBeforeReset);
+      assertThat(lruCache.getStackDistanceHistogram()).containsExactly(0L);
+    }
+  }
+
+  @Test
+  public void constructorRejectsInvalidArguments() {
+    try {
+      new LRUCache(-1);
+      fail("Expected IllegalArgumentException for negative capacity");
+    } catch (final IllegalArgumentException expected) {
+    }
+    try {
+      new LRUCache(4096, -2);
+      fail("Expected IllegalArgumentException for numShardBits < -1");
+    } catch (final IllegalArgumentException expected) {
+    }
+    try {
+      new LRUCache(4096, 20);
+      fail("Expected IllegalArgumentException for numShardBits >= 20");
+    } catch (final IllegalArgumentException expected) {
+    }
+    try {
+      new LRUCache(4096, 0, false, Double.NaN);
+      fail("Expected IllegalArgumentException for NaN highPriPoolRatio");
+    } catch (final IllegalArgumentException expected) {
+    }
+    try {
+      new LRUCache(4096, 0, false, 1.5);
+      fail("Expected IllegalArgumentException for highPriPoolRatio > 1");
+    } catch (final IllegalArgumentException expected) {
+    }
+    try {
+      new LRUCache(4096, 0, false, 0.0, false, -1, 1, 0.01, 1);
+      fail("Expected IllegalArgumentException for negative quickMrcMaxBucketSize");
+    } catch (final IllegalArgumentException expected) {
+    }
+    try {
+      new LRUCache(4096, 0, false, 0.0, true, 60, 1, 0.0, 1);
+      fail("Expected IllegalArgumentException for quickMrcSamplingRate == 0");
+    } catch (final IllegalArgumentException expected) {
+    }
+    try {
+      new LRUCache(4096, 0, false, 0.0, true, 60, 1, Double.NaN, 1);
+      fail("Expected IllegalArgumentException for NaN quickMrcSamplingRate");
+    } catch (final IllegalArgumentException expected) {
+    }
+    // Zero QuickMRC args are accepted when QuickMRC is disabled.
+    try (final LRUCache disabled = new LRUCache(4096, 0, false, 0.0, false, 0, 0, 0.0, 0)) {
+      disabled.resetQuickMRCStats();
     }
   }
 
@@ -97,6 +163,52 @@ public class LRUCacheTest {
   public void shardsMrcRejectsInvalidRate() {
     try (final LRUCache lruCache = new LRUCache(8 << 20)) {
       lruCache.enableShardsMrc(0.0, 0, 1024, 1 << 20);
+    }
+  }
+
+  @Test(expected = IllegalArgumentException.class)
+  public void shardsMrcRejectsExcessiveBins() {
+    try (final LRUCache lruCache = new LRUCache(8 << 20)) {
+      lruCache.enableShardsMrc(1.0, 0, 1, LRUCache.SHARDS_MRC_MAX_NUM_BINS + 1);
+    }
+  }
+
+  @Test(expected = IllegalStateException.class)
+  public void shardsMrcRejectsDoubleEnable() {
+    try (final LRUCache lruCache = new LRUCache(8 << 20)) {
+      lruCache.enableShardsMrc(1.0, 0, 1024, 1 << 20);
+      lruCache.enableShardsMrc(1.0, 0, 1024, 1 << 20);
+    }
+  }
+
+  @Test
+  public void closedCacheThrowsIllegalStateException() {
+    final LRUCache lruCache = new LRUCache(8 << 20);
+    lruCache.close();
+    try {
+      lruCache.getStackDistanceHistogram();
+      fail("Expected IllegalStateException");
+    } catch (final IllegalStateException expected) {
+    }
+    try {
+      lruCache.getQuickMRCReferenceCount();
+      fail("Expected IllegalStateException");
+    } catch (final IllegalStateException expected) {
+    }
+    try {
+      lruCache.resetQuickMRCStats();
+      fail("Expected IllegalStateException");
+    } catch (final IllegalStateException expected) {
+    }
+    try {
+      lruCache.enableShardsMrc(1.0, 0, 1024, 1 << 20);
+      fail("Expected IllegalStateException");
+    } catch (final IllegalStateException expected) {
+    }
+    try {
+      lruCache.getShardsMrcHistogram();
+      fail("Expected IllegalStateException");
+    } catch (final IllegalStateException expected) {
     }
   }
 }
